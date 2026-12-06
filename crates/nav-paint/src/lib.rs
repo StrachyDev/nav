@@ -9,4 +9,4 @@ mod font;
 mod raster;
 
 pub use display_list::{DisplayItem, DisplayList, build_display_list};
-pub use raster::{Canvas, render_to_canvas};
+pub use raster::{Canvas, render_to_canvas, render_to_canvas_scrolled};

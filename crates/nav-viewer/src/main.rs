@@ -12,8 +12,9 @@ use nav_engine::Page;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str =
@@ -63,6 +64,7 @@ struct ViewerApp {
     window: Option<Rc<Window>>,
     context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    scroll_y: f32,
 }
 
 impl ViewerApp {
@@ -72,6 +74,7 @@ impl ViewerApp {
             window: None,
             context: None,
             surface: None,
+            scroll_y: 0.0,
         }
     }
 
@@ -96,7 +99,13 @@ impl ViewerApp {
             Err(_) => return,
         };
 
-        let canvas = self.page.render(size.width, size.height);
+        let max_scroll =
+            (self.page.content_height(size.width as f32) - size.height as f32).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+
+        let canvas = self
+            .page
+            .render_scrolled(size.width, size.height, self.scroll_y);
         let pixels = canvas.pixels();
         let (chunks, _) = pixels.as_chunks::<4>();
         for (index, [r, g, b, _a]) in chunks.iter().enumerate() {
@@ -163,6 +172,48 @@ impl ApplicationHandler for ViewerApp {
             WindowEvent::Resized(_) => {
                 if let Some(window) = &self.window {
                     window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let delta_y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
+                    MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
+                };
+                self.scroll_y = (self.scroll_y + delta_y).max(0.0);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+                let delta = match event.logical_key {
+                    Key::Named(NamedKey::ArrowDown) => 40.0,
+                    Key::Named(NamedKey::ArrowUp) => -40.0,
+                    Key::Named(NamedKey::PageDown) => 400.0,
+                    Key::Named(NamedKey::PageUp) => -400.0,
+                    Key::Named(NamedKey::Home) => {
+                        self.scroll_y = 0.0;
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::End) => {
+                        self.scroll_y = f32::MAX;
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                        return;
+                    }
+                    _ => 0.0,
+                };
+                if delta != 0.0 {
+                    self.scroll_y = (self.scroll_y + delta).max(0.0);
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                 }
             }
             _ => {}

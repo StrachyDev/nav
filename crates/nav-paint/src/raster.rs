@@ -144,13 +144,25 @@ impl Canvas {
 
 /// Renders a display list into a canvas.
 pub fn render_to_canvas(list: &DisplayList, width: u32, height: u32, background: Color) -> Canvas {
+    render_to_canvas_scrolled(list, width, height, background, 0.0)
+}
+
+/// Renders a display list into a canvas with a scroll offset.
+pub fn render_to_canvas_scrolled(
+    list: &DisplayList,
+    width: u32,
+    height: u32,
+    background: Color,
+    scroll_y: f32,
+) -> Canvas {
     let mut canvas = Canvas::new(width, height, background);
+    let scroll_y = scroll_y.round() as i32;
     for item in list.items() {
         match item {
             DisplayItem::FillRect { rect, color } => {
                 canvas.fill_rect(
                     rect.x.floor() as i32,
-                    rect.y.floor() as i32,
+                    rect.y.floor() as i32 - scroll_y,
                     rect.width.ceil() as i32,
                     rect.height.ceil() as i32,
                     *color,
@@ -163,7 +175,13 @@ pub fn render_to_canvas(list: &DisplayList, width: u32, height: u32, background:
                 color,
                 font_size,
             } => {
-                canvas.draw_text(x.round() as i32, y.round() as i32, text, *color, *font_size);
+                canvas.draw_text(
+                    x.round() as i32,
+                    y.round() as i32 - scroll_y,
+                    text,
+                    *color,
+                    *font_size,
+                );
             }
         }
     }

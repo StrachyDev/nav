@@ -150,6 +150,17 @@ impl LayoutTree {
         &self.boxes
     }
 
+    /// Returns the root margin-box height, if any.
+    pub fn content_height(&self) -> f32 {
+        self.root
+            .and_then(|root| self.boxes.get(root.index()))
+            .map(|root| {
+                let rect = root.margin_box();
+                (rect.y + rect.height).max(0.0)
+            })
+            .unwrap_or(0.0)
+    }
+
     fn push(&mut self, layout_box: LayoutBox) -> BoxId {
         let id = BoxId(self.boxes.len() as u32);
         self.boxes.push(layout_box);

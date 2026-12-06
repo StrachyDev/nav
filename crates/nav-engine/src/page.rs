@@ -8,7 +8,7 @@ use nav_css::{ComputedStyle, StyleSheet, StyleTree, stylesheets_from_document};
 use nav_dom::{Document, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::LayoutTree;
-use nav_paint::{Canvas, build_display_list, render_to_canvas};
+use nav_paint::{Canvas, build_display_list, render_to_canvas_scrolled};
 
 use crate::{Source, SourceError};
 
@@ -79,13 +79,29 @@ impl Page {
 
     /// Renders the page to an RGBA canvas.
     pub fn render(&self, viewport_width: u32, viewport_height: u32) -> Canvas {
+        self.render_scrolled(viewport_width, viewport_height, 0.0)
+    }
+
+    /// Renders the page to an RGBA canvas with a vertical scroll offset.
+    pub fn render_scrolled(
+        &self,
+        viewport_width: u32,
+        viewport_height: u32,
+        scroll_y: f32,
+    ) -> Canvas {
         let layout = self.layout(viewport_width as f32);
         let list = build_display_list(&layout);
-        render_to_canvas(
+        render_to_canvas_scrolled(
             &list,
             viewport_width,
             viewport_height,
             nav_css::Color::WHITE,
+            scroll_y,
         )
+    }
+
+    /// Returns the laid-out content height for a viewport width.
+    pub fn content_height(&self, viewport_width: f32) -> f32 {
+        self.layout(viewport_width).content_height()
     }
 }
