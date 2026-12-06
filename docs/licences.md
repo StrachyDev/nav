@@ -1,0 +1,171 @@
+# Licences et dépendances
+
+> Ce document est une synthèse technique destinée à guider les choix du projet.
+> Il ne constitue pas un avis juridique. Pour une distribution commerciale ou
+> un montage contractuel complexe, faites valider la situation par un juriste.
+
+## Le principe de base
+
+Une licence n'est pas une question de prix : c'est l'ensemble des droits
+accordés sur le code. Un projet sans fichier `LICENSE` n'est pas « libre de
+droits » par défaut ; le droit d'auteur s'applique et les tiers n'ont pas le
+droit de réutiliser ou de redistribuer le code au-delà de ce que la loi permet.
+
+Le code original de Nav est distribué sous **MPL-2.0**. Le texte officiel se
+trouve dans [`LICENSE`](../LICENSE), et chaque fichier source porte la notice
+de l'Exhibit A de la licence.
+
+## Licences des dépendances
+
+Le projet n'a actuellement aucune dépendance externe. Les licences des
+dépendances étudiées pour la suite sont les suivantes :
+
+| Dépendance | Licence | Famille |
+|---|---|---|
+| `html5ever` | MIT OR Apache-2.0 | permissive |
+| `wgpu`, `winit` | MIT OR Apache-2.0 / Apache-2.0 | permissive |
+| `vello`, `cosmic-text`, `parley`, `swash` | MIT OR Apache-2.0 | permissive |
+| `criterion`, `divan`, `cargo-deny` | MIT OR Apache-2.0 | permissive |
+| `cssparser` | MPL-2.0 | copyleft faible, au niveau du fichier |
+| `selectors` | MPL-2.0 | copyleft faible, au niveau du fichier |
+| `lightningcss` | MPL-2.0 | copyleft faible, au niveau du fichier |
+| `tiny-skia` | BSD-3-Clause | permissive avec clause de non-endossement |
+| `markup5ever_rcdom` | MIT OR Apache-2.0 | permissive, mais DOM de test non supporté |
+
+Les licences peuvent changer selon les versions. Il faut vérifier les métadonnées
+de la version effectivement verrouillée dans `Cargo.lock`, pas seulement le nom
+du crate.
+
+## Ce qu'impliquent MIT et Apache-2.0
+
+Ces licences sont dites **permissives** :
+
+- vous pouvez utiliser, modifier et distribuer le code, y compris dans un
+  produit propriétaire ;
+- vous devez conserver les mentions de copyright et les textes de licence ;
+- Apache-2.0 ajoute une concession de brevet explicite, une clause de
+  représailles en cas de poursuite pour brevets, et demande de signaler les
+  modifications ;
+- si un fichier `NOTICE` est fourni, il doit être conservé ;
+- aucune garantie n'est donnée.
+
+La double licence `MIT OR Apache-2.0`, très courante dans l'écosystème Rust,
+permet au réutilisateur de choisir l'une ou l'autre.
+
+## Ce qu'implique MPL-2.0
+
+MPL-2.0 est un **copyleft faible au niveau du fichier**. C'est la licence du
+code original de Nav et de futures dépendances comme `cssparser`, `selectors`
+et `lightningcss`.
+
+Ce que MPL-2.0 permet :
+
+- utiliser le code MPL comme dépendance dans un projet propriétaire ;
+- distribuer un « Larger Work » sous vos propres termes ;
+- garder les fichiers qui ne contiennent pas de code MPL sous la licence de
+  votre choix ;
+- lier statiquement ou dynamiquement du code MPL avec votre code.
+
+Ce que MPL-2.0 impose :
+
+- les fichiers MPL restent sous MPL-2.0 ;
+- si vous modifiez un fichier MPL et que vous distribuez le logiciel, vous
+  devez rendre disponible le code source de ce fichier modifié, sous MPL-2.0 ;
+- vous devez conserver les notices de copyright et de licence ;
+- si vous distribuez un binaire, vous devez fournir le code source des
+  composants MPL dans des conditions raisonnables ;
+- la licence inclut une concession de brevet et des obligations de notice.
+
+Ce que MPL-2.0 n'impose pas :
+
+- publier l'intégralité de votre moteur sous MPL ;
+- ouvrir vos propres fichiers simplement parce qu'ils utilisent la
+  bibliothèque ;
+- appliquer un copyleft fort à l'ensemble du produit distribué.
+
+Pour Nav, cela signifie concrètement que :
+
+- si quelqu'un modifie un fichier de Nav et distribue le résultat, il doit
+  rendre disponible la version modifiée de ce fichier sous MPL-2.0 ;
+- une application plus large qui utilise Nav peut rester sous une autre
+  licence, à condition de respecter les obligations MPL pour les fichiers Nav ;
+- les contributions au projet restent sous MPL-2.0 ;
+- le texte de `LICENSE` et les notices ne doivent pas être retirés.
+
+En pratique, utiliser `cssparser` et `selectors` sans les modifier est simple :
+il suffit de conserver les licences et de rendre disponible la source des
+crates MPL utilisés. Le point de vigilance est de **ne pas copier du code MPL
+dans un fichier qui ne serait pas déjà MPL** : ce fichier deviendrait alors
+concerné par MPL. Il vaut mieux les utiliser comme dépendances et, si un
+correctif est nécessaire, maintenir un patch MPL séparé.
+
+MPL-2.0 n'est **pas** la GPL : elle n'oblige pas à libérer toute application
+qui utilise Nav. Elle n'est pas non plus équivalente à MIT : les fichiers MPL et
+leurs modifications restent soumis à des obligations.
+
+## Ce qu'impliqueraient GPL, LGPL ou AGPL
+
+Ces licences sont beaucoup plus contraignantes et ne sont pas recommandées pour
+ce projet sauf décision explicite :
+
+- **GPL-3.0** : si vous distribuez un binaire basé sur du code GPL, vous devez
+  fournir le code source complet sous GPL. Cela rend difficile un produit
+  propriétaire.
+- **LGPL** : permet de garder votre code propriétaire dans certaines conditions,
+  mais le lien statique propre à Rust complique les obligations de
+  relinkage ; c'est un terrain à éviter sans besoin réel.
+- **AGPL-3.0** : ajoute des obligations même pour un service réseau. Inadapté
+  à un navigateur distribué ou à un service qui ne veut pas publier son code.
+
+Il faut également éviter d'introduire une dépendance GPL/AGPL dans un projet
+sous MPL-2.0 sans décision de licence explicite.
+
+## Scénarios concrets
+
+### Nav distribué sous MPL-2.0
+
+Compatible avec toutes les dépendances permissives et avec les dépendances
+MPL-2.0, à condition de conserver les notices et de rendre disponibles les
+fichiers MPL. Toute version modifiée de Nav distribuée doit rester sous MPL-2.0
+pour ses fichiers Nav.
+
+### Produit propriétaire distribué avec des dépendances MPL non modifiées
+
+Possible. Votre code reste propriétaire. Vous devez :
+
+- conserver les notices de licence ;
+- inclure les textes de licence des composants MPL ;
+- fournir ou référencer la source des composants MPL utilisés ;
+- ne pas présenter les auteurs comme garants de votre produit.
+
+### Produit propriétaire avec `cssparser` modifié
+
+Vous devez publier la version modifiée de `cssparser` sous MPL-2.0 lorsque vous
+distribuez le produit. Vous pouvez garder le reste du moteur propriétaire.
+
+### Projet qui ne distribue rien
+
+Si le logiciel reste sur votre machine et n'est distribué à personne, les
+obligations de publication de source de MPL ne sont généralement pas
+déclenchées. Une licence AGPL serait différente pour un service réseau, mais ce
+n'est pas le cas ici.
+
+## Recommandations pratiques
+
+1. **Conserver `LICENSE` et les notices de fichiers** dans toute distribution.
+2. **Ne pas copier de code MPL dans un fichier non MPL.** Utiliser les crates
+   comme dépendances.
+3. **Conserver les notices** de copyright et de licence des dépendances.
+4. **Documenter les composants MPL** et leur source dans une notice tierce.
+5. **Publier les modifications de fichiers Nav** lorsqu'une version modifiée
+   est distribuée, sous MPL-2.0.
+6. **Éviter GPL/AGPL/LGPL** sans décision explicite.
+7. **Vérifier les licences localement** avec `cargo-deny` ou `cargo-about`
+   lorsque les dépendances arriveront. Ces outils peuvent tourner hors CI.
+8. **Ne pas se fier au seul nom du crate** : vérifier la version verrouillée
+   et son fichier de licence.
+
+## État actuel
+
+Le code original de Nav est sous MPL-2.0. Aucune dépendance externe n'est
+présente, donc aucune notice tierce n'est nécessaire pour l'instant.

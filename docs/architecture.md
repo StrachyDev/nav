@@ -1,0 +1,397 @@
+# Architecture initiale
+
+## Statut
+
+Ce document décrit la fondation technique du projet et l'architecture cible à
+court terme. Il ne décrit pas un moteur complet : le parseur HTML, le CSS, la
+disposition, le rendu et JavaScript sont volontairement hors périmètre pour
+l'instant.
+
+La règle directrice est de ne créer une abstraction ou une dépendance que
+lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
+ce document sont des orientations, pas du code déjà présent.
+
+## Objectifs de la fondation
+
+La première base doit être :
+
+- compilable avec Rust stable ;
+- testable sans réseau, sans GPU et sans affichage ;
+- compréhensible en peu de fichiers ;
+- extensible sans imposer de choix structurels irréversibles ;
+- mesurable dès que des chemins chauds existeront.
+
+Le périmètre effectivement implémenté est le suivant :
+
+1. Workspace Cargo à deux crates.
+2. Chargement d'un fichier local en UTF-8.
+3. Gestion explicite des erreurs de lecture et d'encodage.
+4. CLI de diagnostic.
+5. Tests unitaires, d'intégration et de CLI.
+6. Script de vérification locale avec formatage, lints, tests et build.
+
+## Workspace et responsabilités
+
+```text
+nav/
+├── Cargo.toml
+├── LICENSE
+├── crates/
+│   ├── nav-engine/
+│   │   ├── src/lib.rs
+│   │   └── src/source.rs
+│   └── nav-cli/
+│       └── src/main.rs
+├── docs/
+└── scripts/check.sh
+```
+
+### `nav-engine`
+
+Bibliothèque du moteur. Elle est **headless** : elle ne crée pas de fenêtre,
+n'accède pas au GPU et n'écrit pas sur la console.
+
+Responsabilité actuelle :
+
+- `source` : charger un fichier local, vérifier qu'il est en UTF-8 et exposer
+  son chemin et son contenu.
+
+Responsabilités futures :
+
+- orchestration du pipeline de document ;
+- exposition d'une API de haut niveau pour les applications ;
+- aucune dépendance à `winit`, `wgpu` ou à un backend de rendu.
+
+### `nav-cli`
+
+Binaire `nav`. Il est le seul endroit où les arguments, la sortie standard,
+la sortie d'erreur et les codes de sortie sont gérés.
+
+Il dépend de `nav-engine`, jamais l'inverse. Cette séparation permet de tester
+le moteur sans processus externe et de remplacer plus tard la CLI par une
+application graphique sans toucher au moteur.
+
+### Dépendances actuelles
+
+```text
+nav-cli ──▶ nav-engine ──▶ std
+```
+
+Aucune dépendance externe n'est utilisée. Le `Cargo.lock` est versionné, car le
+projet produit une application.
+
+## Dépendances futures étudiées
+
+| Crate | Usage prévu | Décision |
+|---|---|---|
+| `html5ever` | Tokenizer et constructeur d'arbre HTML5 | À intégrer dans un futur crate `nav-html`, via un adaptateur `TreeSink` |
+| `cssparser` | Syntaxe CSS | À intégrer plus tard comme couche lexicale, pas comme moteur CSS complet |
+| `selectors` | Sélecteurs CSS | Envisagé avec la couche CSS ; compatible avec la licence MPL-2.0 du projet |
+| `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
+| `winit` | Fenêtrage multiplateforme | Différé ; utiliser une version stable |
+| `markup5ever_rcdom` | DOM de test de html5ever | À éviter en production : structure explicitement non supportée |
+
+Points de vigilance :
+
+- `html5ever` ne fournit pas de DOM utilisable par un moteur ; il faut
+  implémenter `TreeSink` vers notre propre arène.
+- `cssparser` ne fournit ni cascade, ni sélecteurs, ni valeurs typées.
+- `wgpu` ne fournit ni texte, ni primitives 2D de haut niveau.
+- `cssparser` et `selectors` sont sous MPL-2.0, comme le code original de Nav ;
+  les notices devront être conservées et les fichiers modifiés publiés lors
+  d'une distribution.
+
+## Architecture cible
+
+Le pipeline est organisé en étages qui produisent chacun une valeur possédée :
+
+```text
+Source
+  │
+  ▼
+Document (DOM)
+  │
+  ▼
+StyleTree
+  │
+  ▼
+LayoutTree
+  │
+  ▼
+DisplayList
+  │
+  ▼
+Rendu
+```
+
+Les étages amont ne dépendent jamais des étages aval. Le rendu et la plateforme
+sont des adaptateurs périphériques, ce qui permet de tester tout le cœur du
+moteur en mode headless.
+
+Découpage cible indicatif, à confirmer par les besoins concrets :
+
+```text
+application / nav-cli
+        │
+        ├──▶ nav-engine ──▶ nav-html ──▶ nav-dom
+        │                 ├──▶ nav-css  ──▶ nav-dom
+        │                 └──▶ nav-layout ──▶ nav-dom, nav-text
+        │
+        └──▶ nav-platform ──▶ nav-render ──▶ display list
+```
+
+Ces crates ne seront créées qu'au moment où elles contiendront du code réel.
+
+## Structures de données
+
+### Source (implémentée)
+
+```rust
+pub struct Source {
+    path: PathBuf,
+    text: String,
+}
+```
+
+- fichier local uniquement ;
+- UTF-8 uniquement pour l'instant ;
+- le contenu est possédé par `Source` ;
+- `SourceError` distingue une erreur de lecture d'un contenu non UTF-8.
+
+Le passage à un système de chargement réseau ou à une détection d'encodage
+HTML étendra cette structure ; il n'est pas anticipé inutilement aujourd'hui.
+
+### DOM cible (non implémenté)
+
+```rust
+pub struct Document {
+    nodes: Vec<Node>,
+    root: NodeId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NodeId(NonZeroU32);
+
+pub struct Node {
+    parent: Option<NodeId>,
+    first_child: Option<NodeId>,
+    last_child: Option<NodeId>,
+    previous_sibling: Option<NodeId>,
+    next_sibling: Option<NodeId>,
+    data: NodeData,
+}
+
+pub enum NodeData {
+    Document,
+    Doctype { /* ... */ },
+    Element {
+        name: Box<str>,
+        attributes: Box<[Attribute]>,
+    },
+    Text(Box<str>),
+    Comment(Box<str>),
+}
+```
+
+Choix :
+
+- arène contiguë `Vec<Node>` ;
+- `NodeId` est un index typé, pas un pointeur ;
+- `Option<NodeId>` utilise la niche de `NonZeroU32` et reste compact ;
+- liens parent, enfants et frères pour les opérations de construction d'arbre ;
+- `NodeData` en enum : un élément HTML est une donnée, pas un type Rust
+  distinct ;
+- pas de style ni de géométrie dans le DOM.
+
+Les noms et textes sont d'abord stockés en `Box<str>`. L'internement des noms
+et le stockage par plages dans la source seront évalués par benchmark avant
+d'être introduits.
+
+### Style cible (non implémenté)
+
+```rust
+pub struct StyleTree {
+    styles: Vec<ComputedStyle>, // indexé par NodeId
+}
+```
+
+Le style est une couche séparée. Cette séparation permet de recalculer ou
+d'invalider le style sans modifier la structure du DOM.
+
+### Disposition cible (non implémentée)
+
+```rust
+pub struct LayoutTree {
+    boxes: Vec<LayoutBox>,
+    root: BoxId,
+}
+
+pub struct LayoutBox {
+    node: NodeId,
+    children: Box<[BoxId]>,
+    rect: Rect,
+}
+
+pub struct Rect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+```
+
+La disposition utilise des pixels logiques en `f32` dans un premier temps. Le
+facteur d'échelle sera appliqué au rendu. La disposition incrémentale et les
+invalidations fines viendront après une première implémentation correcte.
+
+### Display list cible (non implémentée)
+
+```rust
+pub struct DisplayList {
+    items: Vec<DisplayItem>,
+}
+
+pub enum DisplayItem {
+    FillRect { rect: Rect, color: Color },
+    GlyphRun { /* ... */ },
+}
+```
+
+La display list est une représentation concrète et immuable de ce qui doit être
+dessiné. Elle permet des tests déterministes et sépare la disposition du GPU.
+Aucun trait générique de renderer n'est introduit avant l'existence d'un second
+backend concret.
+
+## Règles de propriété et de partage
+
+1. Un `Document` possède tous ses nœuds. Un `NodeId` n'est valide que pour le
+   document qui l'a créé.
+2. Chaque étage possède sa sortie et l'étage suivant l'emprunte immuablement.
+3. Pas de `Rc<RefCell<...>>` dans le cœur du moteur.
+4. Pas de références auto-référentes : les liens internes sont des IDs.
+5. Pas d'état global mutable. Les ressources immuables partagées seront
+   transmises via `Arc` à la périphérie.
+6. Le moteur est mono-thread au départ. La parallélisation ne sera ajoutée
+   qu'après mesure et sans `unsafe`.
+7. `unsafe_code = "forbid"` dans tous les crates du workspace.
+8. Les chaînes de texte sont possédées par les nœuds dans un premier temps.
+   Le partage de chaînes sera une optimisation mesurée, pas un choix par défaut.
+
+## Gestion des erreurs
+
+- Chaque crate expose ses erreurs explicites.
+- Les erreurs implémentent `Display` et `std::error::Error::source`.
+- Pas de `anyhow` dans les bibliothèques.
+- `thiserror` ne sera ajouté que si la verbosité manuelle devient un problème
+  réel.
+- Les erreurs d'entrée/sortie sont fatales pour l'opération courante.
+- Les erreurs de parsing HTML/CSS seront récupérables et collectées sous forme
+  de diagnostics avec positions.
+- Aucun `panic!` ne doit être déclenché par une entrée utilisateur.
+- Les codes de sortie de la CLI sont : `0` succès, `1` erreur d'exécution,
+  `2` erreur d'usage.
+
+## Tests
+
+Tests présents :
+
+- chargement d'une source UTF-8 valide ;
+- erreur sur fichier absent ;
+- erreur sur contenu non UTF-8 ;
+- chargement via la CLI ;
+- code de sortie et message en cas d'argument manquant ou excédentaire ;
+- code de sortie et message en cas de fichier absent.
+
+Les tests utilisent `CARGO_TARGET_TMPDIR` et ne dépendent d'aucune bibliothèque
+de fichiers temporaires.
+
+Tests prévus aux étapes suivantes :
+
+- corpus `html5lib-tests` pour la construction d'arbre ;
+- tests de sélecteurs, de cascade et de valeurs CSS ;
+- golden tests de disposition et de display list ;
+- tests de rendu headless ;
+- tests de propriétés et fuzzing des parseurs ;
+- tests de non-régression de performance, hors runners partagés.
+
+## Benchmarks
+
+Aucun benchmark n'est ajouté tant qu'il n'existe pas de chemin chaud réel.
+
+Stratégie future :
+
+- `criterion` ou `divan` en dépendance de développement ;
+- mesure du parsing en Mo/s et nœuds/s ;
+- mesure du style, de la disposition et de la construction de display list ;
+- mesure des allocations et de la mémoire résidente ;
+- corpus de documents de tailles et de formes variées ;
+- pas de seuil bloquant dans les vérifications initiales, les runners partagés
+  étant trop bruités.
+
+## Outillage et vérification locale
+
+- toolchain stable décrite dans `rust-toolchain.toml` ;
+- `rustfmt.toml` avec l'édition 2024 ;
+- lints workspace : `unsafe_code = "forbid"`, Clippy `all` en avertissement ;
+- script `scripts/check.sh` : formatage, Clippy avec `-D warnings`, tests et
+  build release sur Linux.
+
+Aucune CI distante n'est configurée. Le script est portable et pourra être
+réutilisé par n'importe quelle forge, un runner auto-hébergé ou un hook local.
+Une matrice Windows/macOS/Android/iOS sera ajoutée lorsque les premières
+briques multiplateformes existeront réellement.
+
+Le code original de Nav est sous MPL-2.0. Les obligations de cette licence et
+celles des dépendances futures sont documentées dans
+[`docs/licences.md`](licences.md).
+
+## Risques et mitigations
+
+| Risque | Mitigation |
+|---|---|
+| Complexité du HTML5 | Utiliser `html5ever` plutôt que réécrire un parseur |
+| Verrouillage prématuré du DOM | Arène à IDs, crate `nav-dom` isolé, réévaluation avant JavaScript |
+| Complexité du CSS | Sous-ensemble progressif, séparation syntaxe / sélecteurs / cascade |
+| Shaping du texte | Isoler `nav-text`, choisir la bibliothèque après prototypage |
+| API et drivers GPU | Différer `wgpu`, limiter les features, prévoir des tests headless |
+| Obligations MPL | Conserver les notices, publier les fichiers modifiés, auditer les dépendances |
+| Optimisations prématurées | Mesurer avant d'optimiser, garder les structures simples |
+| Portabilité prématurée | Linux d'abord, pas d'abstraction de plateforme avant un second OS |
+| Encodages HTML non UTF-8 | Limitation documentée, détection d'encodage avec le parseur |
+
+## Alternatives écartées
+
+| Sujet | Alternative | Raison de l'écart |
+|---|---|---|
+| Organisation | Un seul crate avec `lib.rs` et `main.rs` | La séparation moteur/CLI est un besoin immédiat et prépare le découpage futur |
+| DOM | `Rc<RefCell<Node>>` | Coût mémoire, borrow panics, mauvaise localité |
+| DOM | `typed-arena` avec références | Complexité des lifetimes et des structures auto-référentes |
+| Nœuds | `trait Node` + `Box<dyn Node>` | Dispatch dynamique et allocations sans besoin ; les éléments sont des données |
+| HTML | Parseur maison | Coût de compatibilité trop élevé par rapport à `html5ever` |
+| CSS | `lightningcss` ou Stylo complet | Trop lourd ou trop orienté outillage pour le périmètre initial |
+| Rendu | `wgpu` immédiatement | Inutile sans disposition ; difficile à tester et à itérer |
+| Erreurs | `anyhow` partout | Perte de typage et de contexte dans les bibliothèques |
+| Threads | Parallélisation précoce | Pas de mesure, complexité prématurée |
+
+## Prochaines étapes recommandées
+
+1. Stabiliser la fondation actuelle et son usage.
+2. Créer `nav-dom` avec l'arène, les IDs et les opérations d'arbre, puis ses
+   tests.
+3. Intégrer `html5ever` dans `nav-html` via un adaptateur `TreeSink`, avec le
+   corpus `html5lib-tests`.
+4. Ajouter un sous-ensemble CSS très limité avec `cssparser`.
+5. Implémenter une disposition de blocs simple.
+6. Produire une display list et un backend de rendu headless.
+7. Étudier `wgpu` dans un spike isolé.
+8. Seulement ensuite, envisager le fenêtrage et l'interaction.
+
+## Non-objectifs actuels
+
+- JavaScript ;
+- moteur CSS complet ;
+- rendu graphique ;
+- accès réseau ;
+- abstractions de plateforme ;
+- optimisation prématurée de la mémoire ou du CPU ;
+- compatibilité avec l'ensemble du Web.

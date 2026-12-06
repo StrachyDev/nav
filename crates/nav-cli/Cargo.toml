@@ -1,0 +1,18 @@
+[package]
+name = "nav-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Command-line harness for the Nav browser engine."
+
+[[bin]]
+name = "nav"
+path = "src/main.rs"
+
+[dependencies]
+nav-engine = { path = "../nav-engine" }
+
+[lints]
+workspace = true
