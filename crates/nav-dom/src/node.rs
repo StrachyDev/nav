@@ -119,11 +119,17 @@ impl Doctype {
 /// An element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Element {
+    pub(crate) namespace: Box<str>,
     pub(crate) name: Box<str>,
     pub(crate) attributes: Box<[Attribute]>,
 }
 
 impl Element {
+    /// Returns the element namespace.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     /// Returns the element name, for example `div`.
     pub fn name(&self) -> &str {
         &self.name

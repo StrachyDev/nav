@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::HTML_NAMESPACE;
 use crate::node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
 
 /// An arena-backed document tree.
@@ -38,13 +39,24 @@ impl Document {
         self.nodes.get(id.index())
     }
 
-    /// Creates an element with the given name and attributes.
+    /// Creates an HTML element with the given name and attributes.
     pub fn create_element(
         &mut self,
         name: impl Into<Box<str>>,
         attributes: impl IntoIterator<Item = Attribute>,
     ) -> NodeId {
+        self.create_element_in_namespace(HTML_NAMESPACE, name, attributes)
+    }
+
+    /// Creates an element in the given namespace.
+    pub fn create_element_in_namespace(
+        &mut self,
+        namespace: impl Into<Box<str>>,
+        name: impl Into<Box<str>>,
+        attributes: impl IntoIterator<Item = Attribute>,
+    ) -> NodeId {
         self.push(NodeData::Element(Element {
+            namespace: namespace.into(),
             name: name.into(),
             attributes: attributes.into_iter().collect(),
         }))
@@ -190,6 +202,60 @@ impl Document {
         Ok(())
     }
 
+    /// Appends `text` to an existing text node.
+    ///
+    /// This is used when a parser would otherwise create adjacent text nodes.
+    pub fn append_text(&mut self, node: NodeId, text: &str) -> Result<(), TreeError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(TreeError::UnknownNode)?;
+        let NodeData::Text(existing) = &mut node.data else {
+            return Err(TreeError::NotTextNode);
+        };
+
+        let mut combined = String::with_capacity(existing.len() + text.len());
+        combined.push_str(existing);
+        combined.push_str(text);
+        *existing = combined.into_boxed_str();
+
+        Ok(())
+    }
+
+    /// Adds attributes whose names are not already present on an element.
+    pub fn add_attributes_if_missing(
+        &mut self,
+        node: NodeId,
+        attributes: impl IntoIterator<Item = Attribute>,
+    ) -> Result<(), TreeError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(TreeError::UnknownNode)?;
+        let NodeData::Element(element) = &mut node.data else {
+            return Err(TreeError::NotElement);
+        };
+
+        let mut added = Vec::new();
+        for attribute in attributes {
+            if !element
+                .attributes
+                .iter()
+                .any(|existing| existing.name == attribute.name)
+            {
+                added.push(attribute);
+            }
+        }
+
+        if !added.is_empty() {
+            let mut combined = element.attributes.to_vec();
+            combined.extend(added);
+            element.attributes = combined.into_boxed_slice();
+        }
+
+        Ok(())
+    }
+
     fn push(&mut self, data: NodeData) -> NodeId {
         let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node::new(data));
@@ -251,6 +317,10 @@ pub enum TreeError {
     CannotInsertBeforeRoot,
     /// The requested move would make a node its own ancestor.
     WouldCreateCycle,
+    /// The target node is not a text node.
+    NotTextNode,
+    /// The target node is not an element.
+    NotElement,
 }
 
 impl fmt::Display for TreeError {
@@ -260,6 +330,8 @@ impl fmt::Display for TreeError {
             Self::CannotMoveRoot => "the document root cannot be moved",
             Self::CannotInsertBeforeRoot => "the document root has no siblings",
             Self::WouldCreateCycle => "moving this node would create a cycle",
+            Self::NotTextNode => "the target node is not a text node",
+            Self::NotElement => "the target node is not an element",
         };
         formatter.write_str(message)
     }

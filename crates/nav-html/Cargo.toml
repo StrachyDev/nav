@@ -1,0 +1,15 @@
+[package]
+name = "nav-html"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HTML5 parsing adapter for the Nav browser engine."
+
+[dependencies]
+html5ever = "0.40.1"
+nav-dom = { path = "../nav-dom" }
+
+[lints]
+workspace = true

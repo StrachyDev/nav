@@ -1,0 +1,52 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! HTML5 parsing for the Nav browser engine.
+//!
+//! Parsing is delegated to [`html5ever`](https://crates.io/crates/html5ever)
+//! and the resulting nodes are stored in a [`nav_dom::Document`]. The parser
+//! is total: malformed input still produces a tree, with recoverable messages
+//! available through [`ParsedDocument::errors`].
+
+mod sink;
+
+use html5ever::interface::QuirksMode;
+use html5ever::tendril::TendrilSink;
+use html5ever::{ParseOpts, parse_document};
+use nav_dom::Document;
+
+/// A document produced by the HTML parser.
+#[derive(Debug)]
+pub struct ParsedDocument {
+    pub(crate) document: Document,
+    pub(crate) errors: Vec<String>,
+    pub(crate) quirks_mode: QuirksMode,
+}
+
+impl ParsedDocument {
+    /// Returns the parsed document.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Consumes the result and returns the parsed document.
+    pub fn into_document(self) -> Document {
+        self.document
+    }
+
+    /// Returns the recoverable parse errors reported by `html5ever`.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+
+    /// Returns the document quirks mode.
+    pub fn quirks_mode(&self) -> QuirksMode {
+        self.quirks_mode
+    }
+}
+
+/// Parses an HTML document from UTF-8 text.
+pub fn parse(text: &str) -> ParsedDocument {
+    parse_document(sink::DomSink::new(), ParseOpts::default()).one(text)
+}

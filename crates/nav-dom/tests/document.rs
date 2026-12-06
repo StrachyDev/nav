@@ -38,6 +38,7 @@ fn creates_structural_nodes() {
     let NodeData::Element(data) = document.node(element).expect("element").data() else {
         panic!("expected an element");
     };
+    assert_eq!(data.namespace(), nav_dom::HTML_NAMESPACE);
     assert_eq!(data.name(), "section");
     assert_eq!(data.attributes().len(), 2);
     assert_eq!(data.attribute("class"), Some("hero"));
@@ -59,6 +60,80 @@ fn creates_structural_nodes() {
     assert_eq!(data.name(), "html");
     assert_eq!(data.public_id(), "");
     assert_eq!(data.system_id(), "");
+}
+
+#[test]
+fn creates_an_element_in_another_namespace() {
+    let mut document = Document::new();
+    let element = document.create_element_in_namespace(
+        "http://www.w3.org/2000/svg",
+        "circle",
+        [Attribute::new("r", "10")],
+    );
+
+    let NodeData::Element(data) = document.node(element).expect("element").data() else {
+        panic!("expected an element");
+    };
+    assert_eq!(data.namespace(), "http://www.w3.org/2000/svg");
+    assert_eq!(data.name(), "circle");
+}
+
+#[test]
+fn appends_text_to_an_existing_text_node() {
+    let mut document = Document::new();
+    let text = document.create_text("Hello");
+
+    document.append_text(text, " world").expect("append text");
+
+    assert_eq!(
+        document.node(text).expect("text").data(),
+        &NodeData::Text("Hello world".into())
+    );
+}
+
+#[test]
+fn append_text_rejects_non_text_nodes() {
+    let mut document = Document::new();
+    let element = document.create_element("p", []);
+
+    assert_eq!(
+        document.append_text(element, "text"),
+        Err(TreeError::NotTextNode)
+    );
+}
+
+#[test]
+fn adds_only_missing_attributes() {
+    let mut document = Document::new();
+    let element = document.create_element("div", [Attribute::new("class", "first")]);
+
+    document
+        .add_attributes_if_missing(
+            element,
+            [
+                Attribute::new("class", "ignored"),
+                Attribute::new("id", "main"),
+            ],
+        )
+        .expect("add attributes");
+
+    let NodeData::Element(data) = document.node(element).expect("element").data() else {
+        panic!("expected an element");
+    };
+    assert_eq!(data.attribute("class"), Some("first"));
+    assert_eq!(data.attribute("id"), Some("main"));
+    assert_eq!(data.attributes().len(), 2);
+}
+
+#[test]
+fn add_attributes_rejects_non_elements() {
+    let mut document = Document::new();
+    let text = document.create_text("text");
+
+    assert_eq!(
+        document.add_attributes_if_missing(text, [Attribute::new("id", "main")]),
+        Err(TreeError::NotElement)
+    );
 }
 
 #[test]
@@ -346,5 +421,13 @@ fn tree_errors_can_be_displayed() {
     assert_eq!(
         TreeError::WouldCreateCycle.to_string(),
         "moving this node would create a cycle"
+    );
+    assert_eq!(
+        TreeError::NotTextNode.to_string(),
+        "the target node is not a text node"
+    );
+    assert_eq!(
+        TreeError::NotElement.to_string(),
+        "the target node is not an element"
     );
 }

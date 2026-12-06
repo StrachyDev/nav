@@ -13,3 +13,6 @@ mod node;
 
 pub use document::{Children, Document, TreeError};
 pub use node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
+
+/// Namespace of HTML elements.
+pub const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";

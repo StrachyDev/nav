@@ -3,9 +3,10 @@
 ## Statut
 
 Ce document décrit la fondation technique du projet et l'architecture cible à
-court terme. Il ne décrit pas un moteur complet : le parseur HTML, le CSS, la
-disposition, le rendu et JavaScript sont volontairement hors périmètre pour
-l'instant.
+court terme. Il ne décrit pas un moteur complet : le CSS, la disposition, le
+rendu et JavaScript sont volontairement hors périmètre pour l'instant. Le
+parsing HTML5 est en revanche intégré via `html5ever` et produit un DOM
+`nav-dom`.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -23,13 +24,14 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à trois crates.
+1. Workspace Cargo à quatre crates.
 2. Chargement d'un fichier local en UTF-8.
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
-4. Gestion explicite des erreurs de lecture et d'encodage.
-5. CLI de diagnostic.
-6. Tests unitaires, d'intégration et de CLI.
-7. Script de vérification locale avec formatage, lints, tests et build.
+4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
+5. Gestion explicite des erreurs de lecture et d'encodage.
+6. CLI de diagnostic.
+7. Tests unitaires, d'intégration et de CLI.
+8. Script de vérification locale avec formatage, lints, tests et build.
 
 ## Workspace et responsabilités
 
@@ -45,6 +47,10 @@ nav/
 │   │   ├── src/document.rs
 │   │   ├── src/node.rs
 │   │   └── tests/document.rs
+│   ├── nav-html/
+│   │   ├── src/lib.rs
+│   │   ├── src/sink.rs
+│   │   └── tests/html.rs
 │   └── nav-cli/
 │       └── src/main.rs
 ├── docs/
@@ -78,11 +84,30 @@ Responsabilité actuelle :
 - création de nœuds document, doctype, élément, texte et commentaire ;
 - liens parent, premier/dernier enfant et frère précédent/suivant ;
 - ajout en fin d'enfants, insertion avant un frère, détachement ;
+- fusion de texte adjacent et ajout d'attributs manquants ;
+- espaces de noms des éléments ;
 - rejet explicite des nœuds étrangers, du déplacement de la racine et des
   cycles.
 
-Le parseur HTML sera responsable de produire ce DOM. `nav-dom` reste volontairement
-sans style, sans géométrie et sans rendu.
+Le parseur HTML produit ce DOM. `nav-dom` reste volontairement sans style,
+sans géométrie et sans rendu.
+
+### `nav-html`
+
+Bibliothèque de parsing HTML5. Elle dépend de `nav-dom` et de `html5ever`.
+
+Responsabilité actuelle :
+
+- point d'entrée `parse(&str) -> ParsedDocument` ;
+- adaptateur `TreeSink` vers l'arène `nav-dom` ;
+- création des éléments, attributs, textes, commentaires et doctypes ;
+- fusion des textes adjacents ;
+- conservation des espaces de noms des éléments ;
+- collecte des erreurs de parsing récupérables ;
+- conservation du mode de compatibilité (`QuirksMode`).
+
+Le résultat expose le `Document`, les erreurs et le mode de compatibilité. La
+CLI et le moteur ne l'utilisent pas encore directement.
 
 ### `nav-cli`
 
@@ -97,18 +122,20 @@ application graphique sans toucher au moteur.
 
 ```text
 nav-cli ──▶ nav-engine ──▶ std
-nav-dom ──▶ std
+nav-html ──▶ nav-dom ──▶ std
+nav-html ──▶ html5ever
 ```
 
-Aucune dépendance externe n'est utilisée. Le `Cargo.lock` est versionné, car le
-projet produit une application. `nav-engine` dépendra de `nav-dom` lorsque le
-pipeline de document sera réellement orchestré.
+`html5ever` est la seule dépendance externe directe de production. Le
+`Cargo.lock` est versionné, car le projet produit une application.
+`nav-engine` dépendra de `nav-dom` et `nav-html` lorsque le pipeline de
+document sera réellement orchestré.
 
-## Dépendances futures étudiées
+## Dépendances externes
 
-| Crate | Usage prévu | Décision |
+| Crate | Usage | Décision |
 |---|---|---|
-| `html5ever` | Tokenizer et constructeur d'arbre HTML5 | À intégrer dans un futur crate `nav-html`, via un adaptateur `TreeSink` |
+| `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | À intégrer plus tard comme couche lexicale, pas comme moteur CSS complet |
 | `selectors` | Sélecteurs CSS | Envisagé avec la couche CSS ; compatible avec la licence MPL-2.0 du projet |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
@@ -117,8 +144,8 @@ pipeline de document sera réellement orchestré.
 
 Points de vigilance :
 
-- `html5ever` ne fournit pas de DOM utilisable par un moteur ; il faut
-  implémenter `TreeSink` vers notre propre arène.
+- `html5ever` ne fournit pas de DOM utilisable par un moteur ; l'adaptateur
+  `TreeSink` implémenté dans `nav-html` construit notre arène.
 - `cssparser` ne fournit ni cascade, ni sélecteurs, ni valeurs typées.
 - `wgpu` ne fournit ni texte, ni primitives 2D de haut niveau.
 - `cssparser` et `selectors` sont sous MPL-2.0, comme le code original de Nav ;
@@ -164,9 +191,9 @@ application / nav-cli
         └──▶ nav-platform ──▶ nav-render ──▶ display list
 ```
 
-`nav-dom` existe déjà. Les autres crates (`nav-html`, `nav-css`, `nav-layout`,
-`nav-render`, `nav-platform`, `nav-text`) ne seront créées qu'au moment où elles
-contiendront du code réel.
+`nav-dom` et `nav-html` existent déjà. Les autres crates (`nav-css`,
+`nav-layout`, `nav-render`, `nav-platform`, `nav-text`) ne seront créées qu'au
+moment où elles contiendront du code réel.
 
 ## Structures de données
 
@@ -216,6 +243,7 @@ pub enum NodeData {
 }
 
 pub struct Element {
+    namespace: Box<str>,
     name: Box<str>,
     attributes: Box<[Attribute]>,
 }
@@ -234,10 +262,12 @@ pub struct Doctype {
 
 API actuelle :
 
-- `Document::new`, `root`, `node` ;
-- `create_element`, `create_text`, `create_comment`, `create_doctype` ;
-- `append_child`, `insert_before`, `detach`, `children` ;
-- `Element::name`, `attributes`, `attribute` ;
+- `Document::new`, `root`, `node`, `children` ;
+- `create_element`, `create_element_in_namespace`, `create_text`,
+  `create_comment`, `create_doctype` ;
+- `append_child`, `insert_before`, `detach`, `append_text`,
+  `add_attributes_if_missing` ;
+- `Element::namespace`, `name`, `attributes`, `attribute` ;
 - `Attribute::new`, `name`, `value` ;
 - `Doctype::name`, `public_id`, `system_id`.
 
@@ -245,6 +275,8 @@ Les mutations vérifient leurs entrées et renvoient `TreeError`. Un nœud d'un
 autre document est rejeté, la racine ne peut pas être déplacée, l'insertion
 avant la racine est refusée et un déplacement qui créerait un cycle est rejeté.
 Ajouter un nœud déjà attaché le détache d'abord de son ancien parent.
+`append_text` et `add_attributes_if_missing` sont des primitives utilisées par
+l'adaptateur HTML pour respecter les exigences de `TreeSink`.
 
 Choix :
 
@@ -254,6 +286,7 @@ Choix :
 - liens parent, enfants et frères pour les opérations de construction d'arbre ;
 - `NodeData` en enum : un élément HTML est une donnée, pas un type Rust
   distinct ;
+- les espaces de noms des éléments sont conservés sous forme de chaînes ;
 - pas de style ni de géométrie dans le DOM ;
 - pas de `Rc<RefCell<...>>` et pas de références auto-référentes.
 
@@ -355,15 +388,22 @@ Tests présents :
 - création des nœuds document, doctype, élément, texte et commentaire ;
 - liens parent/enfants/frères après ajout, insertion et détachement ;
 - déplacement d'un nœud entre deux parents ;
+- fusion de textes adjacents et ajout d'attributs manquants ;
 - rejet des nœuds étrangers, du déplacement de la racine, de l'insertion avant
   la racine et des cycles ;
+- parsing d'un document HTML complet et des éléments `html`/`head`/`body`
+  implicites ;
+- conservation des attributs, commentaires et espaces de noms ;
+- fusion de texte produite par le parseur ;
+- contenu de `<template>` stocké comme enfants ;
+- collecte d'erreurs de parsing récupérables ;
 - chargement via la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
 - code de sortie et message en cas de fichier absent.
 
 Les tests de source et de CLI utilisent `CARGO_TARGET_TMPDIR` et ne dépendent
-d'aucune bibliothèque de fichiers temporaires. Les tests du DOM sont purement
-en mémoire.
+d'aucune bibliothèque de fichiers temporaires. Les tests du DOM et du parseur
+sont purement en mémoire.
 
 Tests prévus aux étapes suivantes :
 
@@ -402,7 +442,7 @@ Une matrice Windows/macOS/Android/iOS sera ajoutée lorsque les premières
 briques multiplateformes existeront réellement.
 
 Le code original de Nav est sous MPL-2.0. Les obligations de cette licence et
-celles des dépendances futures sont documentées dans
+celles des dépendances actuelles et futures sont documentées dans
 [`docs/licences.md`](licences.md).
 
 ## Risques et mitigations
@@ -417,7 +457,9 @@ celles des dépendances futures sont documentées dans
 | Obligations MPL | Conserver les notices, publier les fichiers modifiés, auditer les dépendances |
 | Optimisations prématurées | Mesurer avant d'optimiser, garder les structures simples |
 | Portabilité prématurée | Linux d'abord, pas d'abstraction de plateforme avant un second OS |
-| Encodages HTML non UTF-8 | Limitation documentée, détection d'encodage avec le parseur |
+| Encodages HTML non UTF-8 | Limitation documentée, détection d'encodage avant le parseur |
+| Templates non conformes | Contenu stocké comme enfants du template ; fragment dédié à introduire |
+| Attributs sans espace de noms | Les noms locaux sont conservés ; ajouter namespace/préfixe avant SVG complet |
 
 ## Alternatives écartées
 
@@ -435,9 +477,9 @@ celles des dépendances futures sont documentées dans
 
 ## Prochaines étapes recommandées
 
-1. Stabiliser la fondation actuelle et son usage.
-2. Intégrer `html5ever` dans `nav-html` via un adaptateur `TreeSink` vers
-   `nav-dom`, avec le corpus `html5lib-tests`.
+1. Valider l'adaptateur avec le corpus `html5lib-tests` (construction d'arbre).
+2. Relier `Source` et `nav-html` dans `nav-engine` pour exposer un document
+   parsé, puis brancher la CLI sur cette API.
 3. Ajouter un sous-ensemble CSS très limité avec `cssparser`.
 4. Implémenter une disposition de blocs simple.
 5. Produire une display list et un backend de rendu headless.
