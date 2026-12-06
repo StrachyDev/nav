@@ -139,6 +139,8 @@ dependencies = [
  "nav-css",
  "nav-dom",
  "nav-html",
+ "nav-layout",
+ "nav-paint",
 ]
 
 [[package]]
@@ -147,6 +149,23 @@ version = "0.1.0"
 dependencies = [
  "html5ever",
  "nav-dom",
+]
+
+[[package]]
+name = "nav-layout"
+version = "0.1.0"
+dependencies = [
+ "nav-css",
+ "nav-dom",
+]
+
+[[package]]
+name = "nav-paint"
+version = "0.1.0"
+dependencies = [
+ "nav-css",
+ "nav-dom",
+ "nav-layout",
 ]
 
 [[package]]

@@ -3,10 +3,10 @@
 ## Statut
 
 Ce document décrit la fondation technique du projet et l'architecture cible à
-court terme. Il ne décrit pas un moteur complet : la disposition, le rendu et
-JavaScript sont volontairement hors périmètre pour l'instant. Le parsing HTML5
-est intégré via `html5ever`, produit un DOM `nav-dom`, et un sous-ensemble CSS
-calcule des styles sur ce DOM.
+court terme. Il ne décrit pas un moteur complet : le rendu et JavaScript sont
+volontairement hors périmètre pour l'instant. Le parsing HTML5 est intégré via
+`html5ever`, produit un DOM `nav-dom`, un sous-ensemble CSS calcule des styles,
+et un premier étage de disposition calcule des boîtes et rectangles.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -24,17 +24,23 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à cinq crates.
+1. Workspace Cargo à sept crates.
 2. Chargement d'un fichier local en UTF-8.
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
 4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
 5. Sous-ensemble CSS via `cssparser` : sélecteurs simples, cascade, styles
    inline, `!important` et feuille de style par défaut du navigateur.
-6. Orchestration chargement + parsing + styles dans `nav-engine::Page`.
-7. Gestion explicite des erreurs de lecture et d'encodage.
-8. CLI de diagnostic qui affiche l'arbre DOM et les styles calculés.
-9. Tests unitaires, d'intégration et de CLI.
-10. Script de vérification locale avec formatage, lints, tests et build.
+6. Disposition minimale dans `nav-layout` : boîtes bloc/inline/texte, marges,
+   remplissages, largeur disponible et hauteur selon le contenu.
+7. Display list et rasterisation logicielle headless dans `nav-paint`
+   (rectangles, texte bitmap, export PPM).
+8. Orchestration chargement + parsing + styles + layout + rendu dans
+   `nav-engine::Page`.
+9. Gestion explicite des erreurs de lecture et d'encodage.
+10. CLI de diagnostic/rendu qui affiche DOM/styles/layout et peut exporter un
+    PPM.
+11. Tests unitaires, d'intégration et de CLI.
+12. Script de vérification locale avec formatage, lints, tests et build.
 
 ## Workspace et responsabilités
 
@@ -64,8 +70,20 @@ nav/
 │   │   ├── src/stylesheet.rs
 │   │   ├── src/tree.rs
 │   │   └── tests/cascade.rs
+│   ├── nav-layout/
+│   │   ├── src/lib.rs
+│   │   ├── src/geometry.rs
+│   │   ├── src/tree.rs
+│   │   └── tests/layout.rs
+│   ├── nav-paint/
+│   │   ├── src/lib.rs
+│   │   ├── src/display_list.rs
+│   │   ├── src/font.rs
+│   │   ├── src/raster.rs
+│   │   └── tests/paint.rs
 │   └── nav-cli/
 │       ├── src/main.rs
+│       ├── src/layout.rs
 │       ├── src/styles.rs
 │       └── src/tree.rs
 ├── docs/
@@ -83,7 +101,7 @@ Responsabilité actuelle :
   son chemin et son contenu ;
 - `page` : charger, parser, calculer les styles, et exposer le document, le mode
   de compatibilité, les erreurs récupérables, les feuilles de style et
-  l'arbre de styles.
+  l'arbre de styles ; construire un arbre de disposition à la demande.
 
 Responsabilités futures :
 
@@ -162,8 +180,42 @@ application graphique sans toucher au moteur.
 
 La CLI charge la page via `nav-engine`, affiche un résumé (taille, mode de
 compatibilité, nombre d'erreurs de parsing, nombre de feuilles de style auteur),
-l'arbre DOM indenté, puis les styles calculés de chaque élément. Les messages de
-parsing récupérables sont écrits sur la sortie d'erreur.
+l'arbre DOM indenté, les styles calculés de chaque élément, puis l'arbre de
+disposition (viewport fixe de 800 px). Les messages de parsing récupérables
+sont écrits sur la sortie d'erreur.
+
+### `nav-layout`
+
+Bibliothèque de disposition. Elle dépend de `nav-dom` et `nav-css`.
+
+Responsabilité actuelle :
+
+- construction d'un arbre de boîtes à partir du DOM et du `StyleTree` ;
+- boîtes bloc, inline, texte et blocs anonymes pour les mélanges inline/bloc ;
+- calcul de la largeur disponible, des marges et des remplissages ;
+- empilement vertical des blocs ;
+- mise en ligne simple du texte (mesure heuristique en pixels logiques) ;
+- rectangles de contenu, de bordure (sans bordure modélisée) et de marge.
+
+Limites volontaires : pas de `width`/`height` CSS, pas de margin collapsing,
+pas de positionnement, pas de flottants, pas de flex/grid, pas de shaping réel
+du texte.
+
+### `nav-paint`
+
+Bibliothèque de peinture headless. Elle dépend de `nav-layout` et `nav-css`.
+
+Responsabilité actuelle :
+
+- construction d'une display list à partir de l'arbre de disposition ;
+- peinture des fonds (`background-color`) sur la border box ;
+- peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
+- rasterisation logicielle RGBA dans un `Canvas` ;
+- export PPM (P6).
+
+Limites volontaires : pas de vraie police/shaping, pas d'images, pas de
+bordures, pas de clipping, pas de blending complexe au-delà de l'alpha simple,
+pas de rendu GPU/fenêtre.
 
 ### Dépendances actuelles
 
@@ -171,6 +223,10 @@ parsing récupérables sont écrits sur la sortie d'erreur.
 nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
                         ├──▶ nav-css ──▶ nav-dom
                         │            └──▶ cssparser
+                        ├──▶ nav-layout ──▶ nav-dom
+                        │              └──▶ nav-css
+                        ├──▶ nav-paint ──▶ nav-layout
+                        │              └──▶ nav-css
                         └──▶ nav-dom
 nav-html ──▶ html5ever
 ```
@@ -239,9 +295,10 @@ application / nav-cli
         └──▶ nav-platform ──▶ nav-render ──▶ display list
 ```
 
-`nav-dom` et `nav-html` existent déjà. `nav-css` commence avec un sous-ensemble
-réel et testé. Les autres crates (`nav-layout`, `nav-render`, `nav-platform`,
-`nav-text`) ne seront créées qu'au moment où elles contiendront du code réel.
+`nav-dom`, `nav-html`, `nav-css`, `nav-layout` et `nav-paint` existent déjà
+avec des sous-ensembles réels et testés. Les autres crates (`nav-platform`,
+`nav-text`, et un éventuel backend fenêtre/GPU) ne seront créées qu'au moment
+où elles contiendront du code réel.
 
 ## Structures de données
 

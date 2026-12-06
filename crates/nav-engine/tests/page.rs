@@ -122,3 +122,27 @@ fn applies_user_agent_defaults_without_author_css() {
     assert_eq!(page.style(div).expect("style").display, Display::Block);
     assert_eq!(page.style(span).expect("style").display, Display::Inline);
 }
+
+#[test]
+fn builds_a_layout_tree() {
+    let directory = test_dir("page-layout");
+    let path = directory.join("layout.html");
+    fs::write(
+        &path,
+        "<!doctype html><body style=\"margin:0\"><div>Hello</div></body>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let layout = page.layout(300.0);
+    let document = page.document();
+    let div = find_element(document, document.root(), "div").expect("div");
+    let div_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(div))
+        .expect("div box");
+
+    assert_eq!(div_box.content().width, 300.0);
+    assert!(div_box.content().height > 0.0);
+}

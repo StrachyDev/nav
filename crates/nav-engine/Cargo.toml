@@ -11,6 +11,8 @@ description = "Headless core of the Nav browser engine."
 nav-css = { path = "../nav-css" }
 nav-dom = { path = "../nav-dom" }
 nav-html = { path = "../nav-html" }
+nav-layout = { path = "../nav-layout" }
+nav-paint = { path = "../nav-paint" }
 
 [lints]
 workspace = true

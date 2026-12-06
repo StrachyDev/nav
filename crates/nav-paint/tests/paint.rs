@@ -1,0 +1,117 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use nav_css::{Color, StyleTree};
+use nav_dom::{Attribute, Document, NodeId};
+use nav_layout::LayoutTree;
+use nav_paint::{DisplayItem, build_display_list, render_to_canvas};
+
+fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let node = document.create_element(
+        name,
+        attrs
+            .iter()
+            .map(|(name, value)| Attribute::new(*name, *value)),
+    );
+    document.append_child(parent, node).expect("append");
+    node
+}
+
+fn text(document: &mut Document, parent: NodeId, value: &str) -> NodeId {
+    let node = document.create_text(value);
+    document.append_child(parent, node).expect("append");
+    node
+}
+
+#[test]
+fn builds_display_list_with_background_and_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;background-color:#ff0000;color:#00ff00")],
+    );
+    text(&mut document, p, "Hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    assert!(list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0)
+    )));
+    assert!(list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::Text { text, color, .. } if text == "Hi" && *color == Color::rgb(0, 255, 0)
+    )));
+}
+
+#[test]
+fn renders_text_pixels() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;color:#000000;font-size:7px")],
+    );
+    text(&mut document, p, "H");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 50.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 20, 10, Color::WHITE);
+
+    // 'H' should paint some black pixels near the origin.
+    let mut black_pixels = 0;
+    let (chunks, _) = canvas.pixels().as_chunks::<4>();
+    for [r, g, b, _a] in chunks {
+        if *r == 0 && *g == 0 && *b == 0 {
+            black_pixels += 1;
+        }
+    }
+    assert!(black_pixels > 5, "expected text pixels, got {black_pixels}");
+}
+
+#[test]
+fn renders_background_rect() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let _div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:0;background-color:#0000ff;padding:2px")],
+    );
+    // Note: width is not supported; background should still paint over content+padding.
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 20.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 10, 10, Color::WHITE);
+
+    let px = &canvas.pixels()[0..4];
+    // Body margin is 0 and div has padding 2px so border box starts at 0,0.
+    assert_eq!(px[0], 0);
+    assert_eq!(px[1], 0);
+    assert_eq!(px[2], 255);
+}
+
+#[test]
+fn ppm_has_header() {
+    let canvas = nav_paint::Canvas::new(2, 1, Color::rgb(10, 20, 30));
+    let ppm = canvas.to_ppm();
+    assert!(ppm.starts_with(b"P6\n2 1\n255\n"));
+    assert_eq!(&ppm[ppm.len() - 6..], &[10, 20, 30, 10, 20, 30]);
+}

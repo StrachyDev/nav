@@ -84,6 +84,26 @@ fn prints_user_agent_styles_without_author_css() {
 }
 
 #[test]
+fn prints_layout_tree() {
+    let directory = test_dir("cli-layout");
+    let path = directory.join("layout.html");
+    fs::write(
+        &path,
+        "<!doctype html><body style=\"margin:0\"><p style=\"margin:0\">Hi</p></body>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("<html> at (0, 0) size 800x"));
+    assert!(stdout.contains("<body> at (0, 0) size 800x"));
+    assert!(stdout.contains("<p> at (0, 0) size 800x"));
+    assert!(stdout.contains("\"Hi\" at (0, 0) size"));
+}
+
+#[test]
 fn reports_recoverable_parse_errors() {
     let directory = test_dir("cli-parse-errors");
     let path = directory.join("broken.html");
@@ -117,7 +137,7 @@ fn extra_argument_is_a_usage_error() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
-    assert!(stderr.contains("expected exactly one file path"));
+    assert!(stderr.contains("unexpected argument"));
 }
 
 #[test]
@@ -130,4 +150,32 @@ fn missing_file_is_a_runtime_error() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
     assert!(stderr.contains("failed to read"));
+}
+
+#[test]
+fn renders_to_ppm_output() {
+    let directory = test_dir("cli-render-ppm");
+    let path = directory.join("page.html");
+    let out = directory.join("page.ppm");
+    fs::write(
+        &path,
+        "<!doctype html><body style=\"margin:0\"><p style=\"margin:0;color:#000\">Hi</p></body>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        out.as_os_str(),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("rendered 800x600 to"));
+    let ppm = fs::read(&out).expect("ppm exists");
+    assert!(ppm.starts_with(b"P6\n800 600\n255\n"));
 }

@@ -5,8 +5,8 @@
 //! Headless core of the Nav browser engine.
 //!
 //! A [`Page`] reads a local UTF-8 file, parses it into a [`nav_dom`]
-//! document and computes a [`StyleTree`] from the user-agent and author
-//! stylesheets. Layout and rendering are intentionally out of scope.
+//! document, computes a [`StyleTree`], builds a [`LayoutTree`], and can
+//! produce a headless raster image.
 
 mod page;
 mod source;
@@ -14,5 +14,7 @@ mod source;
 pub use nav_css::{Color, ComputedStyle, Display, Edges, FontWeight, StyleSheet, StyleTree};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
+pub use nav_layout::{BoxId, LayoutBox, LayoutTree, Rect};
+pub use nav_paint::{Canvas, DisplayItem, DisplayList, build_display_list, render_to_canvas};
 pub use page::Page;
 pub use source::{Source, SourceError};

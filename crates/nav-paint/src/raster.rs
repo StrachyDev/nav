@@ -1,0 +1,171 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use nav_css::Color;
+
+use crate::display_list::{DisplayItem, DisplayList};
+use crate::font;
+
+/// An RGBA pixel buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Canvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(width: u32, height: u32, background: Color) -> Self {
+        let pixels = vec![0; (width as usize) * (height as usize) * 4];
+        let mut canvas = Self {
+            width,
+            height,
+            pixels,
+        };
+        canvas.clear(background);
+        canvas
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub fn clear(&mut self, color: Color) {
+        let (chunks, _) = self.pixels.as_chunks_mut::<4>();
+        for chunk in chunks {
+            *chunk = [color.red, color.green, color.blue, color.alpha];
+        }
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
+        if color.alpha == 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let x0 = x.max(0) as u32;
+        let y0 = y.max(0) as u32;
+        let x1 = ((x + width).max(0) as u32).min(self.width);
+        let y1 = ((y + height).max(0) as u32).min(self.height);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.blend_pixel(px, py, color);
+            }
+        }
+    }
+
+    pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, font_size: f32) {
+        if color.alpha == 0 || font_size <= 0.0 {
+            return;
+        }
+        // Match layout metrics: advance = font_size * 0.6, line box = font_size * 1.2.
+        let advance = font_size * 0.6;
+        let glyph_w = font_size * 0.5;
+        let glyph_h = font_size;
+        let mut cursor_x = x as f32;
+        for ch in text.chars() {
+            if ch == '\n' {
+                cursor_x = x as f32;
+                continue;
+            }
+            let glyph = font::glyph(ch);
+            for (col, bits) in glyph.iter().enumerate() {
+                for row in 0..font::GLYPH_HEIGHT {
+                    if (bits >> row) & 1 == 0 {
+                        continue;
+                    }
+                    let px0 =
+                        (cursor_x + col as f32 * glyph_w / font::GLYPH_WIDTH as f32).round() as i32;
+                    let py0 = (y as f32 + row as f32 * glyph_h / font::GLYPH_HEIGHT as f32).round()
+                        as i32;
+                    let px1 = (cursor_x + (col as f32 + 1.0) * glyph_w / font::GLYPH_WIDTH as f32)
+                        .round() as i32;
+                    let py1 = (y as f32 + (row as f32 + 1.0) * glyph_h / font::GLYPH_HEIGHT as f32)
+                        .round() as i32;
+                    self.fill_rect(px0, py0, (px1 - px0).max(1), (py1 - py0).max(1), color);
+                }
+            }
+            cursor_x += advance;
+        }
+    }
+
+    fn blend_pixel(&mut self, x: u32, y: u32, src: Color) {
+        let idx = ((y * self.width + x) as usize) * 4;
+        if src.alpha == 255 {
+            self.pixels[idx] = src.red;
+            self.pixels[idx + 1] = src.green;
+            self.pixels[idx + 2] = src.blue;
+            self.pixels[idx + 3] = 255;
+            return;
+        }
+        let sa = src.alpha as f32 / 255.0;
+        let da = self.pixels[idx + 3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.0 {
+            self.pixels[idx] = 0;
+            self.pixels[idx + 1] = 0;
+            self.pixels[idx + 2] = 0;
+            self.pixels[idx + 3] = 0;
+            return;
+        }
+        let blend = |s: u8, d: u8| -> u8 {
+            let s = s as f32 / 255.0;
+            let d = d as f32 / 255.0;
+            (((s * sa + d * da * (1.0 - sa)) / out_a) * 255.0).round() as u8
+        };
+        self.pixels[idx] = blend(src.red, self.pixels[idx]);
+        self.pixels[idx + 1] = blend(src.green, self.pixels[idx + 1]);
+        self.pixels[idx + 2] = blend(src.blue, self.pixels[idx + 2]);
+        self.pixels[idx + 3] = (out_a * 255.0).round() as u8;
+    }
+
+    /// Encodes the canvas as a PPM (P6) image.
+    pub fn to_ppm(&self) -> Vec<u8> {
+        let header = format!("P6\n{} {}\n255\n", self.width, self.height);
+        let mut out =
+            Vec::with_capacity(header.len() + (self.width as usize * self.height as usize * 3));
+        out.extend_from_slice(header.as_bytes());
+        let (chunks, _) = self.pixels.as_chunks::<4>();
+        for [r, g, b, _a] in chunks {
+            out.push(*r);
+            out.push(*g);
+            out.push(*b);
+        }
+        out
+    }
+}
+
+/// Renders a display list into a canvas.
+pub fn render_to_canvas(list: &DisplayList, width: u32, height: u32, background: Color) -> Canvas {
+    let mut canvas = Canvas::new(width, height, background);
+    for item in list.items() {
+        match item {
+            DisplayItem::FillRect { rect, color } => {
+                canvas.fill_rect(
+                    rect.x.floor() as i32,
+                    rect.y.floor() as i32,
+                    rect.width.ceil() as i32,
+                    rect.height.ceil() as i32,
+                    *color,
+                );
+            }
+            DisplayItem::Text {
+                x,
+                y,
+                text,
+                color,
+                font_size,
+            } => {
+                canvas.draw_text(x.round() as i32, y.round() as i32, text, *color, *font_size);
+            }
+        }
+    }
+    canvas
+}

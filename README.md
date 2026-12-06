@@ -13,12 +13,14 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom` ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
-- orchestration chargement + parsing + styles via `nav-engine::Page` ;
-- CLI de diagnostic `nav` qui affiche l'arbre DOM et les styles calculés ;
+- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, marges et remplissages, largeur disponible et hauteur selon le contenu ;
+- display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond et texte bitmap, export PPM ;
+- orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
+- CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
-Ne sont pas encore implémentés : disposition, rendu, réseau et JavaScript. Le CSS reste volontairement limité (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
+Ne sont pas encore implémentés : fenêtre/rendu GPU, réseau et JavaScript. Le CSS, la disposition et le rendu restent volontairement limités (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
 
 ## Prérequis
 
@@ -38,7 +40,9 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-dom/                # arène DOM, NodeId et opérations d'arbre
 │   ├── nav-html/               # parsing HTML5 vers nav-dom
 │   ├── nav-css/                # sous-ensemble CSS, cascade et styles calculés
-│   └── nav-cli/                # binaire `nav`, point d'entrée de diagnostic
+│   ├── nav-layout/             # disposition bloc/inline/texte
+│   ├── nav-paint/              # display list + rasterisation logicielle/PPM
+│   └── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/licences.md            # synthèse des obligations de licence
 ├── scripts/check.sh            # vérification locale complète
@@ -62,9 +66,15 @@ cargo run -p nav-cli -- chemin/vers/page.html
 ```
 
 La CLI affiche la taille de la source, le mode de compatibilité, le nombre
-d'erreurs de parsing, le nombre de feuilles de style auteur, l'arbre DOM indenté
-puis les styles calculés de chaque élément. Les erreurs récupérables sont
+d'erreurs de parsing, le nombre de feuilles de style auteur, l'arbre DOM indenté,
+les styles calculés puis l'arbre de disposition. Les erreurs récupérables sont
 écrites sur la sortie d'erreur.
+
+Exporter un rendu headless (PPM P6, 800x600) :
+
+```sh
+cargo run -p nav-cli -- chemin/vers/page.html --out rendu.ppm
+```
 
 Exécuter les tests :
 
@@ -97,8 +107,8 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 
 - Un seul fichier local est accepté.
 - Le contenu doit être en UTF-8.
-- La CLI charge, parse et calcule les styles, puis affiche un résumé, l'arbre DOM et les styles calculés.
-- Aucune disposition et aucun rendu ne sont encore appliqués.
+- La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
+- Le rendu est headless : export PPM (800x600) avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de fenêtre ni de GPU.
 - Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe et descendant ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `margin` et `padding` ; aux longueurs en pixels ; et aux couleurs nommées, hexadécimales et `transparent`.
 - Les feuilles de style auteur sont lues dans les éléments `<style>` et les attributs `style`. Les feuilles externes (`<link rel="stylesheet">`) et les blocs `@media` ne sont pas encore pris en charge.
 - Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0) et `cssparser` (MPL-2.0).

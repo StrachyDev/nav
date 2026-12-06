@@ -1,0 +1,15 @@
+[package]
+name = "nav-layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Layout for the Nav browser engine."
+
+[dependencies]
+nav-css = { path = "../nav-css" }
+nav-dom = { path = "../nav-dom" }
+
+[lints]
+workspace = true

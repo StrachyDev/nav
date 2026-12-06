@@ -7,6 +7,8 @@ use std::path::Path;
 use nav_css::{ComputedStyle, StyleSheet, StyleTree, stylesheets_from_document};
 use nav_dom::{Document, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
+use nav_layout::LayoutTree;
+use nav_paint::{Canvas, build_display_list, render_to_canvas};
 
 use crate::{Source, SourceError};
 
@@ -68,5 +70,22 @@ impl Page {
     /// Returns the computed style of `node`, if the node belongs to this page.
     pub fn style(&self, node: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(node)
+    }
+
+    /// Builds a layout tree for the current page using `viewport_width`.
+    pub fn layout(&self, viewport_width: f32) -> LayoutTree {
+        LayoutTree::build(self.document(), &self.styles, viewport_width)
+    }
+
+    /// Renders the page to an RGBA canvas.
+    pub fn render(&self, viewport_width: u32, viewport_height: u32) -> Canvas {
+        let layout = self.layout(viewport_width as f32);
+        let list = build_display_list(&layout);
+        render_to_canvas(
+            &list,
+            viewport_width,
+            viewport_height,
+            nav_css::Color::WHITE,
+        )
     }
 }
