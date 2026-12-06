@@ -183,3 +183,26 @@ fn lays_out_foreign_element_as_inline_by_default() {
     let layout = LayoutTree::build(&document, &styles, 800.0);
     assert!(find_box_for_node(&layout, svg).is_some());
 }
+
+#[test]
+fn respects_explicit_width_and_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;height:30px;padding:5px;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+    let div_box = find_box_for_node(&layout, div).expect("div");
+
+    assert_eq!(div_box.content().width, 100.0);
+    assert_eq!(div_box.content().height, 30.0);
+    assert_eq!(div_box.border_box().width, 110.0);
+    assert_eq!(div_box.border_box().height, 40.0);
+}

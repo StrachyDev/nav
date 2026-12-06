@@ -91,6 +91,22 @@ impl Edges {
     }
 }
 
+/// A dimension that can be automatic or an absolute pixel length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dimension {
+    Auto,
+    Px(f32),
+}
+
+impl Dimension {
+    pub fn px(self) -> Option<f32> {
+        match self {
+            Self::Px(value) => Some(value),
+            Self::Auto => None,
+        }
+    }
+}
+
 /// The style values needed by the first layout implementation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -99,6 +115,8 @@ pub struct ComputedStyle {
     pub background_color: Color,
     pub font_size: f32,
     pub font_weight: FontWeight,
+    pub width: Dimension,
+    pub height: Dimension,
     pub margin: Edges,
     pub padding: Edges,
 }
@@ -112,6 +130,8 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
+            width: Dimension::Auto,
+            height: Dimension::Auto,
             margin: Edges::ZERO,
             padding: Edges::ZERO,
         }
@@ -125,6 +145,8 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
+            width: Dimension::Auto,
+            height: Dimension::Auto,
             margin: Edges::ZERO,
             padding: Edges::ZERO,
         }
@@ -137,6 +159,8 @@ impl ComputedStyle {
             Declaration::BackgroundColor(value) => self.background_color = *value,
             Declaration::FontSize(value) => self.font_size = *value,
             Declaration::FontWeight(value) => self.font_weight = *value,
+            Declaration::Width(value) => self.width = *value,
+            Declaration::Height(value) => self.height = *value,
             Declaration::Margin(value) => self.margin = *value,
             Declaration::MarginTop(value) => self.margin.top = *value,
             Declaration::MarginRight(value) => self.margin.right = *value,
@@ -164,6 +188,8 @@ pub(crate) enum Declaration {
     BackgroundColor(Color),
     FontSize(f32),
     FontWeight(FontWeight),
+    Width(Dimension),
+    Height(Dimension),
     Margin(Edges),
     MarginTop(f32),
     MarginRight(f32),

@@ -308,8 +308,11 @@ impl LayoutTree {
             left: style.padding.left,
         };
 
-        let total = margin.horizontal() + padding.horizontal();
-        let width = (containing.width - total).max(0.0);
+        let available = (containing.width - margin.horizontal() - padding.horizontal()).max(0.0);
+        let width = match style.width.px() {
+            Some(value) => value.max(0.0).min(available),
+            None => available,
+        };
 
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width;
@@ -343,7 +346,6 @@ impl LayoutTree {
                     let margin_box = self.boxes[child.index()].margin_box();
                     cursor_y = margin_box.y + margin_box.height;
                 } else {
-                    // Should not happen after wrapping, but handle gracefully.
                     self.layout_inline(child, content_x, cursor_y, content_width);
                     let margin_box = self.boxes[child.index()].margin_box();
                     cursor_y = margin_box.y + margin_box.height;
@@ -354,7 +356,8 @@ impl LayoutTree {
         }
 
         let b = &mut self.boxes[box_id.index()];
-        b.content.height = (cursor_y - b.content.y).max(0.0);
+        let auto_height = (cursor_y - b.content.y).max(0.0);
+        b.content.height = b.style.height.px().unwrap_or(auto_height).max(0.0);
     }
 
     fn layout_inline_children(

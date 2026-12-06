@@ -11,7 +11,9 @@
 mod page;
 mod source;
 
-pub use nav_css::{Color, ComputedStyle, Display, Edges, FontWeight, StyleSheet, StyleTree};
+pub use nav_css::{
+    Color, ComputedStyle, Dimension, Display, Edges, FontWeight, StyleSheet, StyleTree,
+};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
 pub use nav_layout::{BoxId, LayoutBox, LayoutTree, Rect};

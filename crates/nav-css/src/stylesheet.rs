@@ -12,7 +12,7 @@ use cssparser::{
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::Selector;
-use crate::style::{Color, Declaration, Display, Edges, FontWeight};
+use crate::style::{Color, Declaration, Dimension, Display, Edges, FontWeight};
 
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6,
@@ -245,6 +245,10 @@ fn parse_declaration(
         vec![Declaration::FontSize(parse_font_size(input)?)]
     } else if name.eq_ignore_ascii_case("font-weight") {
         vec![Declaration::FontWeight(parse_font_weight(input)?)]
+    } else if name.eq_ignore_ascii_case("width") {
+        vec![Declaration::Width(parse_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("height") {
+        vec![Declaration::Height(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_edges(input, false)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -383,4 +387,14 @@ fn parse_non_negative_length(input: &mut Parser<'_>) -> Result<f32, ParseError<(
     } else {
         Err(ParseError::unexpected_token())
     }
+}
+
+fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        return Ok(Dimension::Auto);
+    }
+    Ok(Dimension::Px(parse_length(input)?))
 }

@@ -7,14 +7,14 @@
 //! The current subset supports type, universal, id, class and descendant
 //! selectors, the cascade, inline `style` attributes, `!important`, and the
 //! properties needed by the first block layout: `display`, `color`,
-//! `background-color`, `font-size`, `font-weight`, `margin` and `padding`.
-//! Lengths are expressed in pixels.
+//! `background-color`, `font-size`, `font-weight`, `width`, `height`,
+//! `margin` and `padding`. Lengths are expressed in pixels.
 
 mod selector;
 mod style;
 mod stylesheet;
 mod tree;
 
-pub use style::{Color, ComputedStyle, Display, Edges, FontWeight};
+pub use style::{Color, ComputedStyle, Dimension, Display, Edges, FontWeight};
 pub use stylesheet::{StyleSheet, stylesheets_from_document};
 pub use tree::StyleTree;
