@@ -20,7 +20,7 @@ fn run(arguments: &[&std::ffi::OsStr]) -> Output {
 }
 
 #[test]
-fn loads_a_file() {
+fn loads_and_prints_the_document_tree() {
     let directory = test_dir("cli-loads-file");
     let path = directory.join("page.html");
     let contents = "<!doctype html><title>Nav</title>";
@@ -34,10 +34,33 @@ fn loads_a_file() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    assert_eq!(
-        stdout.trim(),
-        format!("loaded {} bytes from {}", contents.len(), path.display())
-    );
+    assert!(stdout.contains(&format!(
+        "loaded {} bytes from {}",
+        contents.len(),
+        path.display()
+    )));
+    assert!(stdout.contains("quirks: no-quirks"));
+    assert!(stdout.contains("parse errors: 0"));
+    assert!(stdout.contains("#document"));
+    assert!(stdout.contains("<!doctype html>"));
+    assert!(stdout.contains("<html>"));
+    assert!(stdout.contains("<title>"));
+    assert!(stdout.contains("\"Nav\""));
+}
+
+#[test]
+fn reports_recoverable_parse_errors() {
+    let directory = test_dir("cli-parse-errors");
+    let path = directory.join("broken.html");
+    fs::write(&path, "<div><span></div>").expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(!stdout.contains("parse errors: 0"));
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(stderr.contains("parse error:"));
 }
 
 #[test]

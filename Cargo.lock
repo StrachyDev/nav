@@ -83,6 +83,10 @@ version = "0.1.0"
 [[package]]
 name = "nav-engine"
 version = "0.1.0"
+dependencies = [
+ "nav-dom",
+ "nav-html",
+]
 
 [[package]]
 name = "nav-html"

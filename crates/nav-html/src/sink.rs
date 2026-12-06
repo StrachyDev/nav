@@ -7,13 +7,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use html5ever::interface::{
-    Attribute as HtmlAttribute, ElemName, ElementFlags, NodeOrText, QualName, QuirksMode, TreeSink,
+    Attribute as HtmlAttribute, ElemName, ElementFlags, NodeOrText, QualName, TreeSink,
 };
 use html5ever::tendril::StrTendril;
 use html5ever::{LocalName, Namespace};
 use nav_dom::{Attribute, Document, Node, NodeData, NodeId};
 
-use crate::ParsedDocument;
+use crate::{ParsedDocument, QuirksMode};
 
 /// Adapter that builds a [`nav_dom::Document`] from `html5ever` callbacks.
 ///
@@ -200,8 +200,8 @@ impl TreeSink for DomSink {
         left == right
     }
 
-    fn set_quirks_mode(&self, mode: QuirksMode) {
-        self.quirks_mode.set(mode);
+    fn set_quirks_mode(&self, mode: html5ever::interface::QuirksMode) {
+        self.quirks_mode.set(mode.into());
     }
 
     fn append_before_sibling(&self, sibling: &Self::Handle, new_node: NodeOrText<Self::Handle>) {

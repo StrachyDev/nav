@@ -7,5 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Headless core of the Nav browser engine."
 
+[dependencies]
+nav-dom = { path = "../nav-dom" }
+nav-html = { path = "../nav-html" }
+
 [lints]
 workspace = true

@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use html5ever::interface::QuirksMode;
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
-use nav_html::parse;
+use nav_html::{QuirksMode, parse};
 
 fn child_element(document: &Document, parent: NodeId, name: &str) -> NodeId {
     document

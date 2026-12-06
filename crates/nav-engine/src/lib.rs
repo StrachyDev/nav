@@ -4,9 +4,13 @@
 
 //! Headless core of the Nav browser engine.
 //!
-//! The current foundation only exposes local UTF-8 source loading. HTML
-//! parsing, styling, layout and rendering are intentionally out of scope.
+//! A [`Page`] reads a local UTF-8 file and parses it into a [`nav_dom`]
+//! document. Styling, layout and rendering are intentionally out of scope.
 
+mod page;
 mod source;
 
+pub use nav_dom::{Document, NodeData, NodeId};
+pub use nav_html::QuirksMode;
+pub use page::Page;
 pub use source::{Source, SourceError};

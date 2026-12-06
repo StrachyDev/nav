@@ -12,7 +12,8 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - chargement d'un fichier HTML local en UTF-8 ;
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom` ;
-- CLI de diagnostic `nav` ;
+- orchestration chargement + parsing via `nav-engine::Page` ;
+- CLI de diagnostic `nav` qui affiche l'arbre DOM ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
@@ -58,6 +59,10 @@ Lancer la CLI sur un fichier local :
 cargo run -p nav-cli -- chemin/vers/page.html
 ```
 
+La CLI affiche la taille de la source, le mode de compatibilité, le nombre
+d'erreurs de parsing et l'arbre DOM indenté. Les erreurs récupérables sont
+écrites sur la sortie d'erreur.
+
 Exécuter les tests :
 
 ```sh
@@ -89,8 +94,8 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 
 - Un seul fichier local est accepté.
 - Le contenu doit être en UTF-8.
-- La CLI ne fait que charger la source et afficher sa taille.
-- `nav-html` parse le HTML, mais n'est pas encore appelé par la CLI.
+- La CLI charge et parse la page, puis affiche un résumé et l'arbre DOM.
+- Aucun style CSS, aucune disposition et aucun rendu ne sont encore appliqués.
 - La seule dépendance externe de production est `html5ever` (MIT OR Apache-2.0).
 - Les contenus de `<template>` sont stockés comme enfants ordinaires du template.
 - Les espaces de noms des éléments sont conservés, mais pas encore ceux des attributs.

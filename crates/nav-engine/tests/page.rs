@@ -1,0 +1,87 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use nav_engine::{Document, NodeData, NodeId, Page, QuirksMode, SourceError};
+
+fn test_dir(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&path).expect("create test directory");
+    path
+}
+
+fn find_element(document: &Document, parent: NodeId, name: &str) -> Option<NodeId> {
+    for child in document.children(parent) {
+        if let Some(NodeData::Element(element)) = document.node(child).map(|node| node.data())
+            && element.name() == name
+        {
+            return Some(child);
+        }
+        if let Some(found) = find_element(document, child, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn text_content(document: &Document, node: NodeId) -> String {
+    let mut text = String::new();
+    collect_text(document, node, &mut text);
+    text
+}
+
+fn collect_text(document: &Document, node: NodeId, text: &mut String) {
+    match document.node(node).expect("node").data() {
+        NodeData::Text(value) => text.push_str(value),
+        _ => {
+            for child in document.children(node) {
+                collect_text(document, child, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn loads_and_parses_a_page() {
+    let directory = test_dir("page-loads");
+    let path = directory.join("page.html");
+    let contents = "<!doctype html><html><head><title>Nav</title></head>\
+                    <body><p>Hello</p></body></html>";
+    fs::write(&path, contents).expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+
+    assert_eq!(page.source().path(), path.as_path());
+    assert_eq!(page.quirks_mode(), QuirksMode::NoQuirks);
+    assert!(page.parse_errors().is_empty());
+
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+    assert_eq!(text_content(document, paragraph), "Hello");
+}
+
+#[test]
+fn keeps_recoverable_parse_errors() {
+    let directory = test_dir("page-parse-errors");
+    let path = directory.join("broken.html");
+    fs::write(&path, "<div><span></div>").expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+
+    assert!(!page.parse_errors().is_empty());
+    assert!(find_element(page.document(), page.document().root(), "div").is_some());
+}
+
+#[test]
+fn reports_a_missing_file() {
+    let directory = test_dir("page-missing-file");
+    let path = directory.join("missing.html");
+
+    let error = Page::load(&path).expect_err("loading a missing file must fail");
+
+    assert!(matches!(error, SourceError::Read { .. }));
+}

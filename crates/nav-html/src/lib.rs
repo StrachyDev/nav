@@ -11,10 +11,49 @@
 
 mod sink;
 
-use html5ever::interface::QuirksMode;
+use std::fmt;
+
 use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, parse_document};
 use nav_dom::Document;
+
+/// Document compatibility mode selected while parsing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuirksMode {
+    /// Full quirks mode.
+    Quirks,
+    /// Almost standards mode.
+    LimitedQuirks,
+    /// Standards mode.
+    NoQuirks,
+}
+
+impl QuirksMode {
+    /// Returns the lowercase name used in diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quirks => "quirks",
+            Self::LimitedQuirks => "limited-quirks",
+            Self::NoQuirks => "no-quirks",
+        }
+    }
+}
+
+impl fmt::Display for QuirksMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl From<html5ever::interface::QuirksMode> for QuirksMode {
+    fn from(mode: html5ever::interface::QuirksMode) -> Self {
+        match mode {
+            html5ever::interface::QuirksMode::Quirks => Self::Quirks,
+            html5ever::interface::QuirksMode::LimitedQuirks => Self::LimitedQuirks,
+            html5ever::interface::QuirksMode::NoQuirks => Self::NoQuirks,
+        }
+    }
+}
 
 /// A document produced by the HTML parser.
 #[derive(Debug)]

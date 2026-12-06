@@ -6,9 +6,11 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use nav_engine::Source;
+use nav_engine::Page;
 
-const USAGE: &str = "usage: nav <file.html>\n\nLoads a local UTF-8 HTML file and reports its size.";
+mod tree;
+
+const USAGE: &str = "usage: nav <file.html>\n\nLoads a local UTF-8 HTML file, parses it and prints the document tree.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -21,13 +23,21 @@ fn main() -> ExitCode {
         return usage_error("expected exactly one file path");
     }
 
-    match Source::load(&path) {
-        Ok(source) => {
+    match Page::load(&path) {
+        Ok(page) => {
             println!(
                 "loaded {} bytes from {}",
-                source.text().len(),
-                source.path().display()
+                page.source().text().len(),
+                page.source().path().display()
             );
+            println!("quirks: {}", page.quirks_mode());
+            println!("parse errors: {}", page.parse_errors().len());
+            print!("{}", tree::dump(page.document()));
+
+            for error in page.parse_errors() {
+                eprintln!("nav: parse error: {error}");
+            }
+
             ExitCode::SUCCESS
         }
         Err(error) => {

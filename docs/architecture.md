@@ -28,10 +28,11 @@ Le périmètre effectivement implémenté est le suivant :
 2. Chargement d'un fichier local en UTF-8.
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
 4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
-5. Gestion explicite des erreurs de lecture et d'encodage.
-6. CLI de diagnostic.
-7. Tests unitaires, d'intégration et de CLI.
-8. Script de vérification locale avec formatage, lints, tests et build.
+5. Orchestration chargement + parsing dans `nav-engine::Page`.
+6. Gestion explicite des erreurs de lecture et d'encodage.
+7. CLI de diagnostic qui affiche l'arbre DOM.
+8. Tests unitaires, d'intégration et de CLI.
+9. Script de vérification locale avec formatage, lints, tests et build.
 
 ## Workspace et responsabilités
 
@@ -42,7 +43,10 @@ nav/
 ├── crates/
 │   ├── nav-engine/
 │   │   ├── src/lib.rs
-│   │   └── src/source.rs
+│   │   ├── src/page.rs
+│   │   ├── src/source.rs
+│   │   ├── tests/page.rs
+│   │   └── tests/source.rs
 │   ├── nav-dom/
 │   │   ├── src/document.rs
 │   │   ├── src/node.rs
@@ -52,7 +56,8 @@ nav/
 │   │   ├── src/sink.rs
 │   │   └── tests/html.rs
 │   └── nav-cli/
-│       └── src/main.rs
+│       ├── src/main.rs
+│       └── src/tree.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -65,11 +70,13 @@ n'accède pas au GPU et n'écrit pas sur la console.
 Responsabilité actuelle :
 
 - `source` : charger un fichier local, vérifier qu'il est en UTF-8 et exposer
-  son chemin et son contenu.
+  son chemin et son contenu ;
+- `page` : charger puis parser le fichier avec `nav-html`, et exposer le
+  document, le mode de compatibilité et les erreurs récupérables.
 
 Responsabilités futures :
 
-- orchestration du pipeline de document ;
+- orchestration complète du pipeline de document (style, disposition, rendu) ;
 - exposition d'une API de haut niveau pour les applications ;
 - aucune dépendance à `winit`, `wgpu` ou à un backend de rendu.
 
@@ -106,8 +113,8 @@ Responsabilité actuelle :
 - collecte des erreurs de parsing récupérables ;
 - conservation du mode de compatibilité (`QuirksMode`).
 
-Le résultat expose le `Document`, les erreurs et le mode de compatibilité. La
-CLI et le moteur ne l'utilisent pas encore directement.
+Le résultat expose le `Document`, les erreurs et le mode de compatibilité.
+`nav-engine` consomme ce crate via `Page`.
 
 ### `nav-cli`
 
@@ -118,18 +125,23 @@ Il dépend de `nav-engine`, jamais l'inverse. Cette séparation permet de tester
 le moteur sans processus externe et de remplacer plus tard la CLI par une
 application graphique sans toucher au moteur.
 
+La CLI charge la page via `nav-engine`, affiche un résumé (taille, mode de
+compatibilité, nombre d'erreurs de parsing) puis l'arbre DOM indenté. Les
+messages de parsing récupérables sont écrits sur la sortie d'erreur.
+
 ### Dépendances actuelles
 
 ```text
-nav-cli ──▶ nav-engine ──▶ std
-nav-html ──▶ nav-dom ──▶ std
+nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
+nav-engine ──▶ nav-dom
 nav-html ──▶ html5ever
 ```
 
 `html5ever` est la seule dépendance externe directe de production. Le
 `Cargo.lock` est versionné, car le projet produit une application.
-`nav-engine` dépendra de `nav-dom` et `nav-html` lorsque le pipeline de
-document sera réellement orchestré.
+`nav-engine` dépend déjà de `nav-dom` et `nav-html` pour le chargement et le
+parsing ; il dépendra des crates CSS, disposition et rendu à mesure que le
+pipeline s'étend.
 
 ## Dépendances externes
 
@@ -397,7 +409,8 @@ Tests présents :
 - fusion de texte produite par le parseur ;
 - contenu de `<template>` stocké comme enfants ;
 - collecte d'erreurs de parsing récupérables ;
-- chargement via la CLI ;
+- chargement et parsing d'une page via `nav-engine::Page` ;
+- affichage du résumé et de l'arbre DOM par la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
 - code de sortie et message en cas de fichier absent.
 
@@ -478,13 +491,15 @@ celles des dépendances actuelles et futures sont documentées dans
 ## Prochaines étapes recommandées
 
 1. Valider l'adaptateur avec le corpus `html5lib-tests` (construction d'arbre).
-2. Relier `Source` et `nav-html` dans `nav-engine` pour exposer un document
-   parsé, puis brancher la CLI sur cette API.
-3. Ajouter un sous-ensemble CSS très limité avec `cssparser`.
-4. Implémenter une disposition de blocs simple.
-5. Produire une display list et un backend de rendu headless.
+2. Ajouter un sous-ensemble CSS très limité avec `cssparser` : feuilles de
+   style, sélecteurs simples, cascade et styles par défaut.
+3. Construire un arbre de boîtes et implémenter une disposition de blocs et de
+   texte en ligne.
+4. Produire une display list et un backend de rendu headless (texte et
+   rectangles).
+5. Ajouter une fenêtre (`winit`) et afficher la page.
 6. Étudier `wgpu` dans un spike isolé.
-7. Seulement ensuite, envisager le fenêtrage et l'interaction.
+7. Seulement ensuite, envisager l'interaction et le réseau.
 
 ## Non-objectifs actuels
 
