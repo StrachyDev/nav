@@ -1,0 +1,177 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// An RGBA color with 8-bit channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub alpha: u8,
+}
+
+impl Color {
+    pub const BLACK: Self = Self::rgb(0, 0, 0);
+    pub const WHITE: Self = Self::rgb(255, 255, 255);
+    pub const RED: Self = Self::rgb(255, 0, 0);
+    pub const GREEN: Self = Self::rgb(0, 128, 0);
+    pub const BLUE: Self = Self::rgb(0, 0, 255);
+    pub const TRANSPARENT: Self = Self {
+        red: 0,
+        green: 0,
+        blue: 0,
+        alpha: 0,
+    };
+
+    /// Creates an opaque color from red, green and blue channels.
+    pub const fn rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha: 255,
+        }
+    }
+
+    /// Creates a color from an alpha value in the `0.0..=1.0` range.
+    pub fn rgba(red: u8, green: u8, blue: u8, alpha: f32) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        }
+    }
+}
+
+/// The outer display type of an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    /// The element and its subtree are not displayed.
+    None,
+    /// The element generates a block-level box.
+    Block,
+    /// The element generates an inline-level box.
+    Inline,
+}
+
+/// The weight of a font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontWeight {
+    Normal,
+    Bold,
+}
+
+/// Four physical edges, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Edges {
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    };
+
+    /// Creates edges with the same value on every side.
+    pub const fn all(value: f32) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+}
+
+/// The style values needed by the first layout implementation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedStyle {
+    pub display: Display,
+    pub color: Color,
+    pub background_color: Color,
+    pub font_size: f32,
+    pub font_weight: FontWeight,
+    pub margin: Edges,
+    pub padding: Edges,
+}
+
+impl ComputedStyle {
+    /// Returns the CSS initial values.
+    pub const fn initial() -> Self {
+        Self {
+            display: Display::Inline,
+            color: Color::BLACK,
+            background_color: Color::TRANSPARENT,
+            font_size: 16.0,
+            font_weight: FontWeight::Normal,
+            margin: Edges::ZERO,
+            padding: Edges::ZERO,
+        }
+    }
+
+    /// Builds a style that inherits from `parent`.
+    pub(crate) fn inherited_from(parent: &Self) -> Self {
+        Self {
+            display: Display::Inline,
+            color: parent.color,
+            background_color: Color::TRANSPARENT,
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            margin: Edges::ZERO,
+            padding: Edges::ZERO,
+        }
+    }
+
+    pub(crate) fn apply(&mut self, declaration: &Declaration) {
+        match declaration {
+            Declaration::Display(value) => self.display = *value,
+            Declaration::Color(value) => self.color = *value,
+            Declaration::BackgroundColor(value) => self.background_color = *value,
+            Declaration::FontSize(value) => self.font_size = *value,
+            Declaration::FontWeight(value) => self.font_weight = *value,
+            Declaration::Margin(value) => self.margin = *value,
+            Declaration::MarginTop(value) => self.margin.top = *value,
+            Declaration::MarginRight(value) => self.margin.right = *value,
+            Declaration::MarginBottom(value) => self.margin.bottom = *value,
+            Declaration::MarginLeft(value) => self.margin.left = *value,
+            Declaration::Padding(value) => self.padding = *value,
+            Declaration::PaddingTop(value) => self.padding.top = *value,
+            Declaration::PaddingRight(value) => self.padding.right = *value,
+            Declaration::PaddingBottom(value) => self.padding.bottom = *value,
+            Declaration::PaddingLeft(value) => self.padding.left = *value,
+        }
+    }
+}
+
+impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self::initial()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Declaration {
+    Display(Display),
+    Color(Color),
+    BackgroundColor(Color),
+    FontSize(f32),
+    FontWeight(FontWeight),
+    Margin(Edges),
+    MarginTop(f32),
+    MarginRight(f32),
+    MarginBottom(f32),
+    MarginLeft(f32),
+    Padding(Edges),
+    PaddingTop(f32),
+    PaddingRight(f32),
+    PaddingBottom(f32),
+    PaddingLeft(f32),
+}

@@ -1,0 +1,20 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Minimal CSS engine for the Nav browser engine.
+//!
+//! The current subset supports type, universal, id, class and descendant
+//! selectors, the cascade, inline `style` attributes, `!important`, and the
+//! properties needed by the first block layout: `display`, `color`,
+//! `background-color`, `font-size`, `font-weight`, `margin` and `padding`.
+//! Lengths are expressed in pixels.
+
+mod selector;
+mod style;
+mod stylesheet;
+mod tree;
+
+pub use style::{Color, ComputedStyle, Display, Edges, FontWeight};
+pub use stylesheet::{StyleSheet, stylesheets_from_document};
+pub use tree::StyleTree;

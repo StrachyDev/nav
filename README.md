@@ -12,12 +12,13 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - chargement d'un fichier HTML local en UTF-8 ;
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom` ;
-- orchestration chargement + parsing via `nav-engine::Page` ;
-- CLI de diagnostic `nav` qui affiche l'arbre DOM ;
+- sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
+- orchestration chargement + parsing + styles via `nav-engine::Page` ;
+- CLI de diagnostic `nav` qui affiche l'arbre DOM et les styles calculés ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
-Ne sont pas encore implémentés : CSS, disposition, rendu, réseau et JavaScript. Le parseur produit déjà un DOM, mais la CLI et le moteur ne sont pas encore reliés à cette étape de parsing. Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
+Ne sont pas encore implémentés : disposition, rendu, réseau et JavaScript. Le CSS reste volontairement limité (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
 
 ## Prérequis
 
@@ -36,6 +37,7 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-engine/             # bibliothèque du moteur, sans interface graphique
 │   ├── nav-dom/                # arène DOM, NodeId et opérations d'arbre
 │   ├── nav-html/               # parsing HTML5 vers nav-dom
+│   ├── nav-css/                # sous-ensemble CSS, cascade et styles calculés
 │   └── nav-cli/                # binaire `nav`, point d'entrée de diagnostic
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/licences.md            # synthèse des obligations de licence
@@ -60,7 +62,8 @@ cargo run -p nav-cli -- chemin/vers/page.html
 ```
 
 La CLI affiche la taille de la source, le mode de compatibilité, le nombre
-d'erreurs de parsing et l'arbre DOM indenté. Les erreurs récupérables sont
+d'erreurs de parsing, le nombre de feuilles de style auteur, l'arbre DOM indenté
+puis les styles calculés de chaque élément. Les erreurs récupérables sont
 écrites sur la sortie d'erreur.
 
 Exécuter les tests :
@@ -94,9 +97,11 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 
 - Un seul fichier local est accepté.
 - Le contenu doit être en UTF-8.
-- La CLI charge et parse la page, puis affiche un résumé et l'arbre DOM.
-- Aucun style CSS, aucune disposition et aucun rendu ne sont encore appliqués.
-- La seule dépendance externe de production est `html5ever` (MIT OR Apache-2.0).
+- La CLI charge, parse et calcule les styles, puis affiche un résumé, l'arbre DOM et les styles calculés.
+- Aucune disposition et aucun rendu ne sont encore appliqués.
+- Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe et descendant ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `margin` et `padding` ; aux longueurs en pixels ; et aux couleurs nommées, hexadécimales et `transparent`.
+- Les feuilles de style auteur sont lues dans les éléments `<style>` et les attributs `style`. Les feuilles externes (`<link rel="stylesheet">`) et les blocs `@media` ne sont pas encore pris en charge.
+- Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0) et `cssparser` (MPL-2.0).
 - Les contenus de `<template>` sont stockés comme enfants ordinaires du template.
 - Les espaces de noms des éléments sont conservés, mais pas encore ceux des attributs.
 

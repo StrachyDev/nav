@@ -1,0 +1,97 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use nav_engine::{
+    Color, ComputedStyle, Display, Document, Edges, FontWeight, NodeData, NodeId, StyleTree,
+};
+
+/// Renders the computed style of every element as indented plain text.
+pub(crate) fn dump(document: &Document, styles: &StyleTree) -> String {
+    let mut output = String::new();
+    write_node(document, styles, document.root(), 0, &mut output);
+    output
+}
+
+fn write_node(
+    document: &Document,
+    styles: &StyleTree,
+    node: NodeId,
+    depth: usize,
+    output: &mut String,
+) {
+    let Some(data) = document.node(node).map(|node| node.data()) else {
+        return;
+    };
+
+    if let NodeData::Element(element) = data
+        && let Some(style) = styles.get(node)
+    {
+        for _ in 0..depth {
+            output.push_str("  ");
+        }
+        output.push('<');
+        output.push_str(element.name());
+        output.push_str("> ");
+        write_style(style, output);
+        output.push('\n');
+    }
+
+    for child in document.children(node) {
+        write_node(document, styles, child, depth + 1, output);
+    }
+}
+
+fn write_style(style: &ComputedStyle, output: &mut String) {
+    output.push_str("display: ");
+    output.push_str(match style.display {
+        Display::None => "none",
+        Display::Block => "block",
+        Display::Inline => "inline",
+    });
+
+    output.push_str("; color: ");
+    output.push_str(&format_color(style.color));
+
+    output.push_str("; background-color: ");
+    output.push_str(&format_color(style.background_color));
+
+    output.push_str(&format!("; font-size: {}px", style.font_size));
+
+    output.push_str("; font-weight: ");
+    output.push_str(match style.font_weight {
+        FontWeight::Normal => "normal",
+        FontWeight::Bold => "bold",
+    });
+
+    output.push_str("; margin: ");
+    output.push_str(&format_edges(style.margin));
+
+    output.push_str("; padding: ");
+    output.push_str(&format_edges(style.padding));
+}
+
+fn format_edges(edges: Edges) -> String {
+    if edges.top == edges.right && edges.top == edges.bottom && edges.top == edges.left {
+        format!("{}px", edges.top)
+    } else {
+        format!(
+            "{}px {}px {}px {}px",
+            edges.top, edges.right, edges.bottom, edges.left
+        )
+    }
+}
+
+fn format_color(color: Color) -> String {
+    if color.alpha == 255 {
+        format!("#{:02x}{:02x}{:02x}", color.red, color.green, color.blue)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {:.2})",
+            color.red,
+            color.green,
+            color.blue,
+            f32::from(color.alpha) / 255.0
+        )
+    }
+}

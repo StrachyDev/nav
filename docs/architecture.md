@@ -3,10 +3,10 @@
 ## Statut
 
 Ce document décrit la fondation technique du projet et l'architecture cible à
-court terme. Il ne décrit pas un moteur complet : le CSS, la disposition, le
-rendu et JavaScript sont volontairement hors périmètre pour l'instant. Le
-parsing HTML5 est en revanche intégré via `html5ever` et produit un DOM
-`nav-dom`.
+court terme. Il ne décrit pas un moteur complet : la disposition, le rendu et
+JavaScript sont volontairement hors périmètre pour l'instant. Le parsing HTML5
+est intégré via `html5ever`, produit un DOM `nav-dom`, et un sous-ensemble CSS
+calcule des styles sur ce DOM.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -24,15 +24,17 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à quatre crates.
+1. Workspace Cargo à cinq crates.
 2. Chargement d'un fichier local en UTF-8.
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
 4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
-5. Orchestration chargement + parsing dans `nav-engine::Page`.
-6. Gestion explicite des erreurs de lecture et d'encodage.
-7. CLI de diagnostic qui affiche l'arbre DOM.
-8. Tests unitaires, d'intégration et de CLI.
-9. Script de vérification locale avec formatage, lints, tests et build.
+5. Sous-ensemble CSS via `cssparser` : sélecteurs simples, cascade, styles
+   inline, `!important` et feuille de style par défaut du navigateur.
+6. Orchestration chargement + parsing + styles dans `nav-engine::Page`.
+7. Gestion explicite des erreurs de lecture et d'encodage.
+8. CLI de diagnostic qui affiche l'arbre DOM et les styles calculés.
+9. Tests unitaires, d'intégration et de CLI.
+10. Script de vérification locale avec formatage, lints, tests et build.
 
 ## Workspace et responsabilités
 
@@ -55,8 +57,16 @@ nav/
 │   │   ├── src/lib.rs
 │   │   ├── src/sink.rs
 │   │   └── tests/html.rs
+│   ├── nav-css/
+│   │   ├── src/lib.rs
+│   │   ├── src/selector.rs
+│   │   ├── src/style.rs
+│   │   ├── src/stylesheet.rs
+│   │   ├── src/tree.rs
+│   │   └── tests/cascade.rs
 │   └── nav-cli/
 │       ├── src/main.rs
+│       ├── src/styles.rs
 │       └── src/tree.rs
 ├── docs/
 └── scripts/check.sh
@@ -71,12 +81,13 @@ Responsabilité actuelle :
 
 - `source` : charger un fichier local, vérifier qu'il est en UTF-8 et exposer
   son chemin et son contenu ;
-- `page` : charger puis parser le fichier avec `nav-html`, et exposer le
-  document, le mode de compatibilité et les erreurs récupérables.
+- `page` : charger, parser, calculer les styles, et exposer le document, le mode
+  de compatibilité, les erreurs récupérables, les feuilles de style et
+  l'arbre de styles.
 
 Responsabilités futures :
 
-- orchestration complète du pipeline de document (style, disposition, rendu) ;
+- orchestration complète du pipeline de document (disposition, rendu) ;
 - exposition d'une API de haut niveau pour les applications ;
 - aucune dépendance à `winit`, `wgpu` ou à un backend de rendu.
 
@@ -116,6 +127,30 @@ Responsabilité actuelle :
 Le résultat expose le `Document`, les erreurs et le mode de compatibilité.
 `nav-engine` consomme ce crate via `Page`.
 
+### `nav-css`
+
+Bibliothèque de style. Elle dépend de `nav-dom` et de `cssparser`.
+
+Responsabilité actuelle :
+
+- point d'entrée `StyleSheet::parse(&str)` pour une feuille auteur ;
+- collecte des feuilles de style des éléments `<style>` du document ;
+- analyse d'un attribut `style` ;
+- sélecteurs de type, universel, id, classe et descendant ;
+- spécificité, ordre de source, `!important` et priorité des styles inline ;
+- propriétés `display`, `color`, `background-color`, `font-size`,
+  `font-weight`, `margin` et `padding` ;
+- valeurs en pixels et couleurs nommées, hexadécimales ou `transparent` ;
+- feuille de style par défaut du navigateur ;
+- `StyleTree` indexé par `NodeId`, avec héritage des propriétés héritées.
+
+`cssparser` fournit uniquement la couche lexicale et syntaxique. La cascade,
+les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
+
+Limites volontaires : pas de combinateurs autres que descendant, pas de
+pseudo-classes, pas de `@media`, pas de `calc()`, pas de `em`/`rem`/`%`, et pas
+de feuilles externes. Les déclarations et règles non reconnues sont ignorées.
+
 ### `nav-cli`
 
 Binaire `nav`. Il est le seul endroit où les arguments, la sortie standard,
@@ -126,30 +161,31 @@ le moteur sans processus externe et de remplacer plus tard la CLI par une
 application graphique sans toucher au moteur.
 
 La CLI charge la page via `nav-engine`, affiche un résumé (taille, mode de
-compatibilité, nombre d'erreurs de parsing) puis l'arbre DOM indenté. Les
-messages de parsing récupérables sont écrits sur la sortie d'erreur.
+compatibilité, nombre d'erreurs de parsing, nombre de feuilles de style auteur),
+l'arbre DOM indenté, puis les styles calculés de chaque élément. Les messages de
+parsing récupérables sont écrits sur la sortie d'erreur.
 
 ### Dépendances actuelles
 
 ```text
 nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
-nav-engine ──▶ nav-dom
+                        ├──▶ nav-css ──▶ nav-dom
+                        │            └──▶ cssparser
+                        └──▶ nav-dom
 nav-html ──▶ html5ever
 ```
 
-`html5ever` est la seule dépendance externe directe de production. Le
-`Cargo.lock` est versionné, car le projet produit une application.
-`nav-engine` dépend déjà de `nav-dom` et `nav-html` pour le chargement et le
-parsing ; il dépendra des crates CSS, disposition et rendu à mesure que le
-pipeline s'étend.
+`html5ever` et `cssparser` sont les seules dépendances externes directes de
+production. Le `Cargo.lock` est versionné, car le projet produit une
+application.
 
 ## Dépendances externes
 
 | Crate | Usage | Décision |
 |---|---|---|
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
-| `cssparser` | Syntaxe CSS | À intégrer plus tard comme couche lexicale, pas comme moteur CSS complet |
-| `selectors` | Sélecteurs CSS | Envisagé avec la couche CSS ; compatible avec la licence MPL-2.0 du projet |
+| `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
+| `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
 | `winit` | Fenêtrage multiplateforme | Différé ; utiliser une version stable |
 | `markup5ever_rcdom` | DOM de test de html5ever | À éviter en production : structure explicitement non supportée |
@@ -203,9 +239,9 @@ application / nav-cli
         └──▶ nav-platform ──▶ nav-render ──▶ display list
 ```
 
-`nav-dom` et `nav-html` existent déjà. Les autres crates (`nav-css`,
-`nav-layout`, `nav-render`, `nav-platform`, `nav-text`) ne seront créées qu'au
-moment où elles contiendront du code réel.
+`nav-dom` et `nav-html` existent déjà. `nav-css` commence avec un sous-ensemble
+réel et testé. Les autres crates (`nav-layout`, `nav-render`, `nav-platform`,
+`nav-text`) ne seront créées qu'au moment où elles contiendront du code réel.
 
 ## Structures de données
 
@@ -306,16 +342,38 @@ Les noms et textes sont d'abord stockés en `Box<str>`. L'internement des noms
 et le stockage par plages dans la source seront évalués par benchmark avant
 d'être introduits.
 
-### Style cible (non implémenté)
+### Style (implémenté dans `nav-css`)
 
 ```rust
 pub struct StyleTree {
-    styles: Vec<ComputedStyle>, // indexé par NodeId
+    styles: HashMap<NodeId, ComputedStyle>,
+}
+
+pub struct ComputedStyle {
+    display: Display,
+    color: Color,
+    background_color: Color,
+    font_size: f32,
+    font_weight: FontWeight,
+    margin: Edges,
+    padding: Edges,
 }
 ```
 
 Le style est une couche séparée. Cette séparation permet de recalculer ou
-d'invalider le style sans modifier la structure du DOM.
+d'invalider le style sans modifier la structure du DOM. Le `StyleTree` est
+calculé une fois par `Page::load` et indexé par `NodeId` ; il contient une
+entrée pour chaque nœud, y compris les nœuds texte.
+
+Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
+feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.
+Les déclarations sont triées par `!important`, origine, spécificité et ordre de
+source. Les propriétés héritées (`color`, `font-size`, `font-weight`) partent du
+style du parent ; les autres repartent des valeurs initiales.
+
+Les valeurs sont volontairement typées (`Display`, `Color`, `Edges`,
+`FontWeight`) plutôt que conservées sous forme de chaînes. Cela prépare la
+disposition et évite de reporter le parsing des valeurs à l'étage suivant.
 
 ### Disposition cible (non implémentée)
 
@@ -410,7 +468,14 @@ Tests présents :
 - contenu de `<template>` stocké comme enfants ;
 - collecte d'erreurs de parsing récupérables ;
 - chargement et parsing d'une page via `nav-engine::Page` ;
-- affichage du résumé et de l'arbre DOM par la CLI ;
+- extraction des feuilles `<style>` et des attributs `style` ;
+- sélecteurs de type, universel, id, classe et descendant ;
+- cascade par spécificité, ordre de source, `!important` et style inline ;
+- styles par défaut du navigateur et héritage ;
+- valeurs de couleurs, longueurs, marges et remplissages ;
+- rejet des déclarations inconnues ou invalides ;
+- styles calculés exposés par `nav-engine::Page` ;
+- affichage du résumé, de l'arbre DOM et des styles par la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
 - code de sortie et message en cas de fichier absent.
 
@@ -421,7 +486,7 @@ sont purement en mémoire.
 Tests prévus aux étapes suivantes :
 
 - corpus `html5lib-tests` pour la construction d'arbre ;
-- tests de sélecteurs, de cascade et de valeurs CSS ;
+- extension des sélecteurs (combinateurs, pseudo-classes, attributs) ;
 - golden tests de disposition et de display list ;
 - tests de rendu headless ;
 - tests de propriétés et fuzzing des parseurs ;
@@ -491,15 +556,13 @@ celles des dépendances actuelles et futures sont documentées dans
 ## Prochaines étapes recommandées
 
 1. Valider l'adaptateur avec le corpus `html5lib-tests` (construction d'arbre).
-2. Ajouter un sous-ensemble CSS très limité avec `cssparser` : feuilles de
-   style, sélecteurs simples, cascade et styles par défaut.
-3. Construire un arbre de boîtes et implémenter une disposition de blocs et de
-   texte en ligne.
-4. Produire une display list et un backend de rendu headless (texte et
+2. Construire un arbre de boîtes à partir du `StyleTree` et implémenter une
+   disposition de blocs et de texte en ligne.
+3. Produire une display list et un backend de rendu headless (texte et
    rectangles).
-5. Ajouter une fenêtre (`winit`) et afficher la page.
-6. Étudier `wgpu` dans un spike isolé.
-7. Seulement ensuite, envisager l'interaction et le réseau.
+4. Ajouter une fenêtre (`winit`) et afficher la page.
+5. Étudier `wgpu` dans un spike isolé.
+6. Seulement ensuite, envisager l'interaction et le réseau.
 
 ## Non-objectifs actuels
 

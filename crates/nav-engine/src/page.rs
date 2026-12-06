@@ -4,25 +4,35 @@
 
 use std::path::Path;
 
-use nav_dom::Document;
+use nav_css::{ComputedStyle, StyleSheet, StyleTree, stylesheets_from_document};
+use nav_dom::{Document, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 
 use crate::{Source, SourceError};
 
-/// A local page that has been read and parsed into a DOM.
+/// A local page that has been read, parsed and styled.
 #[derive(Debug)]
 pub struct Page {
     source: Source,
     parsed: ParsedDocument,
+    stylesheets: Vec<StyleSheet>,
+    styles: StyleTree,
 }
 
 impl Page {
-    /// Loads a local UTF-8 file and parses it as HTML5.
+    /// Loads a local UTF-8 file, parses it as HTML5 and computes styles.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         let source = Source::load(path)?;
         let parsed = parse(source.text());
+        let stylesheets = stylesheets_from_document(parsed.document());
+        let styles = StyleTree::compute(parsed.document(), &stylesheets);
 
-        Ok(Self { source, parsed })
+        Ok(Self {
+            source,
+            parsed,
+            stylesheets,
+            styles,
+        })
     }
 
     /// Returns the source the page was loaded from.
@@ -43,5 +53,20 @@ impl Page {
     /// Returns the recoverable HTML parse errors.
     pub fn parse_errors(&self) -> &[String] {
         self.parsed.errors()
+    }
+
+    /// Returns the author stylesheets collected from the document.
+    pub fn stylesheets(&self) -> &[StyleSheet] {
+        &self.stylesheets
+    }
+
+    /// Returns the styles computed for every node of the document.
+    pub fn styles(&self) -> &StyleTree {
+        &self.styles
+    }
+
+    /// Returns the computed style of `node`, if the node belongs to this page.
+    pub fn style(&self, node: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(node)
     }
 }

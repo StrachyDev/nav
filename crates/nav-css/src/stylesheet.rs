@@ -1,0 +1,386 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::sync::OnceLock;
+
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
+    parse_important,
+};
+use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
+
+use crate::selector::Selector;
+use crate::style::{Color, Declaration, Display, Edges, FontWeight};
+
+const USER_AGENT_CSS: &str = r#"
+html, body, div, p, h1, h2, h3, h4, h5, h6,
+ul, ol, li, dl, dt, dd, section, article, aside, header, footer, main, nav,
+blockquote, pre, form, fieldset, hr, table, figure, figcaption {
+    display: block;
+}
+
+head, title, meta, link, style, script, template, base {
+    display: none;
+}
+
+span, a, strong, b, em, i, code, small, sub, sup, label, button, input,
+select, textarea, img {
+    display: inline;
+}
+
+body { margin: 8px; }
+h1 { font-size: 32px; font-weight: bold; margin: 21px 0; }
+h2 { font-size: 24px; font-weight: bold; margin: 19px 0; }
+h3 { font-size: 19px; font-weight: bold; margin: 18px 0; }
+p { margin: 16px 0; }
+ul, ol { margin: 16px 0; padding-left: 40px; }
+strong, b { font-weight: bold; }
+"#;
+
+/// Cascade origin of a stylesheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Origin {
+    UserAgent,
+    Author,
+}
+
+/// A parsed CSS stylesheet.
+#[derive(Debug)]
+pub struct StyleSheet {
+    pub(crate) origin: Origin,
+    pub(crate) rules: Vec<StyleRule>,
+}
+
+impl StyleSheet {
+    /// Parses an author stylesheet. Invalid rules and declarations are skipped.
+    pub fn parse(css: &str) -> Self {
+        Self::parse_with_origin(css, Origin::Author)
+    }
+
+    fn parse_with_origin(css: &str, origin: Origin) -> Self {
+        let mut parser = Parser::new(css);
+        let mut rule_parser = RuleParser;
+        let mut rules = Vec::new();
+
+        for result in StyleSheetParser::new(&mut parser, &mut rule_parser) {
+            let Ok(rule) = result else {
+                continue;
+            };
+            if !rule.declarations.is_empty() {
+                rules.push(rule);
+            }
+        }
+
+        Self { origin, rules }
+    }
+}
+
+/// Returns the shared user-agent stylesheet.
+pub(crate) fn user_agent_stylesheet() -> &'static StyleSheet {
+    static STYLESHEET: OnceLock<StyleSheet> = OnceLock::new();
+    STYLESHEET.get_or_init(|| StyleSheet::parse_with_origin(USER_AGENT_CSS, Origin::UserAgent))
+}
+
+/// Extracts and concatenates the text of every HTML `<style>` element.
+pub fn stylesheets_from_document(document: &Document) -> Vec<StyleSheet> {
+    let mut css = String::new();
+    collect_style_text(document, document.root(), &mut css);
+
+    if css.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![StyleSheet::parse(&css)]
+    }
+}
+
+fn collect_style_text(document: &Document, node: NodeId, css: &mut String) {
+    if let Some(NodeData::Element(element)) = document.node(node).map(Node::data)
+        && element.namespace() == HTML_NAMESPACE
+        && element.name().eq_ignore_ascii_case("style")
+    {
+        collect_text(document, node, css);
+        css.push('\n');
+        return;
+    }
+
+    for child in document.children(node) {
+        collect_style_text(document, child, css);
+    }
+}
+
+fn collect_text(document: &Document, node: NodeId, output: &mut String) {
+    if let Some(NodeData::Text(text)) = document.node(node).map(Node::data) {
+        output.push_str(text);
+        return;
+    }
+
+    for child in document.children(node) {
+        collect_text(document, child, output);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StyleRule {
+    pub(crate) selectors: Vec<Selector>,
+    pub(crate) declarations: Vec<ParsedDeclaration>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedDeclaration {
+    pub(crate) declaration: Declaration,
+    pub(crate) important: bool,
+}
+
+/// Parses a `style` attribute into declarations.
+pub(crate) fn parse_style_attribute(text: &str) -> Vec<ParsedDeclaration> {
+    let mut parser = Parser::new(text);
+    parse_declaration_block(&mut parser)
+}
+
+fn parse_declaration_block(input: &mut Parser<'_>) -> Vec<ParsedDeclaration> {
+    let mut declaration_parser = DeclarationBlockParser;
+    let mut declarations = Vec::new();
+
+    for result in RuleBodyParser::new(input, &mut declaration_parser) {
+        let Ok(mut found) = result else {
+            continue;
+        };
+        declarations.append(&mut found);
+    }
+
+    declarations
+}
+
+struct RuleParser;
+
+impl<'i> QualifiedRuleParser<'i> for RuleParser {
+    type Prelude = Vec<Selector>;
+    type QualifiedRule = StyleRule;
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, ParseError<()>> {
+        Selector::parse_list(input)
+    }
+
+    fn parse_block(
+        &mut self,
+        selectors: Self::Prelude,
+        _start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::QualifiedRule, ParseError<()>> {
+        Ok(StyleRule {
+            selectors,
+            declarations: parse_declaration_block(input),
+        })
+    }
+}
+
+impl<'i> AtRuleParser<'i> for RuleParser {
+    type Prelude = ();
+    type AtRule = StyleRule;
+    type Error = ();
+}
+
+struct DeclarationBlockParser;
+
+impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
+    type Declaration = Vec<ParsedDeclaration>;
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _start: &ParserState,
+    ) -> Result<Self::Declaration, ParseError<()>> {
+        let declarations = parse_declaration(&name, input)?;
+        let important = input.try_parse(parse_important).is_ok();
+        input.expect_exhausted()?;
+
+        Ok(declarations
+            .into_iter()
+            .map(|declaration| ParsedDeclaration {
+                declaration,
+                important,
+            })
+            .collect())
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for DeclarationBlockParser {
+    type Prelude = ();
+    type QualifiedRule = Vec<ParsedDeclaration>;
+    type Error = ();
+}
+
+impl<'i> AtRuleParser<'i> for DeclarationBlockParser {
+    type Prelude = ();
+    type AtRule = Vec<ParsedDeclaration>;
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, Vec<ParsedDeclaration>, ()> for DeclarationBlockParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+fn parse_declaration(
+    name: &str,
+    input: &mut Parser<'_>,
+) -> Result<Vec<Declaration>, ParseError<()>> {
+    let declaration = if name.eq_ignore_ascii_case("display") {
+        vec![Declaration::Display(parse_display(input)?)]
+    } else if name.eq_ignore_ascii_case("color") {
+        vec![Declaration::Color(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("background-color") {
+        vec![Declaration::BackgroundColor(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("font-size") {
+        vec![Declaration::FontSize(parse_font_size(input)?)]
+    } else if name.eq_ignore_ascii_case("font-weight") {
+        vec![Declaration::FontWeight(parse_font_weight(input)?)]
+    } else if name.eq_ignore_ascii_case("margin") {
+        vec![Declaration::Margin(parse_edges(input, false)?)]
+    } else if name.eq_ignore_ascii_case("margin-top") {
+        vec![Declaration::MarginTop(parse_length(input)?)]
+    } else if name.eq_ignore_ascii_case("margin-right") {
+        vec![Declaration::MarginRight(parse_length(input)?)]
+    } else if name.eq_ignore_ascii_case("margin-bottom") {
+        vec![Declaration::MarginBottom(parse_length(input)?)]
+    } else if name.eq_ignore_ascii_case("margin-left") {
+        vec![Declaration::MarginLeft(parse_length(input)?)]
+    } else if name.eq_ignore_ascii_case("padding") {
+        vec![Declaration::Padding(parse_edges(input, true)?)]
+    } else if name.eq_ignore_ascii_case("padding-top") {
+        vec![Declaration::PaddingTop(parse_non_negative_length(input)?)]
+    } else if name.eq_ignore_ascii_case("padding-right") {
+        vec![Declaration::PaddingRight(parse_non_negative_length(input)?)]
+    } else if name.eq_ignore_ascii_case("padding-bottom") {
+        vec![Declaration::PaddingBottom(parse_non_negative_length(
+            input,
+        )?)]
+    } else if name.eq_ignore_ascii_case("padding-left") {
+        vec![Declaration::PaddingLeft(parse_non_negative_length(input)?)]
+    } else {
+        while input.next().is_ok() {}
+        return Ok(Vec::new());
+    };
+
+    Ok(declaration)
+}
+
+fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
+    let value = input.expect_ident()?;
+    if value.eq_ignore_ascii_case("none") {
+        Ok(Display::None)
+    } else if value.eq_ignore_ascii_case("block") {
+        Ok(Display::Block)
+    } else if value.eq_ignore_ascii_case("inline") {
+        Ok(Display::Inline)
+    } else {
+        Err(ParseError::unexpected_token())
+    }
+}
+
+fn parse_color(input: &mut Parser<'_>) -> Result<Color, ParseError<()>> {
+    match input.next()? {
+        Token::Ident(name) => {
+            if name.eq_ignore_ascii_case("transparent") {
+                Ok(Color::TRANSPARENT)
+            } else {
+                let lowercase = name.to_ascii_lowercase();
+                let (red, green, blue) = cssparser::color::parse_named_color(&lowercase)
+                    .map_err(|()| ParseError::unexpected_token())?;
+                Ok(Color::rgb(red, green, blue))
+            }
+        }
+        Token::IDHash(hash) | Token::Hash(hash) => {
+            let (red, green, blue, alpha) = cssparser::color::parse_hash_color(hash.as_bytes())
+                .map_err(|()| ParseError::unexpected_token())?;
+            Ok(Color::rgba(red, green, blue, alpha))
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_font_size(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+            if *value >= 0.0 {
+                Ok(*value)
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+        Token::Ident(name) if name.eq_ignore_ascii_case("medium") => Ok(16.0),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()>> {
+    match input.next()? {
+        Token::Ident(name) if name.eq_ignore_ascii_case("normal") => Ok(FontWeight::Normal),
+        Token::Ident(name) if name.eq_ignore_ascii_case("bold") => Ok(FontWeight::Bold),
+        Token::Number { value, .. } => {
+            if *value >= 700.0 {
+                Ok(FontWeight::Bold)
+            } else {
+                Ok(FontWeight::Normal)
+            }
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_edges(input: &mut Parser<'_>, non_negative: bool) -> Result<Edges, ParseError<()>> {
+    let top = parse_edge_value(input, non_negative)?;
+    let right = input
+        .try_parse(|input| parse_edge_value(input, non_negative))
+        .unwrap_or(top);
+    let bottom = input
+        .try_parse(|input| parse_edge_value(input, non_negative))
+        .unwrap_or(top);
+    let left = input
+        .try_parse(|input| parse_edge_value(input, non_negative))
+        .unwrap_or(right);
+    input.expect_exhausted()?;
+
+    Ok(Edges {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn parse_edge_value(input: &mut Parser<'_>, non_negative: bool) -> Result<f32, ParseError<()>> {
+    if non_negative {
+        parse_non_negative_length(input)
+    } else {
+        parse_length(input)
+    }
+}
+
+fn parse_length(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => Ok(*value),
+        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_non_negative_length(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    let value = parse_length(input)?;
+    if value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(ParseError::unexpected_token())
+    }
+}

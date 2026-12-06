@@ -41,11 +41,46 @@ fn loads_and_prints_the_document_tree() {
     )));
     assert!(stdout.contains("quirks: no-quirks"));
     assert!(stdout.contains("parse errors: 0"));
+    assert!(stdout.contains("stylesheets: 0"));
     assert!(stdout.contains("#document"));
     assert!(stdout.contains("<!doctype html>"));
     assert!(stdout.contains("<html>"));
     assert!(stdout.contains("<title>"));
     assert!(stdout.contains("\"Nav\""));
+}
+
+#[test]
+fn prints_computed_styles() {
+    let directory = test_dir("cli-styles");
+    let path = directory.join("styled.html");
+    let contents = "<!doctype html><style>p { color: red; }</style><p>Hello</p>";
+    fs::write(&path, contents).expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("stylesheets: 1"));
+    assert!(stdout.contains("<p> display: block; color: #ff0000"));
+}
+
+#[test]
+fn prints_user_agent_styles_without_author_css() {
+    let directory = test_dir("cli-default-styles");
+    let path = directory.join("plain.html");
+    fs::write(&path, "<!doctype html><div><span>text</span></div>").expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("stylesheets: 0"));
+    assert!(stdout.contains("<div> display: block"));
+    assert!(stdout.contains("<span> display: inline"));
 }
 
 #[test]

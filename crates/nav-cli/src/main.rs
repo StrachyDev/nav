@@ -8,9 +8,10 @@ use std::process::ExitCode;
 
 use nav_engine::Page;
 
+mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html>\n\nLoads a local UTF-8 HTML file, parses it and prints the document tree.";
+const USAGE: &str = "usage: nav <file.html>\n\nLoads a local UTF-8 HTML file, parses it, computes styles and prints the document tree and computed styles.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -32,7 +33,9 @@ fn main() -> ExitCode {
             );
             println!("quirks: {}", page.quirks_mode());
             println!("parse errors: {}", page.parse_errors().len());
+            println!("stylesheets: {}", page.stylesheets().len());
             print!("{}", tree::dump(page.document()));
+            print!("{}", styles::dump(page.document(), page.styles()));
 
             for error in page.parse_errors() {
                 eprintln!("nav: parse error: {error}");

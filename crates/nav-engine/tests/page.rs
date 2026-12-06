@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nav_engine::{Document, NodeData, NodeId, Page, QuirksMode, SourceError};
+use nav_engine::{Color, Display, Document, NodeData, NodeId, Page, QuirksMode, SourceError};
 
 fn test_dir(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -84,4 +84,41 @@ fn reports_a_missing_file() {
     let error = Page::load(&path).expect_err("loading a missing file must fail");
 
     assert!(matches!(error, SourceError::Read { .. }));
+}
+
+#[test]
+fn computes_styles_from_the_document() {
+    let directory = test_dir("page-styles");
+    let path = directory.join("styled.html");
+    let contents = "<!doctype html><html><head><style>p { color: red; }</style></head>\
+                    <body><p>Hello</p></body></html>";
+    fs::write(&path, contents).expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
+    assert_eq!(
+        page.style(paragraph).expect("style").display,
+        Display::Block
+    );
+}
+
+#[test]
+fn applies_user_agent_defaults_without_author_css() {
+    let directory = test_dir("page-default-styles");
+    let path = directory.join("plain.html");
+    fs::write(&path, "<!doctype html><div><span>text</span></div>").expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let div = find_element(document, document.root(), "div").expect("div");
+    let span = find_element(document, div, "span").expect("span");
+
+    assert!(page.stylesheets().is_empty());
+    assert_eq!(page.style(div).expect("style").display, Display::Block);
+    assert_eq!(page.style(span).expect("style").display, Display::Inline);
 }

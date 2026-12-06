@@ -17,8 +17,9 @@ de l'Exhibit A de la licence.
 
 ## Licences des dépendances
 
-Le projet utilise aujourd'hui `html5ever` pour le parsing HTML5. Les licences
-des dépendances utilisées et étudiées pour la suite sont les suivantes :
+Le projet utilise aujourd'hui `html5ever` pour le parsing HTML5 et `cssparser`
+pour la syntaxe CSS. Les licences des dépendances utilisées et étudiées pour la
+suite sont les suivantes :
 
 | Dépendance | Licence | Famille |
 |---|---|---|
@@ -167,10 +168,19 @@ n'est pas le cas ici.
 
 ## État actuel
 
-Le code original de Nav est sous MPL-2.0. La seule dépendance externe directe
-est `html5ever` 0.40.1, sous `MIT OR Apache-2.0`. Cette licence permissive est
-compatible avec la distribution de Nav sous MPL-2.0 : il suffit de conserver les
-mentions de copyright et les textes de licence de la dépendance. Les crates
-transitives amenées par `html5ever` (`markup5ever`, `tendril`, `string_cache`,
-etc.) sont elles aussi sous licences permissives ; elles devront être incluses
-dans une éventuelle notice tierce au moment d'une distribution binaire.
+Le code original de Nav est sous MPL-2.0. Les dépendances externes directes
+sont :
+
+- `html5ever` 0.40.1, sous `MIT OR Apache-2.0` ;
+- `cssparser` 0.38.0, sous `MPL-2.0`.
+
+Ces licences sont compatibles avec la distribution de Nav sous MPL-2.0 : il
+suffit de conserver les mentions de copyright et les textes de licence des
+dépendances. `cssparser` étant sous MPL-2.0, ses fichiers doivent rester sous
+MPL-2.0 et toute modification publiée de ces fichiers doit être rendue
+disponible. Nav l'utilise comme dépendance sans le modifier.
+
+Les crates transitives amenées par `html5ever` (`markup5ever`, `tendril`,
+`string_cache`, etc.) et par `cssparser` (`cssparser-macros`, `phf`, etc.) sont
+sous licences permissives ; elles devront être incluses dans une éventuelle
+notice tierce au moment d'une distribution binaire.

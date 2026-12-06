@@ -1,0 +1,15 @@
+[package]
+name = "nav-css"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minimal CSS engine for the Nav browser engine."
+
+[dependencies]
+cssparser = "0.38.0"
+nav-dom = { path = "../nav-dom" }
+
+[lints]
+workspace = true

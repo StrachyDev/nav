@@ -1,0 +1,255 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use nav_css::{
+    Color, ComputedStyle, Display, FontWeight, StyleSheet, StyleTree, stylesheets_from_document,
+};
+use nav_dom::{Attribute, Document, NodeId};
+
+fn element(
+    document: &mut Document,
+    parent: NodeId,
+    name: &str,
+    attributes: &[(&str, &str)],
+) -> NodeId {
+    let node = document.create_element(
+        name,
+        attributes
+            .iter()
+            .map(|(name, value)| Attribute::new(*name, *value)),
+    );
+    document.append_child(parent, node).expect("append element");
+    node
+}
+
+fn foreign_element(document: &mut Document, parent: NodeId, namespace: &str, name: &str) -> NodeId {
+    let node =
+        document.create_element_in_namespace(namespace, name, std::iter::empty::<Attribute>());
+    document.append_child(parent, node).expect("append element");
+    node
+}
+
+fn text(document: &mut Document, parent: NodeId, contents: &str) -> NodeId {
+    let node = document.create_text(contents);
+    document.append_child(parent, node).expect("append text");
+    node
+}
+
+fn style(tree: &StyleTree, node: NodeId) -> &ComputedStyle {
+    tree.get(node).expect("computed style")
+}
+
+#[test]
+fn applies_user_agent_defaults() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let head = element(&mut document, html, "head", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let span = element(&mut document, body, "span", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, head).display, Display::None);
+    assert_eq!(style(&tree, div).display, Display::Block);
+    assert_eq!(style(&tree, span).display, Display::Inline);
+    assert_eq!(style(&tree, body).margin.top, 8.0);
+    assert_eq!(style(&tree, body).font_size, 16.0);
+}
+
+#[test]
+fn cascades_by_specificity() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("class", "note"), ("id", "main")],
+    );
+    let sheets = [StyleSheet::parse(
+        "p { color: red; } .note { color: green; } #main { color: blue; } p { color: black; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLUE);
+}
+
+#[test]
+fn source_order_breaks_specificity_ties() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("p { color: red; } p { color: blue; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLUE);
+}
+
+#[test]
+fn inline_style_wins_over_stylesheet() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[("style", "color: green")]);
+    let sheets = [StyleSheet::parse("p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::GREEN);
+}
+
+#[test]
+fn important_declarations_beat_normal_ones() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[("style", "color: green")]);
+    let sheets = [StyleSheet::parse("p { color: red !important; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn matches_descendant_and_compound_selectors() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let section = element(&mut document, body, "section", &[]);
+    let paragraph = element(&mut document, section, "p", &[("class", "note")]);
+    let other = element(&mut document, section, "p", &[("class", "other")]);
+    let sheets = [StyleSheet::parse(
+        "div p { color: purple; } section p.note { display: none; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).display, Display::None);
+    assert_eq!(style(&tree, other).display, Display::Block);
+    assert_eq!(style(&tree, other).color, Color::BLACK);
+}
+
+#[test]
+fn parses_margin_and_padding_shorthands() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { margin: 1px 2px 3px; padding: 4px; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let computed = style(&tree, paragraph);
+
+    assert_eq!(computed.margin.top, 1.0);
+    assert_eq!(computed.margin.right, 2.0);
+    assert_eq!(computed.margin.bottom, 3.0);
+    assert_eq!(computed.margin.left, 2.0);
+    assert_eq!(computed.padding.top, 4.0);
+    assert_eq!(computed.padding.left, 4.0);
+}
+
+#[test]
+fn parses_hex_and_named_colors() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { color: #00ff00; background-color: white; font-weight: bold; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let computed = style(&tree, paragraph);
+
+    assert_eq!(computed.color, Color::rgb(0, 255, 0));
+    assert_eq!(computed.background_color, Color::WHITE);
+    assert_eq!(computed.font_weight, FontWeight::Bold);
+}
+
+#[test]
+fn ignores_invalid_declarations_and_unknown_properties() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { color: notacolor; border: 1px solid red; display: block; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let computed = style(&tree, paragraph);
+
+    assert_eq!(computed.color, Color::BLACK);
+    assert_eq!(computed.display, Display::Block);
+}
+
+#[test]
+fn ignores_unsupported_combinators() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "div > p { color: red; } p { display: block; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLACK);
+    assert_eq!(style(&tree, paragraph).display, Display::Block);
+}
+
+#[test]
+fn inherits_inherited_properties_from_parent() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("body { color: blue; font-size: 20px; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLUE);
+    assert_eq!(style(&tree, paragraph).font_size, 20.0);
+}
+
+#[test]
+fn extracts_style_elements_from_the_document() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let head = element(&mut document, html, "head", &[]);
+    let style_element = element(&mut document, head, "style", &[]);
+    text(&mut document, style_element, "p { color: red; }");
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = stylesheets_from_document(&document);
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(sheets.len(), 1);
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn does_not_style_foreign_elements() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let rect = foreign_element(&mut document, body, "http://www.w3.org/2000/svg", "rect");
+    let sheets = [StyleSheet::parse("rect { display: block; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, rect).display, Display::Inline);
+}
