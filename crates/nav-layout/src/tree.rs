@@ -352,7 +352,13 @@ impl LayoutTree {
                 }
             }
         } else {
-            cursor_y = self.layout_inline_children(&children, content_x, cursor_y, content_width);
+            let (new_children, end_y) =
+                self.layout_inline_children(children, content_x, cursor_y, content_width);
+            let b = &mut self.boxes[box_id.index()];
+            b.children = new_children;
+            let auto_height = (end_y - b.content.y).max(0.0);
+            b.content.height = b.style.height.px().unwrap_or(auto_height).max(0.0);
+            return;
         }
 
         let b = &mut self.boxes[box_id.index()];
@@ -362,19 +368,32 @@ impl LayoutTree {
 
     fn layout_inline_children(
         &mut self,
-        children: &[BoxId],
+        children: Vec<BoxId>,
         start_x: f32,
         start_y: f32,
         max_width: f32,
-    ) -> f32 {
+    ) -> (Vec<BoxId>, f32) {
+        let mut out = Vec::new();
         let mut x = start_x;
         let mut y = start_y;
         let mut line_height: f32 = 0.0;
 
-        for &child in children {
+        for child in children {
+            if self.boxes[child.index()].is_text() {
+                let fragments = self.layout_text_box(
+                    child,
+                    start_x,
+                    max_width,
+                    &mut x,
+                    &mut y,
+                    &mut line_height,
+                );
+                out.extend(fragments);
+                continue;
+            }
+
             let (width, height) = self.measure_inline(child, max_width);
             if x > start_x && x + width > start_x + max_width {
-                // wrap
                 y += line_height;
                 x = start_x;
                 line_height = 0.0;
@@ -382,13 +401,188 @@ impl LayoutTree {
             self.place_inline(child, x, y, width, height, max_width);
             x += width;
             line_height = line_height.max(height);
+            out.push(child);
         }
 
-        if children.is_empty() {
+        let end_y = if out.is_empty() {
             start_y
         } else {
             y + line_height
+        };
+        (out, end_y)
+    }
+
+    fn layout_text_box(
+        &mut self,
+        box_id: BoxId,
+        start_x: f32,
+        max_width: f32,
+        x: &mut f32,
+        y: &mut f32,
+        line_height: &mut f32,
+    ) -> Vec<BoxId> {
+        let (text, style, node) = {
+            let b = &self.boxes[box_id.index()];
+            let text = match &b.kind {
+                BoxKind::Text(text) => text.clone(),
+                _ => return vec![box_id],
+            };
+            (text, b.style.clone(), b.node)
+        };
+
+        let font_size = style.font_size;
+        let char_width = font_size * 0.6;
+        let line_h = font_size * 1.2;
+        let max_width = if max_width <= 0.0 {
+            f32::INFINITY
+        } else {
+            max_width
+        };
+
+        let mut fragments = Vec::new();
+        let mut current = String::new();
+        let mut current_width = 0.0f32;
+        let mut cur_box = box_id;
+        let mut has_box = true;
+
+        let flush = |this: &mut Self,
+                     cur_box: BoxId,
+                     node: Option<NodeId>,
+                     style: &ComputedStyle,
+                     current: &mut String,
+                     current_width: &mut f32,
+                     x: &mut f32,
+                     y: f32,
+                     line_h: f32,
+                     line_height: &mut f32,
+                     fragments: &mut Vec<BoxId>| {
+            if current.is_empty() {
+                return;
+            }
+            let width = *current_width;
+            let start = *x - width;
+            let b = &mut this.boxes[cur_box.index()];
+            b.kind = BoxKind::Text(std::mem::take(current));
+            b.node = node;
+            b.style = style.clone();
+            b.content = Rect {
+                x: start,
+                y,
+                width,
+                height: line_h,
+            };
+            b.padding = Edges::ZERO;
+            b.margin = Edges::ZERO;
+            b.children.clear();
+            *line_height = (*line_height).max(line_h);
+            *current_width = 0.0;
+            fragments.push(cur_box);
+        };
+
+        for token in tokenize_text(&text) {
+            let is_space = token.chars().all(char::is_whitespace);
+            let token_width = token.chars().count() as f32 * char_width;
+
+            if is_space && *x <= start_x && current.is_empty() {
+                continue;
+            }
+
+            if *x > start_x && (*x + token_width) > start_x + max_width && !current.is_empty() {
+                flush(
+                    self,
+                    cur_box,
+                    node,
+                    &style,
+                    &mut current,
+                    &mut current_width,
+                    x,
+                    *y,
+                    line_h,
+                    line_height,
+                    &mut fragments,
+                );
+                *y += *line_height;
+                *x = start_x;
+                *line_height = 0.0;
+                cur_box = self.push(LayoutBox {
+                    node,
+                    kind: BoxKind::Text(String::new()),
+                    style: style.clone(),
+                    content: Rect::ZERO,
+                    padding: Edges::ZERO,
+                    margin: Edges::ZERO,
+                    children: Vec::new(),
+                });
+                has_box = true;
+                if is_space {
+                    continue;
+                }
+            }
+
+            if *x <= start_x && current.is_empty() && token_width > max_width && !is_space {
+                for ch in token.chars() {
+                    let w = char_width;
+                    if *x > start_x && (*x + w) > start_x + max_width && !current.is_empty() {
+                        flush(
+                            self,
+                            cur_box,
+                            node,
+                            &style,
+                            &mut current,
+                            &mut current_width,
+                            x,
+                            *y,
+                            line_h,
+                            line_height,
+                            &mut fragments,
+                        );
+                        *y += *line_height;
+                        *x = start_x;
+                        *line_height = 0.0;
+                        cur_box = self.push(LayoutBox {
+                            node,
+                            kind: BoxKind::Text(String::new()),
+                            style: style.clone(),
+                            content: Rect::ZERO,
+                            padding: Edges::ZERO,
+                            margin: Edges::ZERO,
+                            children: Vec::new(),
+                        });
+                        has_box = true;
+                    }
+                    current.push(ch);
+                    current_width += w;
+                    *x += w;
+                    *line_height = (*line_height).max(line_h);
+                }
+                continue;
+            }
+
+            current.push_str(&token);
+            current_width += token_width;
+            *x += token_width;
+            *line_height = (*line_height).max(line_h);
         }
+
+        if !current.is_empty() {
+            flush(
+                self,
+                cur_box,
+                node,
+                &style,
+                &mut current,
+                &mut current_width,
+                x,
+                *y,
+                line_h,
+                line_height,
+                &mut fragments,
+            );
+        } else if !has_box {
+            // nothing
+        }
+
+        fragments
     }
 
     fn measure_inline(&self, box_id: BoxId, _max_width: f32) -> (f32, f32) {
@@ -478,6 +672,31 @@ impl LayoutTree {
         // If there were no children, height stays 0.
         let _ = box_id;
     }
+}
+
+fn tokenize_text(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut current_is_space: Option<bool> = None;
+    for ch in text.chars() {
+        let is_space = ch.is_whitespace();
+        match current_is_space {
+            Some(kind) if kind == is_space => current.push(ch),
+            Some(_) => {
+                tokens.push(std::mem::take(&mut current));
+                current.push(ch);
+                current_is_space = Some(is_space);
+            }
+            None => {
+                current.push(ch);
+                current_is_space = Some(is_space);
+            }
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
 }
 
 fn document_root_element(document: &Document) -> Option<NodeId> {

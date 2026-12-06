@@ -206,3 +206,39 @@ fn respects_explicit_width_and_height() {
     assert_eq!(div_box.border_box().width, 110.0);
     assert_eq!(div_box.border_box().height, 40.0);
 }
+
+#[test]
+fn wraps_long_inline_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:60px")],
+    );
+    let t = text(&mut document, p, "Hello world this wraps");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let p_box = find_box_for_node(&layout, p).expect("p");
+    assert!(p_box.children().len() >= 2, "expected wrapped fragments");
+
+    let mut last_y = -1.0;
+    let mut saw_wrap = false;
+    for &child in p_box.children() {
+        let b = layout.get(child).expect("child");
+        if b.text().is_some() {
+            if b.content().y > last_y && last_y >= 0.0 {
+                saw_wrap = true;
+            }
+            assert!(b.content().x + b.content().width <= 60.1);
+            last_y = b.content().y;
+        }
+    }
+    assert!(saw_wrap, "expected text to wrap to a new line");
+    assert!(p_box.content().height > 20.0);
+    let _ = t;
+}
