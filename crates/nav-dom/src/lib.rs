@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Arena-backed document object model for the Nav browser engine.
+//!
+//! Nodes live in a contiguous arena and are referenced by [`NodeId`] values.
+//! The model contains structure only: styling, layout and rendering are
+//! intentionally out of scope.
+
+mod document;
+mod node;
+
+pub use document::{Children, Document, TreeError};
+pub use node::{Attribute, Doctype, Element, Node, NodeData, NodeId};

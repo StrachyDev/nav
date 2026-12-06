@@ -1,0 +1,350 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use nav_dom::{Attribute, Document, NodeData, TreeError};
+
+fn children(document: &Document, parent: nav_dom::NodeId) -> Vec<nav_dom::NodeId> {
+    document.children(parent).collect()
+}
+
+#[test]
+fn new_document_has_a_single_root() {
+    let document = Document::new();
+    let root = document.root();
+    let node = document.node(root).expect("root exists");
+
+    assert!(matches!(node.data(), NodeData::Document));
+    assert_eq!(node.parent(), None);
+    assert_eq!(node.first_child(), None);
+    assert_eq!(node.last_child(), None);
+    assert!(children(&document, root).is_empty());
+}
+
+#[test]
+fn creates_structural_nodes() {
+    let mut document = Document::new();
+    let element = document.create_element(
+        "section",
+        [
+            Attribute::new("class", "hero"),
+            Attribute::new("id", "main"),
+        ],
+    );
+    let text = document.create_text("hello");
+    let comment = document.create_comment("note");
+    let doctype = document.create_doctype("html", "", "");
+
+    let NodeData::Element(data) = document.node(element).expect("element").data() else {
+        panic!("expected an element");
+    };
+    assert_eq!(data.name(), "section");
+    assert_eq!(data.attributes().len(), 2);
+    assert_eq!(data.attribute("class"), Some("hero"));
+    assert_eq!(data.attribute("id"), Some("main"));
+    assert_eq!(data.attribute("missing"), None);
+
+    assert_eq!(
+        document.node(text).expect("text").data(),
+        &NodeData::Text("hello".into())
+    );
+    assert_eq!(
+        document.node(comment).expect("comment").data(),
+        &NodeData::Comment("note".into())
+    );
+
+    let NodeData::Doctype(data) = document.node(doctype).expect("doctype").data() else {
+        panic!("expected a doctype");
+    };
+    assert_eq!(data.name(), "html");
+    assert_eq!(data.public_id(), "");
+    assert_eq!(data.system_id(), "");
+}
+
+#[test]
+fn appends_children_and_links_them() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first = document.create_text("first");
+    let second = document.create_element("p", []);
+
+    document.append_child(root, first).expect("append first");
+    document.append_child(root, second).expect("append second");
+
+    let root_node = document.node(root).expect("root");
+    assert_eq!(root_node.first_child(), Some(first));
+    assert_eq!(root_node.last_child(), Some(second));
+
+    let first_node = document.node(first).expect("first");
+    assert_eq!(first_node.parent(), Some(root));
+    assert_eq!(first_node.previous_sibling(), None);
+    assert_eq!(first_node.next_sibling(), Some(second));
+
+    let second_node = document.node(second).expect("second");
+    assert_eq!(second_node.parent(), Some(root));
+    assert_eq!(second_node.previous_sibling(), Some(first));
+    assert_eq!(second_node.next_sibling(), None);
+
+    assert_eq!(children(&document, root), vec![first, second]);
+}
+
+#[test]
+fn inserts_before_a_middle_child() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first = document.create_text("first");
+    let middle = document.create_text("middle");
+    let last = document.create_text("last");
+
+    document.append_child(root, first).expect("append first");
+    document.append_child(root, last).expect("append last");
+    document.insert_before(last, middle).expect("insert middle");
+
+    assert_eq!(children(&document, root), vec![first, middle, last]);
+    assert_eq!(
+        document.node(first).expect("first").next_sibling(),
+        Some(middle)
+    );
+    assert_eq!(
+        document.node(middle).expect("middle").previous_sibling(),
+        Some(first)
+    );
+    assert_eq!(
+        document.node(middle).expect("middle").next_sibling(),
+        Some(last)
+    );
+    assert_eq!(
+        document.node(last).expect("last").previous_sibling(),
+        Some(middle)
+    );
+}
+
+#[test]
+fn inserts_before_the_first_child() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first = document.create_text("first");
+    let inserted = document.create_text("inserted");
+
+    document.append_child(root, first).expect("append first");
+    document
+        .insert_before(first, inserted)
+        .expect("insert first");
+
+    assert_eq!(children(&document, root), vec![inserted, first]);
+    let root_node = document.node(root).expect("root");
+    assert_eq!(root_node.first_child(), Some(inserted));
+    assert_eq!(root_node.last_child(), Some(first));
+    assert_eq!(
+        document.node(inserted).expect("inserted").parent(),
+        Some(root)
+    );
+    assert_eq!(
+        document
+            .node(inserted)
+            .expect("inserted")
+            .previous_sibling(),
+        None
+    );
+    assert_eq!(
+        document.node(inserted).expect("inserted").next_sibling(),
+        Some(first)
+    );
+    assert_eq!(
+        document.node(first).expect("first").previous_sibling(),
+        Some(inserted)
+    );
+}
+
+#[test]
+fn inserting_a_node_before_itself_is_a_no_op() {
+    let mut document = Document::new();
+    let root = document.root();
+    let node = document.create_text("node");
+
+    document.append_child(root, node).expect("append");
+
+    document
+        .insert_before(node, node)
+        .expect("self insertion is a no-op");
+
+    assert_eq!(children(&document, root), vec![node]);
+}
+
+#[test]
+fn appending_a_node_moves_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first_parent = document.create_element("div", []);
+    let second_parent = document.create_element("section", []);
+    let moved = document.create_text("moved");
+    let remaining = document.create_text("remaining");
+
+    document
+        .append_child(root, first_parent)
+        .expect("append first parent");
+    document
+        .append_child(root, second_parent)
+        .expect("append second parent");
+    document
+        .append_child(first_parent, moved)
+        .expect("append moved");
+    document
+        .append_child(first_parent, remaining)
+        .expect("append remaining");
+
+    document
+        .append_child(second_parent, moved)
+        .expect("move node");
+
+    assert_eq!(children(&document, first_parent), vec![remaining]);
+    assert_eq!(children(&document, second_parent), vec![moved]);
+
+    let moved_node = document.node(moved).expect("moved");
+    assert_eq!(moved_node.parent(), Some(second_parent));
+    assert_eq!(moved_node.previous_sibling(), None);
+    assert_eq!(moved_node.next_sibling(), None);
+
+    let remaining_node = document.node(remaining).expect("remaining");
+    assert_eq!(remaining_node.previous_sibling(), None);
+    assert_eq!(remaining_node.next_sibling(), None);
+}
+
+#[test]
+fn detaching_a_middle_child_repairs_links() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first = document.create_text("first");
+    let middle = document.create_text("middle");
+    let last = document.create_text("last");
+
+    for node in [first, middle, last] {
+        document.append_child(root, node).expect("append");
+    }
+
+    document.detach(middle).expect("detach middle");
+
+    assert_eq!(children(&document, root), vec![first, last]);
+    assert_eq!(
+        document.node(first).expect("first").next_sibling(),
+        Some(last)
+    );
+    assert_eq!(
+        document.node(last).expect("last").previous_sibling(),
+        Some(first)
+    );
+
+    let middle_node = document.node(middle).expect("middle");
+    assert_eq!(middle_node.parent(), None);
+    assert_eq!(middle_node.previous_sibling(), None);
+    assert_eq!(middle_node.next_sibling(), None);
+}
+
+#[test]
+fn detaching_covers_boundaries_and_the_root() {
+    let mut document = Document::new();
+    let root = document.root();
+    let first = document.create_text("first");
+    let last = document.create_text("last");
+
+    document.append_child(root, first).expect("append first");
+    document.append_child(root, last).expect("append last");
+
+    document.detach(last).expect("detach last");
+    assert_eq!(document.node(root).expect("root").last_child(), Some(first));
+
+    document.detach(first).expect("detach first");
+    let root_node = document.node(root).expect("root");
+    assert_eq!(root_node.first_child(), None);
+    assert_eq!(root_node.last_child(), None);
+
+    document
+        .detach(root)
+        .expect("detaching the root is a no-op");
+    assert_eq!(document.node(root).expect("root").parent(), None);
+}
+
+#[test]
+fn rejects_nodes_from_another_document() {
+    let mut source = Document::new();
+    let foreign = source.create_text("foreign");
+    let mut document = Document::new();
+
+    assert_eq!(
+        document.append_child(document.root(), foreign),
+        Err(TreeError::UnknownNode)
+    );
+    assert_eq!(document.detach(foreign), Err(TreeError::UnknownNode));
+    assert!(children(&document, foreign).is_empty());
+}
+
+#[test]
+fn rejects_moving_the_root() {
+    let mut document = Document::new();
+    let root = document.root();
+    let child = document.create_text("child");
+    document.append_child(root, child).expect("append");
+
+    assert_eq!(
+        document.append_child(child, root),
+        Err(TreeError::CannotMoveRoot)
+    );
+    assert_eq!(
+        document.insert_before(child, root),
+        Err(TreeError::CannotMoveRoot)
+    );
+}
+
+#[test]
+fn rejects_inserting_before_the_root() {
+    let mut document = Document::new();
+    let child = document.create_text("child");
+
+    assert_eq!(
+        document.insert_before(document.root(), child),
+        Err(TreeError::CannotInsertBeforeRoot)
+    );
+}
+
+#[test]
+fn rejects_cycles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let parent = document.create_element("div", []);
+    let child = document.create_element("span", []);
+
+    document.append_child(root, parent).expect("append parent");
+    document.append_child(parent, child).expect("append child");
+
+    assert_eq!(
+        document.append_child(child, parent),
+        Err(TreeError::WouldCreateCycle)
+    );
+    assert_eq!(
+        document.append_child(parent, parent),
+        Err(TreeError::WouldCreateCycle)
+    );
+
+    assert_eq!(children(&document, root), vec![parent]);
+    assert_eq!(children(&document, parent), vec![child]);
+}
+
+#[test]
+fn tree_errors_can_be_displayed() {
+    assert_eq!(
+        TreeError::UnknownNode.to_string(),
+        "node does not belong to this document"
+    );
+    assert_eq!(
+        TreeError::CannotMoveRoot.to_string(),
+        "the document root cannot be moved"
+    );
+    assert_eq!(
+        TreeError::CannotInsertBeforeRoot.to_string(),
+        "the document root has no siblings"
+    );
+    assert_eq!(
+        TreeError::WouldCreateCycle.to_string(),
+        "moving this node would create a cycle"
+    );
+}

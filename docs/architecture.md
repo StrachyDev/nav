@@ -23,12 +23,13 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à deux crates.
+1. Workspace Cargo à trois crates.
 2. Chargement d'un fichier local en UTF-8.
-3. Gestion explicite des erreurs de lecture et d'encodage.
-4. CLI de diagnostic.
-5. Tests unitaires, d'intégration et de CLI.
-6. Script de vérification locale avec formatage, lints, tests et build.
+3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
+4. Gestion explicite des erreurs de lecture et d'encodage.
+5. CLI de diagnostic.
+6. Tests unitaires, d'intégration et de CLI.
+7. Script de vérification locale avec formatage, lints, tests et build.
 
 ## Workspace et responsabilités
 
@@ -40,6 +41,10 @@ nav/
 │   ├── nav-engine/
 │   │   ├── src/lib.rs
 │   │   └── src/source.rs
+│   ├── nav-dom/
+│   │   ├── src/document.rs
+│   │   ├── src/node.rs
+│   │   └── tests/document.rs
 │   └── nav-cli/
 │       └── src/main.rs
 ├── docs/
@@ -62,6 +67,23 @@ Responsabilités futures :
 - exposition d'une API de haut niveau pour les applications ;
 - aucune dépendance à `winit`, `wgpu` ou à un backend de rendu.
 
+### `nav-dom`
+
+Bibliothèque du DOM. Elle ne dépend ni du moteur, ni de la CLI, ni d'un
+parseur.
+
+Responsabilité actuelle :
+
+- arène `Vec<Node>` indexée par `NodeId` ;
+- création de nœuds document, doctype, élément, texte et commentaire ;
+- liens parent, premier/dernier enfant et frère précédent/suivant ;
+- ajout en fin d'enfants, insertion avant un frère, détachement ;
+- rejet explicite des nœuds étrangers, du déplacement de la racine et des
+  cycles.
+
+Le parseur HTML sera responsable de produire ce DOM. `nav-dom` reste volontairement
+sans style, sans géométrie et sans rendu.
+
 ### `nav-cli`
 
 Binaire `nav`. Il est le seul endroit où les arguments, la sortie standard,
@@ -75,10 +97,12 @@ application graphique sans toucher au moteur.
 
 ```text
 nav-cli ──▶ nav-engine ──▶ std
+nav-dom ──▶ std
 ```
 
 Aucune dépendance externe n'est utilisée. Le `Cargo.lock` est versionné, car le
-projet produit une application.
+projet produit une application. `nav-engine` dépendra de `nav-dom` lorsque le
+pipeline de document sera réellement orchestré.
 
 ## Dépendances futures étudiées
 
@@ -140,7 +164,9 @@ application / nav-cli
         └──▶ nav-platform ──▶ nav-render ──▶ display list
 ```
 
-Ces crates ne seront créées qu'au moment où elles contiendront du code réel.
+`nav-dom` existe déjà. Les autres crates (`nav-html`, `nav-css`, `nav-layout`,
+`nav-render`, `nav-platform`, `nav-text`) ne seront créées qu'au moment où elles
+contiendront du code réel.
 
 ## Structures de données
 
@@ -161,7 +187,7 @@ pub struct Source {
 Le passage à un système de chargement réseau ou à une détection d'encodage
 HTML étendra cette structure ; il n'est pas anticipé inutilement aujourd'hui.
 
-### DOM cible (non implémenté)
+### DOM (implémenté dans `nav-dom`)
 
 ```rust
 pub struct Document {
@@ -183,15 +209,42 @@ pub struct Node {
 
 pub enum NodeData {
     Document,
-    Doctype { /* ... */ },
-    Element {
-        name: Box<str>,
-        attributes: Box<[Attribute]>,
-    },
+    Doctype(Doctype),
+    Element(Element),
     Text(Box<str>),
     Comment(Box<str>),
 }
+
+pub struct Element {
+    name: Box<str>,
+    attributes: Box<[Attribute]>,
+}
+
+pub struct Attribute {
+    name: Box<str>,
+    value: Box<str>,
+}
+
+pub struct Doctype {
+    name: Box<str>,
+    public_id: Box<str>,
+    system_id: Box<str>,
+}
 ```
+
+API actuelle :
+
+- `Document::new`, `root`, `node` ;
+- `create_element`, `create_text`, `create_comment`, `create_doctype` ;
+- `append_child`, `insert_before`, `detach`, `children` ;
+- `Element::name`, `attributes`, `attribute` ;
+- `Attribute::new`, `name`, `value` ;
+- `Doctype::name`, `public_id`, `system_id`.
+
+Les mutations vérifient leurs entrées et renvoient `TreeError`. Un nœud d'un
+autre document est rejeté, la racine ne peut pas être déplacée, l'insertion
+avant la racine est refusée et un déplacement qui créerait un cycle est rejeté.
+Ajouter un nœud déjà attaché le détache d'abord de son ancien parent.
 
 Choix :
 
@@ -201,7 +254,8 @@ Choix :
 - liens parent, enfants et frères pour les opérations de construction d'arbre ;
 - `NodeData` en enum : un élément HTML est une donnée, pas un type Rust
   distinct ;
-- pas de style ni de géométrie dans le DOM.
+- pas de style ni de géométrie dans le DOM ;
+- pas de `Rc<RefCell<...>>` et pas de références auto-référentes.
 
 Les noms et textes sont d'abord stockés en `Box<str>`. L'internement des noms
 et le stockage par plages dans la source seront évalués par benchmark avant
@@ -298,12 +352,18 @@ Tests présents :
 - chargement d'une source UTF-8 valide ;
 - erreur sur fichier absent ;
 - erreur sur contenu non UTF-8 ;
+- création des nœuds document, doctype, élément, texte et commentaire ;
+- liens parent/enfants/frères après ajout, insertion et détachement ;
+- déplacement d'un nœud entre deux parents ;
+- rejet des nœuds étrangers, du déplacement de la racine, de l'insertion avant
+  la racine et des cycles ;
 - chargement via la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
 - code de sortie et message en cas de fichier absent.
 
-Les tests utilisent `CARGO_TARGET_TMPDIR` et ne dépendent d'aucune bibliothèque
-de fichiers temporaires.
+Les tests de source et de CLI utilisent `CARGO_TARGET_TMPDIR` et ne dépendent
+d'aucune bibliothèque de fichiers temporaires. Les tests du DOM sont purement
+en mémoire.
 
 Tests prévus aux étapes suivantes :
 
@@ -376,15 +436,13 @@ celles des dépendances futures sont documentées dans
 ## Prochaines étapes recommandées
 
 1. Stabiliser la fondation actuelle et son usage.
-2. Créer `nav-dom` avec l'arène, les IDs et les opérations d'arbre, puis ses
-   tests.
-3. Intégrer `html5ever` dans `nav-html` via un adaptateur `TreeSink`, avec le
-   corpus `html5lib-tests`.
-4. Ajouter un sous-ensemble CSS très limité avec `cssparser`.
-5. Implémenter une disposition de blocs simple.
-6. Produire une display list et un backend de rendu headless.
-7. Étudier `wgpu` dans un spike isolé.
-8. Seulement ensuite, envisager le fenêtrage et l'interaction.
+2. Intégrer `html5ever` dans `nav-html` via un adaptateur `TreeSink` vers
+   `nav-dom`, avec le corpus `html5lib-tests`.
+3. Ajouter un sous-ensemble CSS très limité avec `cssparser`.
+4. Implémenter une disposition de blocs simple.
+5. Produire une display list et un backend de rendu headless.
+6. Étudier `wgpu` dans un spike isolé.
+7. Seulement ensuite, envisager le fenêtrage et l'interaction.
 
 ## Non-objectifs actuels
 

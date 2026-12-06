@@ -1,0 +1,268 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fmt;
+
+use crate::node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
+
+/// An arena-backed document tree.
+///
+/// A document owns every node it creates. Mutations preserve the parent,
+/// child and sibling links so that the tree can be traversed in either
+/// direction.
+#[derive(Debug)]
+pub struct Document {
+    nodes: Vec<Node>,
+    root: NodeId,
+}
+
+impl Document {
+    /// Creates an empty document with a single root node.
+    pub fn new() -> Self {
+        let mut document = Self {
+            nodes: Vec::new(),
+            root: NodeId::from_index(0),
+        };
+        document.nodes.push(Node::new(NodeData::Document));
+        document
+    }
+
+    /// Returns the document root.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// Returns the node identified by `id`, if it belongs to this document.
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())
+    }
+
+    /// Creates an element with the given name and attributes.
+    pub fn create_element(
+        &mut self,
+        name: impl Into<Box<str>>,
+        attributes: impl IntoIterator<Item = Attribute>,
+    ) -> NodeId {
+        self.push(NodeData::Element(Element {
+            name: name.into(),
+            attributes: attributes.into_iter().collect(),
+        }))
+    }
+
+    /// Creates a text node.
+    pub fn create_text(&mut self, text: impl Into<Box<str>>) -> NodeId {
+        self.push(NodeData::Text(text.into()))
+    }
+
+    /// Creates a comment node.
+    pub fn create_comment(&mut self, text: impl Into<Box<str>>) -> NodeId {
+        self.push(NodeData::Comment(text.into()))
+    }
+
+    /// Creates a doctype node.
+    pub fn create_doctype(
+        &mut self,
+        name: impl Into<Box<str>>,
+        public_id: impl Into<Box<str>>,
+        system_id: impl Into<Box<str>>,
+    ) -> NodeId {
+        self.push(NodeData::Doctype(Doctype {
+            name: name.into(),
+            public_id: public_id.into(),
+            system_id: system_id.into(),
+        }))
+    }
+
+    /// Returns an iterator over the direct children of `parent`.
+    ///
+    /// The iterator is empty when `parent` does not belong to this document.
+    pub fn children(&self, parent: NodeId) -> Children<'_> {
+        Children {
+            document: self,
+            next: self.node(parent).and_then(Node::first_child),
+        }
+    }
+
+    /// Appends `child` as the last child of `parent`.
+    ///
+    /// If `child` already has a parent, it is detached first. The document
+    /// root cannot be moved, and an operation that would create a cycle is
+    /// rejected.
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), TreeError> {
+        self.require(parent)?;
+        self.require(child)?;
+
+        if child == self.root {
+            return Err(TreeError::CannotMoveRoot);
+        }
+        if self.is_ancestor_of(child, parent) {
+            return Err(TreeError::WouldCreateCycle);
+        }
+
+        self.detach(child)?;
+
+        let previous = self.nodes[parent.index()].last_child;
+        let child_node = &mut self.nodes[child.index()];
+        child_node.parent = Some(parent);
+        child_node.previous_sibling = previous;
+
+        match previous {
+            Some(previous) => self.nodes[previous.index()].next_sibling = Some(child),
+            None => self.nodes[parent.index()].first_child = Some(child),
+        }
+        self.nodes[parent.index()].last_child = Some(child);
+
+        Ok(())
+    }
+
+    /// Inserts `child` immediately before `reference`.
+    ///
+    /// If `child` already has a parent, it is detached first. The document
+    /// root cannot be moved, and an operation that would create a cycle is
+    /// rejected.
+    pub fn insert_before(&mut self, reference: NodeId, child: NodeId) -> Result<(), TreeError> {
+        self.require(reference)?;
+        self.require(child)?;
+
+        if reference == child {
+            return Ok(());
+        }
+        if child == self.root {
+            return Err(TreeError::CannotMoveRoot);
+        }
+
+        let parent = self.nodes[reference.index()]
+            .parent
+            .ok_or(TreeError::CannotInsertBeforeRoot)?;
+        if self.is_ancestor_of(child, parent) {
+            return Err(TreeError::WouldCreateCycle);
+        }
+
+        self.detach(child)?;
+
+        let previous = self.nodes[reference.index()].previous_sibling;
+        let child_node = &mut self.nodes[child.index()];
+        child_node.parent = Some(parent);
+        child_node.previous_sibling = previous;
+        child_node.next_sibling = Some(reference);
+        self.nodes[reference.index()].previous_sibling = Some(child);
+
+        match previous {
+            Some(previous) => self.nodes[previous.index()].next_sibling = Some(child),
+            None => self.nodes[parent.index()].first_child = Some(child),
+        }
+
+        Ok(())
+    }
+
+    /// Detaches `node` from its parent and siblings.
+    ///
+    /// Detaching a node that is already detached, including the document
+    /// root, is a no-op.
+    pub fn detach(&mut self, node: NodeId) -> Result<(), TreeError> {
+        self.require(node)?;
+
+        let parent = self.nodes[node.index()].parent;
+        let previous = self.nodes[node.index()].previous_sibling;
+        let next = self.nodes[node.index()].next_sibling;
+
+        if let Some(parent) = parent {
+            if self.nodes[parent.index()].first_child == Some(node) {
+                self.nodes[parent.index()].first_child = next;
+            }
+            if self.nodes[parent.index()].last_child == Some(node) {
+                self.nodes[parent.index()].last_child = previous;
+            }
+        }
+        if let Some(previous) = previous {
+            self.nodes[previous.index()].next_sibling = next;
+        }
+        if let Some(next) = next {
+            self.nodes[next.index()].previous_sibling = previous;
+        }
+
+        let node = &mut self.nodes[node.index()];
+        node.parent = None;
+        node.previous_sibling = None;
+        node.next_sibling = None;
+
+        Ok(())
+    }
+
+    fn push(&mut self, data: NodeData) -> NodeId {
+        let id = NodeId::from_index(self.nodes.len());
+        self.nodes.push(Node::new(data));
+        id
+    }
+
+    fn require(&self, id: NodeId) -> Result<(), TreeError> {
+        if self.node(id).is_some() {
+            Ok(())
+        } else {
+            Err(TreeError::UnknownNode)
+        }
+    }
+
+    fn is_ancestor_of(&self, ancestor: NodeId, mut descendant: NodeId) -> bool {
+        loop {
+            if descendant == ancestor {
+                return true;
+            }
+            match self.nodes[descendant.index()].parent {
+                Some(parent) => descendant = parent,
+                None => return false,
+            }
+        }
+    }
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An iterator over the direct children of a node.
+#[derive(Debug)]
+pub struct Children<'a> {
+    document: &'a Document,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let current = self.next?;
+        self.next = self.document.node(current).and_then(Node::next_sibling);
+        Some(current)
+    }
+}
+
+/// Errors produced by tree mutations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeError {
+    /// The node does not belong to this document.
+    UnknownNode,
+    /// The document root cannot become a child or a sibling.
+    CannotMoveRoot,
+    /// The reference node is the document root and has no siblings.
+    CannotInsertBeforeRoot,
+    /// The requested move would make a node its own ancestor.
+    WouldCreateCycle,
+}
+
+impl fmt::Display for TreeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::UnknownNode => "node does not belong to this document",
+            Self::CannotMoveRoot => "the document root cannot be moved",
+            Self::CannotInsertBeforeRoot => "the document root has no siblings",
+            Self::WouldCreateCycle => "moving this node would create a cycle",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for TreeError {}

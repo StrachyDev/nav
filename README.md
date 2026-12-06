@@ -10,11 +10,12 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 
 - workspace Cargo ;
 - chargement d'un fichier HTML local en UTF-8 ;
+- DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - CLI de diagnostic `nav` ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
-Ne sont pas encore implémentés : parseur HTML, DOM, CSS, disposition, rendu, réseau et JavaScript. Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
+Ne sont pas encore implémentés : parseur HTML, CSS, disposition, rendu, réseau et JavaScript. Le DOM est pour l'instant construit par API programmatique et n'est pas encore alimenté par un parseur. Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
 
 ## Prérequis
 
@@ -31,6 +32,7 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 ├── LICENSE                     # Mozilla Public License 2.0
 ├── crates/
 │   ├── nav-engine/             # bibliothèque du moteur, sans interface graphique
+│   ├── nav-dom/                # arène DOM, NodeId et opérations d'arbre
 │   └── nav-cli/                # binaire `nav`, point d'entrée de diagnostic
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/licences.md            # synthèse des obligations de licence
@@ -86,6 +88,7 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 - Un seul fichier local est accepté.
 - Le contenu doit être en UTF-8.
 - La CLI ne fait que charger la source et afficher sa taille.
+- Le DOM n'est pas encore relié à la CLI ni à un parseur.
 - Aucune dépendance externe n'est utilisée.
 
 Ces limites sont explicites afin d'éviter d'introduire des fonctionnalités fictives ou des abstractions prématurées.
