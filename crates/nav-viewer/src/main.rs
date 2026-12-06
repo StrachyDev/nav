@@ -1,0 +1,171 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::env;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::rc::Rc;
+
+use nav_engine::Page;
+use softbuffer::{Context, Surface};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{Window, WindowId};
+
+const USAGE: &str =
+    "usage: nav-viewer <file.html>\n\nLoads a local UTF-8 HTML file and displays it in a window.";
+
+fn main() -> ExitCode {
+    let mut arguments = env::args_os().skip(1);
+    let Some(path) = arguments.next() else {
+        eprintln!("nav-viewer: missing file path");
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    if arguments.next().is_some() {
+        eprintln!("nav-viewer: expected exactly one file path");
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+
+    let path = PathBuf::from(path);
+    let page = match Page::load(&path) {
+        Ok(page) => page,
+        Err(error) => {
+            eprintln!("nav-viewer: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let event_loop = match EventLoop::new() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            eprintln!("nav-viewer: failed to create event loop: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut app = ViewerApp::new(page);
+    if let Err(error) = event_loop.run_app(&mut app) {
+        eprintln!("nav-viewer: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
+}
+
+struct ViewerApp {
+    page: Page,
+    window: Option<Rc<Window>>,
+    context: Option<Context<Rc<Window>>>,
+    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+}
+
+impl ViewerApp {
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            window: None,
+            context: None,
+            surface: None,
+        }
+    }
+
+    fn render(&mut self) {
+        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
+            return;
+        };
+
+        let size = window.inner_size();
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        else {
+            return;
+        };
+
+        if surface.resize(width, height).is_err() {
+            return;
+        }
+
+        let mut buffer = match surface.buffer_mut() {
+            Ok(buffer) => buffer,
+            Err(_) => return,
+        };
+
+        let canvas = self.page.render(size.width, size.height);
+        let pixels = canvas.pixels();
+        let (chunks, _) = pixels.as_chunks::<4>();
+        for (index, [r, g, b, _a]) in chunks.iter().enumerate() {
+            if index >= buffer.len() {
+                break;
+            }
+            buffer[index] = ((*r as u32) << 16) | ((*g as u32) << 8) | (*b as u32);
+        }
+
+        let _ = buffer.present();
+    }
+}
+
+impl ApplicationHandler for ViewerApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let attributes = Window::default_attributes()
+            .with_title("Nav")
+            .with_inner_size(PhysicalSize::new(800_u32, 600_u32));
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Rc::new(window),
+            Err(error) => {
+                eprintln!("nav-viewer: failed to create window: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        let context = match Context::new(window.clone()) {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("nav-viewer: failed to create graphics context: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let surface = match Surface::new(&context, window.clone()) {
+            Ok(surface) => surface,
+            Err(error) => {
+                eprintln!("nav-viewer: failed to create surface: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        self.context = Some(context);
+        self.surface = Some(surface);
+        self.window = Some(window);
+        self.render();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => self.render(),
+            WindowEvent::Resized(_) => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}

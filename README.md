@@ -17,10 +17,11 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond et texte bitmap, export PPM ;
 - orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
 - CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;
+- viewer fenêtré minimal (`nav-viewer`, `winit` + `softbuffer`) qui affiche la page rendue dans une fenêtre ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
-Ne sont pas encore implémentés : fenêtre/rendu GPU, réseau et JavaScript. Le CSS, la disposition et le rendu restent volontairement limités (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
+Ne sont pas encore implémentés : rendu GPU, réseau et JavaScript. Le CSS, la disposition et le rendu restent volontairement limités (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
 
 ## Prérequis
 
@@ -42,7 +43,8 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-css/                # sous-ensemble CSS, cascade et styles calculés
 │   ├── nav-layout/             # disposition bloc/inline/texte
 │   ├── nav-paint/              # display list + rasterisation logicielle/PPM
-│   └── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
+│   ├── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
+│   └── nav-viewer/             # viewer fenêtré minimal (winit + softbuffer)
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/licences.md            # synthèse des obligations de licence
 ├── scripts/check.sh            # vérification locale complète
@@ -74,6 +76,12 @@ Exporter un rendu headless (PPM P6, 800x600) :
 
 ```sh
 cargo run -p nav-cli -- chemin/vers/page.html --out rendu.ppm
+```
+
+Ouvrir la page dans une fenêtre (rendu logiciel) :
+
+```sh
+cargo run -p nav-viewer -- chemin/vers/page.html
 ```
 
 Exécuter les tests :
@@ -108,7 +116,7 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 - Un seul fichier local est accepté.
 - Le contenu doit être en UTF-8.
 - La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
-- Le rendu est headless : export PPM (800x600) avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de fenêtre ni de GPU.
+- Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de GPU.
 - Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe et descendant ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `margin` et `padding` ; aux longueurs en pixels ; et aux couleurs nommées, hexadécimales et `transparent`.
 - Les feuilles de style auteur sont lues dans les éléments `<style>` et les attributs `style`. Les feuilles externes (`<link rel="stylesheet">`) et les blocs `@media` ne sont pas encore pris en charge.
 - Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0) et `cssparser` (MPL-2.0).
