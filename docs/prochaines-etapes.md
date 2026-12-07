@@ -5,6 +5,8 @@ Document de reprise pour continuer le projet sur une autre machine.
 ## État actuel (branche `main`, poussée)
 
 Derniers commits :
+- `9167870` Support hidden elements and fix block-in-inline layout
+- `c0f5213` Update handoff notes for inline layout work
 - `76505d3` Make inline layout handle whitespace, wrapping and line breaks
 - `d001472` Validate HTML parser against html5lib tree-construction corpus
 - `c07e650` Add html5lib tree-construction test harness
@@ -12,8 +14,6 @@ Derniers commits :
 - `cbdd04f` Add smoke tree-construction tests for html parser
 - `53aa087` Wrap inline text within layout width
 - `cf31dc5` Support basic width and height in layout
-- `dee26d9` Add minimal windowed page viewer
-- `7a31db6` Add minimal layout and headless rendering pipeline
 
 Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
@@ -93,8 +93,14 @@ Fait :
   vide) ;
 - blocs rencontrés dans un contexte inline : nouvelle ligne et largeur du bloc
   conteneur, sans décalage horizontal ni chevauchement ;
+- prise en charge de l'attribut HTML `hidden` via `[hidden]` dans la feuille UA,
+  et des sélecteurs d'attribut `[attr]` / `[attr=value]` ;
 - clipping implicite au viewport dans le rasteriseur ;
 - tests de layout dédiés.
+
+Vérification de stress : `examples/youtube.html` (fichier local non versionné)
+ne produit plus de boîte dépassant la largeur du viewport après le correctif
+bloc-dans-inline ; les éléments `hidden` sont absents de l'arbre de layout.
 
 Reste hors périmètre pour l'instant : fonds inline répétés sur chaque ligne,
 `white-space`, `overflow`, largeur des glyphes réelle.
