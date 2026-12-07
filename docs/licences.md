@@ -185,6 +185,9 @@ sont :
 - `softbuffer` 0.4.8, sous `MIT OR Apache-2.0` ;
 - `winit` 0.30.13, sous `Apache-2.0`.
 
+`divan` 0.1.21 (MIT OR Apache-2.0) est utilisé uniquement en dépendance de
+développement pour les benchmarks.
+
 Ces licences sont compatibles avec la distribution de Nav sous MPL-2.0 : il
 suffit de conserver les mentions de copyright et les textes de licence des
 dépendances. `cssparser` étant sous MPL-2.0, ses fichiers doivent rester sous

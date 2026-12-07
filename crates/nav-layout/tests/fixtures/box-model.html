@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+  <head>
+    <style>
+      body { margin: 0; font-size: 16px; }
+      .content-box { width: 200px; padding: 5px; border: 3px solid #000000; }
+      .border-box {
+        box-sizing: border-box;
+        width: 200px;
+        padding: 5px;
+        border: 3px solid #000000;
+      }
+      .clamped { width: 300px; max-width: 120px; min-width: 40px; }
+    </style>
+  </head>
+  <body>
+    <div class="content-box">A</div>
+    <div class="border-box">B</div>
+    <div class="clamped">C</div>
+  </body>
+</html>

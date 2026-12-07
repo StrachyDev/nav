@@ -17,3 +17,4 @@ workspace = true
 
 [dev-dependencies]
 nav-dom = { path = "../nav-dom" }
+nav-html = { path = "../nav-html" }

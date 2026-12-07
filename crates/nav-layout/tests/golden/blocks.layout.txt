@@ -1,0 +1,7 @@
+<html> flow=block content=(0.00, 0.00, 640.00, 118.40)
+  <body> flow=block content=(0.00, 0.00, 640.00, 118.40)
+    <div> flow=block content=(20.00, 20.00, 300.00, 78.40)
+      <div> flow=block content=(24.00, 30.00, 292.00, 19.20)
+        text "Alpha" flow=inline content=(24.00, 30.00, 48.00, 19.20)
+      <div> flow=block content=(24.00, 69.20, 150.00, 19.20)
+        text "Beta" flow=inline content=(24.00, 69.20, 38.40, 19.20)

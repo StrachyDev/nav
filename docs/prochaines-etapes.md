@@ -18,7 +18,7 @@ Fonctionnel :
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
 - Page de démo : `examples/demo.html`.
 
-Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release).
+Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
 
 ## Démarrage sur l’autre machine
 
@@ -187,7 +187,27 @@ Reste à faire pour un texte complet :
 Critère de sortie respecté : rendu texte lisible avec police TrueType, métriques
 cohérentes entre layout et paint.
 
-### 6. Étape suivante “grosse” (après 1-5)
+### 6. Mesure et non-régression — terminé
+
+Objectif : pouvoir mesurer avant d'optimiser et détecter les régressions de
+sortie.
+
+Fait :
+- benchmarks `divan` dans `crates/nav-engine/benches/engine.rs` : largeur de
+  texte, rasterisation d'un mot, layout bitmap et TrueType, display list,
+  rendu 800x600 et pipeline complet `Page::render` ;
+- golden tests de l'arbre de disposition (`crates/nav-layout/tests/golden/`) et
+  de la display list (`crates/nav-paint/tests/golden/`), générés avec le
+  backend bitmap pour être déterministes ;
+- régénération explicite des snapshots via `UPDATE_GOLDEN=1`, avec revue du
+  diff avant commit.
+
+Baseline indicative sur la machine de développement (release, démo `demo.html`) :
+layout ~17 µs avec police TrueType, display list ~0,4 µs, rendu 800x600
+~1,5 ms. Le rendu logiciel domine largement la disposition et la construction
+de la display list.
+
+### 7. Étape suivante “grosse” (après 1-6)
 
 - Spike `wgpu` isolé pour présenter le framebuffer / primitives 2D (sans coupler au moteur trop tôt).
 - Continuer selon `docs/architecture.md` (display list plus riche, puis backend fenêtre/GPU).
@@ -209,7 +229,12 @@ cohérentes entre layout et paint.
 ```sh
 ./scripts/check.sh
 cargo test --workspace
+cargo bench -p nav-engine
 cargo test -p nav-html --test tree_construction -- --nocapture
+
+# Régénérer les snapshots golden (relire le diff avant commit) :
+UPDATE_GOLDEN=1 cargo test -p nav-layout --test golden
+UPDATE_GOLDEN=1 cargo test -p nav-paint --test golden
 
 # Corpus alternatif (snapshot externe) :
 HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \

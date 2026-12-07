@@ -1,0 +1,12 @@
+fill rect=(0.00, 0.00, 320.00, 152.80) color=#fafafa clip=none
+fill rect=(12.00, 12.00, 240.00, 128.80) color=#eef4ff clip=none
+fill rect=(12.00, 12.00, 240.00, 2.00) color=#336699 clip=none
+fill rect=(12.00, 138.80, 240.00, 2.00) color=#336699 clip=none
+fill rect=(12.00, 14.00, 2.00, 124.80) color=#336699 clip=none
+fill rect=(250.00, 14.00, 2.00, 124.80) color=#336699 clip=none
+fill rect=(22.00, 22.00, 60.00, 19.20) color=#ffcc00 clip=(14.00, 14.00, 236.00, 124.80)
+fill rect=(22.00, 22.00, 19.20, 19.20) color=#ffcc00 clip=(14.00, 14.00, 236.00, 124.80)
+text at=(22.00, 22.00) text="Hi" color=#000000 font-size=16.00 line-height=19.20 clip=(14.00, 14.00, 236.00, 124.80)
+text at=(22.00, 57.20) text="Clipped text that" color=#102030 font-size=16.00 line-height=19.20 clip=(14.00, 14.00, 236.00, 124.80)
+text at=(22.00, 76.40) text="stays inside the" color=#102030 font-size=16.00 line-height=19.20 clip=(14.00, 14.00, 236.00, 124.80)
+text at=(22.00, 95.60) text="panel." color=#102030 font-size=16.00 line-height=19.20 clip=(14.00, 14.00, 236.00, 124.80)

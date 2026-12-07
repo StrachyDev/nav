@@ -12,5 +12,8 @@ nav-css = { path = "../nav-css" }
 nav-dom = { path = "../nav-dom" }
 nav-text = { path = "../nav-text" }
 
+[dev-dependencies]
+nav-html = { path = "../nav-html" }
+
 [lints]
 workspace = true

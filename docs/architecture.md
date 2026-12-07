@@ -659,6 +659,8 @@ Tests présents :
   et masques de couverture ;
 - mesure du texte par la disposition avec le moteur fourni et peinture avec le
   même moteur via la display list ;
+- golden tests de l'arbre de disposition et de la display list, avec le backend
+  bitmap pour des snapshots déterministes ;
 - styles calculés exposés par `nav-engine::Page` ;
 - affichage du résumé, de l'arbre DOM et des styles par la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
@@ -680,24 +682,25 @@ via `HTML5LIB_TREE_CONSTRUCTION_DIR`.
 Tests prévus aux étapes suivantes :
 
 - extension des sélecteurs (combinateurs, pseudo-classes, opérateurs d'attribut) ;
-- golden tests de disposition et de display list ;
 - tests de rendu headless ;
 - tests de propriétés et fuzzing des parseurs ;
 - tests de non-régression de performance, hors runners partagés.
 
 ## Benchmarks
 
-Aucun benchmark n'est ajouté tant qu'il n'existe pas de chemin chaud réel.
+Un harnais `divan` vit dans `crates/nav-engine/benches/engine.rs` et se lance
+avec `cargo bench -p nav-engine`. Il mesure :
 
-Stratégie future :
+- la largeur d'un paragraphe et la rasterisation d'un mot dans `nav-text` ;
+- la disposition de la page de démonstration avec les backends bitmap et
+  TrueType ;
+- la construction de la display list ;
+- le rendu logiciel 800x600 et le pipeline complet `Page::render`.
 
-- `criterion` ou `divan` en dépendance de développement ;
-- mesure du parsing en Mo/s et nœuds/s ;
-- mesure du style, de la disposition et de la construction de display list ;
-- mesure des allocations et de la mémoire résidente ;
-- corpus de documents de tailles et de formes variées ;
-- pas de seuil bloquant dans les vérifications initiales, les runners partagés
-  étant trop bruités.
+Les golden tests servent de garde-fou fonctionnel ; les benchmarks servent de
+baseline indicative. Aucun seuil bloquant n'est imposé dans `check.sh`, les
+runners partagés étant trop bruités. La stratégie reste : mesurer avant
+d'optimiser, puis comparer avant/après sur la même machine.
 
 ## Outillage et vérification locale
 
@@ -705,7 +708,11 @@ Stratégie future :
 - `rustfmt.toml` avec l'édition 2024 ;
 - lints workspace : `unsafe_code = "forbid"`, Clippy `all` en avertissement ;
 - script `scripts/check.sh` : formatage, Clippy avec `-D warnings`, tests et
-  build release sur Linux.
+  build release sur Linux ;
+- `cargo bench -p nav-engine` pour la baseline de performance ;
+- `UPDATE_GOLDEN=1 cargo test -p nav-layout --test golden` et
+  `UPDATE_GOLDEN=1 cargo test -p nav-paint --test golden` pour régénérer les
+  snapshots, avec revue du diff avant commit.
 
 Aucune CI distante n'est configurée. Le script est portable et pourra être
 réutilisé par n'importe quelle forge, un runner auto-hébergé ou un hook local.

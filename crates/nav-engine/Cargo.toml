@@ -16,5 +16,12 @@ nav-paint = { path = "../nav-paint" }
 nav-text = { path = "../nav-text" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
+[dev-dependencies]
+divan = "0.1.21"
+
+[[bench]]
+name = "engine"
+harness = false
+
 [lints]
 workspace = true

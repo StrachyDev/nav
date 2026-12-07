@@ -104,6 +104,20 @@ HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
   cargo test -p nav-html --test tree_construction tree_construction_external_corpus -- --nocapture
 ```
 
+Les snapshots golden de disposition et de display list sont déterministes
+(backend bitmap). Pour les régénérer après un changement volontaire :
+
+```sh
+UPDATE_GOLDEN=1 cargo test -p nav-layout --test golden
+UPDATE_GOLDEN=1 cargo test -p nav-paint --test golden
+```
+
+Baseline de performance (layout, display list, texte, rendu 800x600) :
+
+```sh
+cargo bench -p nav-engine
+```
+
 Vérifier le formatage et les lints :
 
 ```sh
