@@ -11,7 +11,7 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - workspace Cargo ;
 - chargement d'un fichier HTML local en UTF-8 ;
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
-- parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom` ;
+- parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom`, validé sur le corpus `html5lib-tests` de construction d'arbre ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
 - disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, marges et remplissages, largeur disponible et hauteur selon le contenu ;
 - display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond et texte bitmap, export PPM ;
@@ -90,6 +90,17 @@ Exécuter les tests :
 cargo test --workspace
 ```
 
+Les tests du parseur incluent un snapshot vendorisé du corpus `tree-construction`
+d'`html5lib-tests` (MIT), sous
+`crates/nav-html/tests/data/tree-construction/`. Les cas `#document-fragment`
+sont ignorés car l'API de parsing ne couvre que les documents complets. Un autre
+snapshot peut être testé sans modifier le dépôt :
+
+```sh
+HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
+  cargo test -p nav-html --test tree_construction tree_construction_external_corpus -- --nocapture
+```
+
 Vérifier le formatage et les lints :
 
 ```sh
@@ -117,11 +128,12 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 - Le contenu doit être en UTF-8.
 - La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
 - Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de GPU.
-- Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe et descendant ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `margin` et `padding` ; aux longueurs en pixels ; et aux couleurs nommées, hexadécimales et `transparent`.
+- Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe et descendant ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `width`, `height`, `margin` et `padding` ; aux longueurs en pixels ; et aux couleurs nommées, hexadécimales et `transparent`.
 - Les feuilles de style auteur sont lues dans les éléments `<style>` et les attributs `style`. Les feuilles externes (`<link rel="stylesheet">`) et les blocs `@media` ne sont pas encore pris en charge.
 - Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0) et `cssparser` (MPL-2.0).
 - Les contenus de `<template>` sont stockés comme enfants ordinaires du template.
-- Les espaces de noms des éléments sont conservés, mais pas encore ceux des attributs.
+- Les espaces de noms des éléments et des attributs (`xlink`, `xml`, `xmlns`) sont conservés.
+- Les cas `#document-fragment` du corpus `html5lib-tests` ne sont pas exécutés ; seul le parsing de documents complets est exposé.
 
 Ces limites sont explicites afin d'éviter d'introduire des fonctionnalités fictives ou des abstractions prématurées.
 

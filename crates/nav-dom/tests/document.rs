@@ -126,6 +126,42 @@ fn adds_only_missing_attributes() {
 }
 
 #[test]
+fn keeps_attributes_whose_names_only_differ_by_namespace() {
+    let mut document = Document::new();
+    let element = document.create_element(
+        "use",
+        [Attribute::new_in_namespace(
+            "http://www.w3.org/1999/xlink",
+            "href",
+            "#icon",
+        )],
+    );
+
+    document
+        .add_attributes_if_missing(
+            element,
+            [
+                Attribute::new("href", "plain"),
+                Attribute::new_in_namespace("http://www.w3.org/1999/xlink", "href", "ignored"),
+            ],
+        )
+        .expect("add attributes");
+
+    let NodeData::Element(data) = document.node(element).expect("element").data() else {
+        panic!("expected an element");
+    };
+    assert_eq!(data.attribute("href"), Some("plain"));
+    assert_eq!(data.attributes().len(), 2);
+    let xlink = data
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.namespace() == "http://www.w3.org/1999/xlink")
+        .expect("xlink href");
+    assert_eq!(xlink.name(), "href");
+    assert_eq!(xlink.value(), "#icon");
+}
+
+#[test]
 fn add_attributes_rejects_non_elements() {
     let mut document = Document::new();
     let text = document.create_text("text");

@@ -140,11 +140,11 @@ impl Element {
         &self.attributes
     }
 
-    /// Returns the value of the first attribute named `name`.
+    /// Returns the value of the first attribute named `name` in no namespace.
     pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
-            .find(|attribute| attribute.name.as_ref() == name)
+            .find(|attribute| attribute.namespace.is_empty() && attribute.name.as_ref() == name)
             .map(|attribute| &*attribute.value)
     }
 }
@@ -152,20 +152,40 @@ impl Element {
 /// A name/value pair attached to an element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attribute {
+    pub(crate) namespace: Box<str>,
     pub(crate) name: Box<str>,
     pub(crate) value: Box<str>,
 }
 
 impl Attribute {
-    /// Creates an attribute from a name and a value.
+    /// Creates an attribute in no namespace.
     pub fn new(name: impl Into<Box<str>>, value: impl Into<Box<str>>) -> Self {
         Self {
+            namespace: Box::default(),
             name: name.into(),
             value: value.into(),
         }
     }
 
-    /// Returns the attribute name.
+    /// Creates an attribute in the given namespace.
+    pub fn new_in_namespace(
+        namespace: impl Into<Box<str>>,
+        name: impl Into<Box<str>>,
+        value: impl Into<Box<str>>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+
+    /// Returns the attribute namespace, or an empty string.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// Returns the attribute local name.
     pub fn name(&self) -> &str {
         &self.name
     }

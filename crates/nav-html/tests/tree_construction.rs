@@ -5,8 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nav_dom::{Document, Node, NodeData, NodeId};
-use nav_html::parse;
+use nav_dom::{Attribute, Document, Node, NodeData, NodeId};
+use nav_html::{ParseOptions, parse_with_options};
 
 #[derive(Clone, Debug)]
 struct TreeTest {
@@ -21,6 +21,23 @@ enum ScriptMode {
     Both,
     ScriptOn,
     ScriptOff,
+}
+
+/// Returns whether `line` is one of the section markers defined by the format.
+///
+/// Test data and expected trees may start with `#`, so only exact marker lines
+/// separate sections.
+fn is_marker(line: &str) -> bool {
+    matches!(
+        line,
+        "#data"
+            | "#errors"
+            | "#new-errors"
+            | "#document-fragment"
+            | "#document"
+            | "#script-on"
+            | "#script-off"
+    )
 }
 
 fn parse_dat(input: &str) -> Vec<TreeTest> {
@@ -39,21 +56,16 @@ fn parse_dat(input: &str) -> Vec<TreeTest> {
             continue;
         }
         i += 1;
+
         let mut data_lines = Vec::new();
-        while i < lines.len() && !lines[i].starts_with('#') {
+        while i < lines.len() && !is_marker(lines[i]) {
             data_lines.push(lines[i]);
             i += 1;
         }
-        // html5lib-tests: data is lines joined by \n; the trailing newline before #errors is part of format.
+        // Joining the lines drops the final newline, which the format excludes
+        // from the input. Inner newlines are preserved.
         let data = data_lines.join("\n");
-        // The format includes one newline between data and the next marker line in representation.
-        // Most cases expect the input without an extra trailing newline except when present.
-        // Keep as-is; we'll trim one trailing newline that belongs to the file format if original ended with one.
-        if !data.is_empty() {
-            // keep as parsed
-        }
 
-        let mut errors = Vec::new();
         let mut document = String::new();
         let mut script_mode = ScriptMode::Both;
         let mut document_fragment = None;
@@ -63,39 +75,21 @@ fn parse_dat(input: &str) -> Vec<TreeTest> {
             i += 1;
             match section {
                 "#errors" | "#new-errors" => {
-                    while i < lines.len() && !lines[i].starts_with('#') {
-                        // blank line separates tests
-                        if lines[i].is_empty() {
-                            // peek ahead: if next is #data or EOF, consume separator
-                        }
-                        if lines[i].is_empty()
-                            && (i + 1 >= lines.len() || lines[i + 1].starts_with('#'))
-                        {
-                            i += 1;
-                            break;
-                        }
-                        errors.push(lines[i].to_string());
+                    // Error lists are not checked; skip them up to the next marker.
+                    while i < lines.len() && !is_marker(lines[i]) && !lines[i].is_empty() {
                         i += 1;
                     }
                 }
                 "#document" => {
                     let mut doc_lines = Vec::new();
-                    while i < lines.len() && !lines[i].starts_with('#') {
-                        if lines[i].is_empty()
-                            && (i + 1 >= lines.len()
-                                || lines[i + 1].starts_with('#')
-                                || lines[i + 1].is_empty())
-                        {
-                            i += 1;
-                            break;
-                        }
-                        // Also break on a single blank line followed by #data (common separator)
-                        if lines[i].is_empty() {
-                            i += 1;
-                            break;
-                        }
+                    while i < lines.len() && !is_marker(lines[i]) {
                         doc_lines.push(lines[i]);
                         i += 1;
+                    }
+                    // The blank line before the next test is a separator, not
+                    // part of the expected tree.
+                    while doc_lines.last().is_some_and(|line| line.is_empty()) {
+                        doc_lines.pop();
                     }
                     if !doc_lines.is_empty() {
                         document = doc_lines.join("\n");
@@ -103,33 +97,17 @@ fn parse_dat(input: &str) -> Vec<TreeTest> {
                     }
                 }
                 "#document-fragment" => {
-                    if i < lines.len() && !lines[i].starts_with('#') {
+                    if i < lines.len() && !is_marker(lines[i]) {
                         document_fragment = Some(lines[i].to_string());
                         i += 1;
                     }
                 }
                 "#script-on" => script_mode = ScriptMode::ScriptOn,
                 "#script-off" => script_mode = ScriptMode::ScriptOff,
-                _ => {
-                    while i < lines.len() && !lines[i].starts_with('#') {
-                        if lines[i].is_empty() {
-                            i += 1;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
+                _ => {}
             }
         }
 
-        // In html5lib-tests, the data section's final newline is a separator, not input,
-        // except when data is empty? For common cases, strip exactly one trailing newline
-        // that was introduced by joining lines up to the marker boundary.
-        if data.ends_with('\n') {
-            // no-op: keep; actual tests vary. Better keep raw join.
-        }
-
-        let _ = errors;
         tests.push(TreeTest {
             data,
             document,
@@ -138,6 +116,16 @@ fn parse_dat(input: &str) -> Vec<TreeTest> {
         });
     }
     tests
+}
+
+fn attribute_name(attribute: &Attribute) -> String {
+    let prefix = match attribute.namespace() {
+        "http://www.w3.org/1999/xlink" => "xlink ",
+        "http://www.w3.org/XML/1998/namespace" => "xml ",
+        "http://www.w3.org/2000/xmlns/" => "xmlns ",
+        _ => "",
+    };
+    format!("{prefix}{}", attribute.name())
 }
 
 fn dump_document(document: &Document) -> String {
@@ -189,7 +177,7 @@ fn dump_node(document: &Document, node: NodeId, depth: usize, out: &mut String) 
             let mut attrs: Vec<_> = element
                 .attributes()
                 .iter()
-                .map(|a| (a.name().to_string(), a.value().to_string()))
+                .map(|a| (attribute_name(a), a.value().to_string()))
                 .collect();
             attrs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
             for (name, value) in attrs {
@@ -240,25 +228,29 @@ fn run_dat_file(path: &Path) -> (usize, usize, Vec<String>) {
             skipped += 1;
             continue;
         }
-        if matches!(test.script_mode, ScriptMode::ScriptOn) {
-            skipped += 1;
-            continue;
-        }
 
-        let parsed = parse(&test.data);
-        let actual = dump_document(parsed.document());
-        if actual == test.document {
-            passed += 1;
-        } else {
-            failures.push(format!(
-                "{} case {index}\nINPUT:\n{:?}\nEXPECTED repr:\n{:?}\nACTUAL repr:\n{:?}\nEXPECTED:\n{}ACTUAL:\n{}",
-                path.display(),
-                test.data,
-                test.document,
-                actual,
-                test.document,
-                actual
-            ));
+        let modes: &[bool] = match test.script_mode {
+            ScriptMode::Both => &[false, true],
+            ScriptMode::ScriptOff => &[false],
+            ScriptMode::ScriptOn => &[true],
+        };
+
+        for &scripting_enabled in modes {
+            let parsed = parse_with_options(&test.data, ParseOptions { scripting_enabled });
+            let actual = dump_document(parsed.document());
+            if actual == test.document {
+                passed += 1;
+            } else {
+                failures.push(format!(
+                    "{} case {index} (scripting: {scripting_enabled})\nINPUT:\n{:?}\nEXPECTED repr:\n{:?}\nACTUAL repr:\n{:?}\nEXPECTED:\n{}ACTUAL:\n{}",
+                    path.display(),
+                    test.data,
+                    test.document,
+                    actual,
+                    test.document,
+                    actual
+                ));
+            }
         }
     }
 
@@ -270,12 +262,13 @@ fn vendored_data_dir() -> PathBuf {
 }
 
 #[test]
-fn tree_construction_vendored_smoke() {
+fn tree_construction_vendored_corpus() {
     let dir = vendored_data_dir();
-    if !dir.exists() {
-        // No vendored fixtures; nothing to do.
-        return;
-    }
+    assert!(
+        dir.exists(),
+        "vendored tree-construction corpus is missing: {}",
+        dir.display()
+    );
     let mut files: Vec<_> = fs::read_dir(&dir)
         .expect("read vendored data dir")
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -339,12 +332,12 @@ fn tree_construction_external_corpus() {
         // Print a summary; full corpus can be large.
         let preview = failures
             .iter()
-            .take(20)
+            .take(100)
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
         panic!(
-            "{} failures (showing up to 20):\n\n{}",
+            "{} failures (showing up to 100):\n\n{}",
             failures.len(),
             preview
         );

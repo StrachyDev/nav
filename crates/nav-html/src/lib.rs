@@ -85,7 +85,33 @@ impl ParsedDocument {
     }
 }
 
+/// Options controlling HTML parsing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Whether the scripting flag is enabled.
+    ///
+    /// With scripting disabled, the contents of `<noscript>` are parsed as a
+    /// normal subtree. Nav does not execute JavaScript yet, so this is the
+    /// default.
+    pub scripting_enabled: bool,
+}
+
+impl ParseOptions {
+    /// Sets whether the scripting flag is enabled.
+    pub fn scripting_enabled(mut self, enabled: bool) -> Self {
+        self.scripting_enabled = enabled;
+        self
+    }
+}
+
 /// Parses an HTML document from UTF-8 text.
 pub fn parse(text: &str) -> ParsedDocument {
-    parse_document(sink::DomSink::new(), ParseOpts::default()).one(text)
+    parse_with_options(text, ParseOptions::default())
+}
+
+/// Parses an HTML document from UTF-8 text with explicit options.
+pub fn parse_with_options(text: &str, options: ParseOptions) -> ParsedDocument {
+    let mut opts = ParseOpts::default();
+    opts.tree_builder.scripting_enabled = options.scripting_enabled;
+    parse_document(sink::DomSink::new(), opts).one(text)
 }

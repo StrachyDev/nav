@@ -4,14 +4,14 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use html5ever::interface::{
     Attribute as HtmlAttribute, ElemName, ElementFlags, NodeOrText, QualName, TreeSink,
 };
 use html5ever::tendril::StrTendril;
 use html5ever::{LocalName, Namespace};
-use nav_dom::{Attribute, Document, Node, NodeData, NodeId};
+use nav_dom::{Attribute, Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::{ParsedDocument, QuirksMode};
 
@@ -23,6 +23,7 @@ use crate::{ParsedDocument, QuirksMode};
 pub(crate) struct DomSink {
     document: RefCell<Document>,
     element_names: RefCell<HashMap<NodeId, QualName>>,
+    integration_points: RefCell<HashSet<NodeId>>,
     errors: RefCell<Vec<String>>,
     quirks_mode: Cell<QuirksMode>,
 }
@@ -32,6 +33,7 @@ impl DomSink {
         Self {
             document: RefCell::new(Document::new()),
             element_names: RefCell::new(HashMap::new()),
+            integration_points: RefCell::new(HashSet::new()),
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
         }
@@ -91,8 +93,11 @@ impl TreeSink for DomSink {
         Self: 'a;
 
     fn finish(self) -> Self::Output {
+        let mut document = self.document.into_inner();
+        populate_selectedcontent(&mut document);
+
         ParsedDocument {
-            document: self.document.into_inner(),
+            document,
             errors: self.errors.into_inner(),
             quirks_mode: self.quirks_mode.get(),
         }
@@ -120,7 +125,7 @@ impl TreeSink for DomSink {
         &self,
         name: QualName,
         attributes: Vec<HtmlAttribute>,
-        _flags: ElementFlags,
+        flags: ElementFlags,
     ) -> Self::Handle {
         let element = self.document.borrow_mut().create_element_in_namespace(
             &*name.ns,
@@ -128,6 +133,9 @@ impl TreeSink for DomSink {
             attributes.into_iter().map(convert_attribute),
         );
         self.element_names.borrow_mut().insert(element, name);
+        if flags.mathml_annotation_xml_integration_point {
+            self.integration_points.borrow_mut().insert(element);
+        }
         element
     }
 
@@ -196,6 +204,10 @@ impl TreeSink for DomSink {
         *target
     }
 
+    fn is_mathml_annotation_xml_integration_point(&self, target: &Self::Handle) -> bool {
+        self.integration_points.borrow().contains(target)
+    }
+
     fn same_node(&self, left: &Self::Handle, right: &Self::Handle) -> bool {
         left == right
     }
@@ -242,7 +254,172 @@ impl TreeSink for DomSink {
 }
 
 fn convert_attribute(attribute: HtmlAttribute) -> Attribute {
-    Attribute::new(&*attribute.name.local, &*attribute.value)
+    Attribute::new_in_namespace(
+        &*attribute.name.ns,
+        &*attribute.name.local,
+        &*attribute.value,
+    )
+}
+
+/// Fills every `<selectedcontent>` with a clone of its select's selected option.
+///
+/// `html5ever` invokes `maybe_clone_an_option_into_selectedcontent` only for
+/// explicit `</option>` end tags. Running the same normalization once parsing
+/// is complete also covers implicitly closed options.
+fn populate_selectedcontent(document: &mut Document) {
+    let selects = collect_html_elements(document, document.root(), "select");
+
+    for select in selects {
+        if has_attribute(document, select, "multiple") {
+            continue;
+        }
+        let Some(selectedcontent) =
+            find_descendant_html_element(document, select, "selectedcontent")
+        else {
+            continue;
+        };
+        let Some(option) = selected_option(document, select) else {
+            continue;
+        };
+
+        replace_children_with_clone(document, selectedcontent, option);
+    }
+}
+
+/// Collects matching elements in tree order without recursing.
+fn collect_html_elements(document: &Document, root: NodeId, name: &str) -> Vec<NodeId> {
+    let mut output = Vec::new();
+    let mut stack: Vec<_> = document.children(root).collect();
+    stack.reverse();
+
+    while let Some(node) = stack.pop() {
+        if is_html_element(document, node, name) {
+            output.push(node);
+        }
+        let children: Vec<_> = document.children(node).collect();
+        stack.extend(children.into_iter().rev());
+    }
+
+    output
+}
+
+/// Finds the first matching descendant in tree order without recursing.
+fn find_descendant_html_element(document: &Document, root: NodeId, name: &str) -> Option<NodeId> {
+    let mut stack: Vec<_> = document.children(root).collect();
+    stack.reverse();
+
+    while let Some(node) = stack.pop() {
+        if is_html_element(document, node, name) {
+            return Some(node);
+        }
+        let children: Vec<_> = document.children(node).collect();
+        stack.extend(children.into_iter().rev());
+    }
+
+    None
+}
+
+fn is_html_element(document: &Document, node: NodeId, name: &str) -> bool {
+    document.node(node).is_some_and(|node| {
+        matches!(
+            node.data(),
+            NodeData::Element(element)
+                if element.namespace() == HTML_NAMESPACE && element.name() == name
+        )
+    })
+}
+
+fn has_attribute(document: &Document, node: NodeId, name: &str) -> bool {
+    document.node(node).is_some_and(|node| {
+        matches!(
+            node.data(),
+            NodeData::Element(element) if element.attribute(name).is_some()
+        )
+    })
+}
+
+/// Returns the selected option of `select`, in tree order.
+fn selected_option(document: &Document, select: NodeId) -> Option<NodeId> {
+    let options = collect_descendant_options(document, select);
+
+    options
+        .iter()
+        .copied()
+        .find(|option| has_attribute(document, *option, "selected"))
+        .or_else(|| options.first().copied())
+}
+
+/// Collects options in tree order, skipping nested select subtrees.
+fn collect_descendant_options(document: &Document, root: NodeId) -> Vec<NodeId> {
+    let mut output = Vec::new();
+    let mut stack: Vec<_> = document.children(root).collect();
+    stack.reverse();
+
+    while let Some(node) = stack.pop() {
+        if is_html_element(document, node, "option") {
+            output.push(node);
+        } else if !is_html_element(document, node, "select") {
+            let children: Vec<_> = document.children(node).collect();
+            stack.extend(children.into_iter().rev());
+        }
+    }
+
+    output
+}
+
+fn replace_children_with_clone(document: &mut Document, destination: NodeId, source: NodeId) {
+    let existing: Vec<_> = document.children(destination).collect();
+    for child in existing {
+        document
+            .detach(child)
+            .expect("children of selectedcontent are valid nodes");
+    }
+
+    let children: Vec<_> = document.children(source).collect();
+    for child in children {
+        if let Some(clone) = clone_node(document, child) {
+            document
+                .append_child(destination, clone)
+                .expect("a cloned subtree can be appended");
+        }
+    }
+}
+
+fn clone_node(document: &mut Document, source: NodeId) -> Option<NodeId> {
+    let root = clone_shallow(document, source)?;
+    let mut stack = vec![(source, root)];
+
+    while let Some((source, destination)) = stack.pop() {
+        let children: Vec<_> = document.children(source).collect();
+        for child in children {
+            if let Some(clone) = clone_shallow(document, child) {
+                document
+                    .append_child(destination, clone)
+                    .expect("a cloned subtree can be appended");
+                stack.push((child, clone));
+            }
+        }
+    }
+
+    Some(root)
+}
+
+/// Copies a node without its children.
+fn clone_shallow(document: &mut Document, source: NodeId) -> Option<NodeId> {
+    let data = document.node(source)?.data().clone();
+    match data {
+        NodeData::Element(element) => {
+            let attributes = element.attributes().to_vec();
+            Some(document.create_element_in_namespace(
+                element.namespace(),
+                element.name(),
+                attributes,
+            ))
+        }
+        NodeData::Text(text) => Some(document.create_text(text)),
+        NodeData::Comment(text) => Some(document.create_comment(text)),
+        NodeData::Doctype(_) | NodeData::Document => None,
+    }
 }
 
 /// Element name returned to `html5ever` from the parser side table.

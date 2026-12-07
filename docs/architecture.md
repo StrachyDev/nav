@@ -540,9 +540,17 @@ Les tests de source et de CLI utilisent `CARGO_TARGET_TMPDIR` et ne dépendent
 d'aucune bibliothèque de fichiers temporaires. Les tests du DOM et du parseur
 sont purement en mémoire.
 
+Le corpus `tree-construction` d'`html5lib-tests` est vendorisé dans
+`crates/nav-html/tests/data/tree-construction/` (snapshot `9329e64`, 57 fichiers
+`.dat`, MIT ; le sous-dossier `scripted/`, qui dépend de l'exécution de
+JavaScript, est exclu). Le harness
+`crates/nav-html/tests/tree_construction.rs` compare les arbres produits
+par l'adaptateur au format texte du corpus : 3165 cas passent, 192 cas
+`#document-fragment` sont ignorés, sans échec. Un autre snapshot peut être testé
+via `HTML5LIB_TREE_CONSTRUCTION_DIR`.
+
 Tests prévus aux étapes suivantes :
 
-- corpus `html5lib-tests` pour la construction d'arbre ;
 - extension des sélecteurs (combinateurs, pseudo-classes, attributs) ;
 - golden tests de disposition et de display list ;
 - tests de rendu headless ;
@@ -594,7 +602,7 @@ celles des dépendances actuelles et futures sont documentées dans
 | Portabilité prématurée | Linux d'abord, pas d'abstraction de plateforme avant un second OS |
 | Encodages HTML non UTF-8 | Limitation documentée, détection d'encodage avant le parseur |
 | Templates non conformes | Contenu stocké comme enfants du template ; fragment dédié à introduire |
-| Attributs sans espace de noms | Les noms locaux sont conservés ; ajouter namespace/préfixe avant SVG complet |
+| Sérialisation SVG/XML | Les espaces de noms des éléments et attributs sont conservés ; préfixes et sérialisation à compléter |
 
 ## Alternatives écartées
 
@@ -612,14 +620,14 @@ celles des dépendances actuelles et futures sont documentées dans
 
 ## Prochaines étapes recommandées
 
-1. Valider l'adaptateur avec le corpus `html5lib-tests` (construction d'arbre).
-2. Construire un arbre de boîtes à partir du `StyleTree` et implémenter une
-   disposition de blocs et de texte en ligne.
-3. Produire une display list et un backend de rendu headless (texte et
-   rectangles).
-4. Ajouter une fenêtre (`winit`) et afficher la page.
-5. Étudier `wgpu` dans un spike isolé.
-6. Seulement ensuite, envisager l'interaction et le réseau.
+1. Rendre le flux inline plus robuste (espaces, hauteur de ligne, boîtes
+   imbriquées) et ajouter le clipping au viewport.
+2. Étendre CSS, layout et paint par petits incréments : bordures, `overflow`,
+   `text-align`, pourcentages simples, `rgb()`/`rgba()`.
+3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
+   partagée entre layout et paint.
+4. Étudier `wgpu` dans un spike isolé.
+5. Seulement ensuite, envisager l'interaction et le réseau.
 
 ## Non-objectifs actuels
 

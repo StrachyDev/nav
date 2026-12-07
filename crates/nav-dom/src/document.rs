@@ -238,11 +238,9 @@ impl Document {
 
         let mut added = Vec::new();
         for attribute in attributes {
-            if !element
-                .attributes
-                .iter()
-                .any(|existing| existing.name == attribute.name)
-            {
+            if !element.attributes.iter().any(|existing| {
+                existing.namespace == attribute.namespace && existing.name == attribute.name
+            }) {
                 added.push(attribute);
             }
         }

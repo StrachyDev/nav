@@ -32,6 +32,7 @@ suite sont les suivantes :
 | `lightningcss` | MPL-2.0 | copyleft faible, au niveau du fichier |
 | `tiny-skia` | BSD-3-Clause | permissive avec clause de non-endossement |
 | `markup5ever_rcdom` | MIT OR Apache-2.0 | permissive, mais DOM de test non supporté |
+| Corpus `html5lib-tests` (données de test) | MIT | permissive |
 
 Les licences peuvent changer selon les versions. Il faut vérifier les métadonnées
 de la version effectivement verrouillée dans `Cargo.lock`, pas seulement le nom
@@ -184,3 +185,8 @@ Les crates transitives amenées par `html5ever` (`markup5ever`, `tendril`,
 `string_cache`, etc.) et par `cssparser` (`cssparser-macros`, `phf`, etc.) sont
 sous licences permissives ; elles devront être incluses dans une éventuelle
 notice tierce au moment d'une distribution binaire.
+
+Le corpus de test `html5lib-tests` vendorisé sous
+`crates/nav-html/tests/data/tree-construction/` est distribué sous MIT. Son
+texte de licence est conservé dans ce dossier. Les fichiers `.dat` ne sont
+utilisés que par les tests et ne font pas partie du binaire produit.

@@ -16,7 +16,7 @@ Derniers commits :
 Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
-- Parsing HTML5 via `html5ever` (`nav-html`).
+- Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/descendant, cascade, `!important`, `style` inline, UA stylesheet, `display/color/background-color/font-size/font-weight/width/height/margin/padding`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, wrapping texte basique.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
@@ -42,35 +42,40 @@ cargo run -p nav-viewer -- examples/demo.html
 
 ## Priorités recommandées
 
-### 1. Valider le parseur HTML avec un corpus tree-construction (priorité du plan)
+### 1. Valider le parseur HTML avec un corpus tree-construction — terminé
 
-Objectif : sécuriser l’adaptateur `html5ever -> nav-dom` au-delà des smoke tests.
+Le snapshot du corpus `tree-construction` d’`html5lib-tests` (commit `9329e64`,
+57 fichiers `.dat` de premier niveau) est vendorisé dans
+`crates/nav-html/tests/data/tree-construction/` avec sa licence MIT. Résultat
+actuel : **3165 cas passent, 192 cas `#document-fragment` sont ignorés, 0 échec**.
+Le sous-dossier upstream `scripted/` est exclu : il attend les mutations DOM
+produites par des scripts inline, que Nav n’exécute pas.
 
-Déjà en place :
-- Harness : `crates/nav-html/tests/tree_construction.rs`
-- Fixture vendored smoke : `crates/nav-html/tests/data/tree-construction/smoke.dat`
-- Test externe optionnel : variable d’environnement `HTML5LIB_TREE_CONSTRUCTION_DIR`.
-
-À faire :
-- Obtenir un corpus `tree-construction` `.dat` compatible html5lib-tests (dossier contenant les fichiers `.dat`).
-- Lancer :
+Le harness est `crates/nav-html/tests/tree_construction.rs`. Il compare les
+arbres produits par l’adaptateur au format texte du corpus et vérifie les deux
+modes de scripting. Les cas `#script-on` sont exécutés avec le drapeau activé,
+les cas `#script-off` avec le drapeau désactivé, et les cas sans marqueur dans
+les deux modes. Un snapshot externe peut être testé sans modifier le dépôt :
 
 ```sh
 HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
-  cargo test -p nav-html --test tree_construction -- --nocapture
+  cargo test -p nav-html --test tree_construction tree_construction_external_corpus -- --nocapture
 ```
 
-- Commencer par un sous-ensemble (ou exécuter tout le corpus) puis corriger les écarts.
-- Étendre le harness si nécessaire (mais garder le comportement actuel) :
-  - prise en charge/skip explicite des cas non supportés (`#document-fragment`, `script-on`, etc. sont déjà partiellement gérés) ;
-  - rapporter les divergences de façon lisible.
+Écarts corrigés pendant la validation :
+- option `ParseOptions::scripting_enabled` (Nav n’exécute pas JavaScript) ;
+- espaces de noms des attributs (`xlink`, `xml`, `xmlns`) conservés dans le DOM ;
+- points d’intégration MathML/`annotation-xml` signalés à `html5ever` ;
+- contenu de `<selectedcontent>` rempli même quand l’`<option>` est fermée
+  implicitement ;
+- parsing `.dat` : lignes de données commençant par `#`, lignes vides finales
+  des arbres attendus, séparateurs de tests.
 
-Points d’attention :
-- Le clone rapide de `https://github.com/html5lib/html5lib-tests` testé sur cette machine ne contenait pas `tree-construction/*.dat` dans l’état récupéré ; vérifier la source/branche/snapshot du corpus avant d’investir dans des corrections.
-- Les divergences probables : templates, namespaces/attributs, quirks, adoption agency / cas de récupération, attributs dupliqués/ordre.
-- Critère de sortie : corpus/snapshot retenu exécuté en CI locale (`scripts/check.sh` ou commande documentée), avec écarts connus documentés.
+Critère de sortie respecté : le corpus s’exécute via `cargo test --workspace` et
+`./scripts/check.sh`. Reste non couvert par construction : l’API
+`#document-fragment` (seul le parsing de documents complets est exposé).
 
-### 2. Rendre le texte/layout inline plus robuste
+### 2. Rendre le texte/layout inline plus robuste (priorité actuelle)
 
 Objectif : réduire les débordements visuels restants et rendre le flux texte plus prévisible.
 
@@ -135,7 +140,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Pas de margin collapsing, floats, flex, grid, positionnement.
 - Pas d’images, bordures, `rgba()` CSS parser, pourcentages, media queries.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
-- Corpus html5lib-tests tree-construction externe non validé sur cette machine (source/snapshot à confirmer).
+- Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 
 ## Commandes utiles
 
@@ -143,6 +148,10 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 ./scripts/check.sh
 cargo test --workspace
 cargo test -p nav-html --test tree_construction -- --nocapture
+
+# Corpus alternatif (snapshot externe) :
+HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
+  cargo test -p nav-html --test tree_construction tree_construction_external_corpus -- --nocapture
 
 cargo run -p nav-cli -- examples/demo.html
 cargo run -p nav-cli -- examples/demo.html --out /tmp/demo.ppm

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
-use nav_html::{QuirksMode, parse};
+use nav_html::{ParseOptions, QuirksMode, parse, parse_with_options};
 
 fn child_element(document: &Document, parent: NodeId, name: &str) -> NodeId {
     document
@@ -154,6 +154,70 @@ fn parses_foreign_content_namespaces() {
         "http://www.w3.org/2000/svg"
     );
     assert_eq!(element(document, circle).attribute("r"), Some("10"));
+}
+
+#[test]
+fn keeps_attribute_namespaces() {
+    let parsed = parse("<html><body><svg><use xlink:href=\"#icon\"></use></svg></body></html>");
+    let document = parsed.document();
+    let svg = find_element(document, document.root(), "svg").expect("svg");
+    let use_element = find_element(document, svg, "use").expect("use");
+    let use_element = element(document, use_element);
+
+    assert_eq!(use_element.attribute("href"), None);
+    let href = use_element
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.name() == "href")
+        .expect("xlink:href");
+    assert_eq!(href.namespace(), "http://www.w3.org/1999/xlink");
+    assert_eq!(href.value(), "#icon");
+}
+
+#[test]
+fn parses_noscript_according_to_the_scripting_flag() {
+    let markup = "<head><noscript><!--note--></noscript>";
+
+    let disabled = parse(markup);
+    let noscript = find_element(disabled.document(), disabled.document().root(), "noscript")
+        .expect("noscript");
+    let child = disabled
+        .document()
+        .children(noscript)
+        .next()
+        .expect("comment child");
+    assert!(matches!(
+        disabled.document().node(child).expect("child").data(),
+        NodeData::Comment(_)
+    ));
+
+    let enabled = parse_with_options(
+        markup,
+        ParseOptions {
+            scripting_enabled: true,
+        },
+    );
+    let noscript =
+        find_element(enabled.document(), enabled.document().root(), "noscript").expect("noscript");
+    let child = enabled
+        .document()
+        .children(noscript)
+        .next()
+        .expect("text child");
+    assert!(matches!(
+        enabled.document().node(child).expect("child").data(),
+        NodeData::Text(_)
+    ));
+}
+
+#[test]
+fn populates_selectedcontent_for_an_implicitly_closed_option() {
+    let parsed = parse("<select><button><selectedcontent></button><option>X");
+    let document = parsed.document();
+    let selectedcontent =
+        find_element(document, document.root(), "selectedcontent").expect("selectedcontent");
+
+    assert_eq!(text_content(document, selectedcontent), "X");
 }
 
 #[test]
