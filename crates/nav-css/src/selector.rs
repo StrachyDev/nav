@@ -114,6 +114,122 @@ struct CompoundSelector {
     id: Option<Box<str>>,
     classes: Vec<Box<str>>,
     attributes: Vec<AttributeSelector>,
+    pseudo_classes: Vec<PseudoClass>,
+}
+
+/// The pseudo-classes understood by the engine.
+///
+/// Unsupported pseudo-classes and pseudo-elements are parsed as [`Never`]:
+/// they keep the rest of the selector list valid but simply do not match.
+///
+/// [`Never`]: PseudoClass::Never
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PseudoClass {
+    Root,
+    FirstChild,
+    LastChild,
+    OnlyChild,
+    FirstOfType,
+    LastOfType,
+    Not(Box<CompoundSelector>),
+    Never,
+}
+
+impl PseudoClass {
+    fn parse_name(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "root" => Self::Root,
+            "first-child" => Self::FirstChild,
+            "last-child" => Self::LastChild,
+            "only-child" => Self::OnlyChild,
+            "first-of-type" => Self::FirstOfType,
+            "last-of-type" => Self::LastOfType,
+            _ => Self::Never,
+        }
+    }
+
+    fn specificity(&self) -> u32 {
+        match self {
+            Self::Not(inner) => inner.specificity(),
+            _ => CLASS_SPECIFICITY,
+        }
+    }
+
+    fn matches(&self, document: &Document, node: NodeId) -> bool {
+        match self {
+            Self::Root => document
+                .node(node)
+                .and_then(Node::parent)
+                .and_then(|parent| document.node(parent))
+                .is_some_and(|parent| matches!(parent.data(), NodeData::Document)),
+            Self::FirstChild => is_child_at_edge(document, node, Edge::First),
+            Self::LastChild => is_child_at_edge(document, node, Edge::Last),
+            Self::OnlyChild => {
+                is_child_at_edge(document, node, Edge::First)
+                    && is_child_at_edge(document, node, Edge::Last)
+            }
+            Self::FirstOfType => is_type_at_edge(document, node, Edge::First),
+            Self::LastOfType => is_type_at_edge(document, node, Edge::Last),
+            Self::Not(inner) => !inner.matches(document, node),
+            Self::Never => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Edge {
+    First,
+    Last,
+}
+
+fn element_data(document: &Document, node: NodeId) -> Option<&nav_dom::Element> {
+    match document.node(node).map(Node::data) {
+        Some(NodeData::Element(element)) => Some(element),
+        _ => None,
+    }
+}
+
+fn is_child_at_edge(document: &Document, node: NodeId, edge: Edge) -> bool {
+    let Some(parent) = document.node(node).and_then(Node::parent) else {
+        return false;
+    };
+    match edge {
+        Edge::First => document
+            .children(parent)
+            .find(|&child| element_data(document, child).is_some())
+            .is_some_and(|child| child == node),
+        Edge::Last => document
+            .children(parent)
+            .filter(|&child| element_data(document, child).is_some())
+            .last()
+            .is_some_and(|child| child == node),
+    }
+}
+
+fn is_type_at_edge(document: &Document, node: NodeId, edge: Edge) -> bool {
+    let Some(element) = element_data(document, node) else {
+        return false;
+    };
+    let Some(parent) = document.node(node).and_then(Node::parent) else {
+        return false;
+    };
+    let same_type = |child: NodeId| {
+        element_data(document, child).is_some_and(|candidate| {
+            candidate.name().eq_ignore_ascii_case(element.name())
+                && candidate.namespace() == element.namespace()
+        })
+    };
+    match edge {
+        Edge::First => document
+            .children(parent)
+            .find(|&child| same_type(child))
+            .is_some_and(|child| child == node),
+        Edge::Last => document
+            .children(parent)
+            .filter(|&child| same_type(child))
+            .last()
+            .is_some_and(|child| child == node),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +314,12 @@ impl CompoundSelector {
                     compound.attributes.push(AttributeSelector::parse(input)?);
                     seen = true;
                 }
+                Ok(Token::Colon) => {
+                    compound
+                        .pseudo_classes
+                        .push(Self::parse_pseudo_class(input)?);
+                    seen = true;
+                }
                 Ok(_) => return Err(ParseError::unexpected_token()),
                 Err(_) => break,
             }
@@ -210,6 +332,31 @@ impl CompoundSelector {
         Ok(compound)
     }
 
+    fn parse_pseudo_class(input: &mut Parser<'_>) -> Result<PseudoClass, ParseError<()>> {
+        match input.next_including_whitespace()? {
+            Token::Ident(name) => Ok(PseudoClass::parse_name(name)),
+            Token::Function(name) if name.eq_ignore_ascii_case("not") => {
+                let inner = input.parse_nested_block(|input| {
+                    let compound = CompoundSelector::parse(input)?;
+                    input.expect_exhausted()?;
+                    Ok(compound)
+                })?;
+                Ok(PseudoClass::Not(Box::new(inner)))
+            }
+            // Unknown functional pseudo-class: let the parser skip the block.
+            Token::Function(_) => Ok(PseudoClass::Never),
+            // Pseudo-element (`::before`): its name must be consumed.
+            Token::Colon => {
+                match input.next_including_whitespace()? {
+                    Token::Ident(_) | Token::Function(_) => {}
+                    _ => return Err(ParseError::unexpected_token()),
+                }
+                Ok(PseudoClass::Never)
+            }
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+
     fn specificity(&self) -> u32 {
         let mut specificity = 0;
         if self.tag.is_some() {
@@ -217,6 +364,9 @@ impl CompoundSelector {
         }
         if self.id.is_some() {
             specificity += ID_SPECIFICITY;
+        }
+        for pseudo in &self.pseudo_classes {
+            specificity = specificity.saturating_add(pseudo.specificity());
         }
         let class_like = self.classes.len().saturating_add(self.attributes.len());
         specificity.saturating_add(
@@ -257,6 +407,12 @@ impl CompoundSelector {
 
         for attribute in &self.attributes {
             if !attribute.matches(element) {
+                return false;
+            }
+        }
+
+        for pseudo in &self.pseudo_classes {
+            if !pseudo.matches(document, node) {
                 return false;
             }
         }

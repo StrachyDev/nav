@@ -157,6 +157,10 @@ Responsabilité actuelle :
   `<link rel="stylesheet">` locaux du document ;
 - analyse d'un attribut `style` ;
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
+- pseudo-classes `:root`, `:first-child`, `:last-child`, `:only-child`,
+  `:first-of-type`, `:last-of-type` et `:not(...)` (argument limité à un
+  composé simple) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
+  matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
   `font-weight`, `width`, `height`, `margin`, `padding`, `border`,
@@ -176,7 +180,8 @@ Responsabilité actuelle :
 les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de combinateurs autres que descendant, pas de
-pseudo-classes, pas d'attributs avec opérateurs autres que `=`, pas de `@media`,
+pseudo-classes au-delà de la liste ci-dessus, pas d'attributs avec opérateurs
+autres que `=`, pas de `@media`,
 pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, pas
 de `@property`, et pas de chargement des feuilles distantes, de `@import` ou
 des URL encodées.

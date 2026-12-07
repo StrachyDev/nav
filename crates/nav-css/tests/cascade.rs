@@ -549,3 +549,83 @@ fn important_var_references_beat_inline_styles() {
 
     assert_eq!(style(&tree, paragraph).color, Color::rgb(0x01, 0x02, 0x03));
 }
+
+#[test]
+fn matches_root_and_child_pseudo_classes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let first = element(&mut document, body, "div", &[]);
+    let span = element(&mut document, first, "span", &[]);
+    let second = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        ":root { color: rgb(1, 2, 3); } \
+         div:first-child { background-color: red; } \
+         div:last-child { background-color: blue; } \
+         span:only-child { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, html).color, Color::rgb(1, 2, 3));
+    assert_eq!(style(&tree, first).background_color, Color::RED);
+    assert_eq!(style(&tree, second).background_color, Color::BLUE);
+    assert_eq!(style(&tree, span).color, Color::GREEN);
+    assert_ne!(style(&tree, first).background_color, Color::BLUE);
+}
+
+#[test]
+fn matches_of_type_pseudo_classes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let first = element(&mut document, body, "div", &[]);
+    let middle = element(&mut document, body, "p", &[]);
+    let last = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div:first-of-type { color: red; } \
+         div:last-of-type { color: blue; } \
+         p:first-of-type { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, first).color, Color::RED);
+    assert_eq!(style(&tree, last).color, Color::BLUE);
+    assert_eq!(style(&tree, middle).color, Color::GREEN);
+}
+
+#[test]
+fn supports_negation_and_ignores_state_pseudo_classes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let plain = element(&mut document, body, "p", &[]);
+    let skipped = element(&mut document, body, "p", &[("class", "skip")]);
+    let sheets = [StyleSheet::parse(
+        "p:not(.skip) { color: red; } \
+         p.skip:hover { color: blue; } \
+         p.skip:not(:hover) { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, plain).color, Color::RED);
+    assert_eq!(style(&tree, skipped).color, Color::GREEN);
+}
+
+#[test]
+fn pseudo_class_specificity_counts_negated_selector() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[("class", "note")]);
+    let sheets = [StyleSheet::parse(
+        "p { color: red; } p:not(.missing) { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::GREEN);
+}
