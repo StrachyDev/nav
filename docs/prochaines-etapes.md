@@ -5,6 +5,7 @@ Document de reprise pour continuer le projet sur une autre machine.
 ## État actuel (branche `main`, poussée)
 
 Derniers commits :
+- `d001472` Validate HTML parser against html5lib tree-construction corpus
 - `c07e650` Add html5lib tree-construction test harness
 - `f5fb122` Add basic scroll support in viewer rendering
 - `cbdd04f` Add smoke tree-construction tests for html parser
