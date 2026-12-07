@@ -157,7 +157,7 @@ Responsabilité actuelle :
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `width`, `height`, `margin` et `padding` ;
+  `font-weight`, `width`, `height`, `margin`, `padding` et `border` ;
 - valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
   hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
@@ -195,18 +195,18 @@ Responsabilité actuelle :
 
 - construction d'un arbre de boîtes à partir du DOM et du `StyleTree` ;
 - boîtes bloc, inline, texte et blocs anonymes pour les mélanges inline/bloc ;
-- calcul de la largeur disponible, des marges et des remplissages ;
+- calcul de la largeur disponible, des marges, des bordures et des remplissages ;
 - empilement vertical des blocs ;
 - mise en ligne du texte : effondrement des espaces blancs, suppression des
   espaces en début/fin de ligne, césure caractère par caractère des mots trop
   longs et retours à la ligne explicites via `<br>` ;
 - contexte de mise en ligne partagé par les boîtes inline imbriquées, avec
-  marges/remplissages horizontaux ;
-- rectangles de contenu, de bordure (sans bordure modélisée) et de marge.
+  marges/remplissages/bordures horizontaux ;
+- rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
 flottants, pas de flex/grid, pas de shaping réel du texte, pas de fond inline
-répété par ligne.
+répété par ligne, pas de style de bordure autre que `solid`.
 
 ### `nav-paint`
 
@@ -216,14 +216,16 @@ Responsabilité actuelle :
 
 - construction d'une display list à partir de l'arbre de disposition ;
 - peinture des fonds (`background-color`) sur la border box ;
+- peinture des bordures `solid` sur les quatre côtés ;
 - peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
-Limites volontaires : pas de vraie police/shaping, pas d'images, pas de
-bordures, pas de clipping à la boîte de contenu (`overflow`), pas de blending
-complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
+Limites volontaires : pas de vraie police/shaping, pas d'images, pas de style
+de bordure autre que `solid`, pas de clipping à la boîte de contenu
+(`overflow`), pas de blending complexe au-delà de l'alpha simple, pas de rendu
+GPU/fenêtre.
 
 ### Dépendances actuelles
 
@@ -630,7 +632,7 @@ celles des dépendances actuelles et futures sont documentées dans
 
 1. Rendre le flux inline plus robuste (espaces, hauteur de ligne, boîtes
    imbriquées) et ajouter le clipping au viewport.
-2. Étendre CSS, layout et paint par petits incréments : bordures, `overflow`,
+2. Étendre CSS, layout et paint par petits incréments : `overflow`,
    `text-align`, `box-sizing`.
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.

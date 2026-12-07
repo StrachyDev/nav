@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    Color, ComputedStyle, Dimension, Display, FontWeight, StyleSheet, StyleTree,
-    stylesheets_from_document,
+    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, StyleSheet,
+    StyleTree, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -227,6 +227,54 @@ fn parses_percentage_dimensions() {
 
     assert_eq!(computed.width, Dimension::Percent(50.0));
     assert_eq!(computed.height, Dimension::Percent(25.0));
+}
+
+#[test]
+fn parses_solid_borders() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let first = element(&mut document, body, "div", &[]);
+    let second = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { border: 2px solid #ff0000; } \
+         p { border-width: 1px 2px; border-style: solid; border-color: rgb(0, 0, 255); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let first_style = style(&tree, first);
+    assert_eq!(first_style.border_style, BorderStyle::Solid);
+    assert_eq!(first_style.border_width, Edges::all(2.0));
+    assert_eq!(first_style.border_color, Color::RED);
+    assert_eq!(first_style.border_edges(), Edges::all(2.0));
+
+    let second_style = style(&tree, second);
+    assert_eq!(
+        second_style.border_width,
+        Edges {
+            top: 1.0,
+            right: 2.0,
+            bottom: 1.0,
+            left: 2.0,
+        }
+    );
+    assert_eq!(second_style.border_color, Color::BLUE);
+}
+
+#[test]
+fn border_style_none_hides_the_border() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { border: 3px solid red; border-style: none; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, div).border_edges(), Edges::ZERO);
 }
 
 #[test]

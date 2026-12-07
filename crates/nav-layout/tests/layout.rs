@@ -4,7 +4,7 @@
 
 use nav_css::{StyleSheet, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
-use nav_layout::LayoutTree;
+use nav_layout::{Edges, LayoutTree};
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let node = document.create_element(
@@ -88,6 +88,40 @@ fn applies_margin_padding_and_box_metrics() {
     assert_eq!(border.x, 10.0);
     assert_eq!(border.y, 10.0);
     assert_eq!(border.width, 180.0);
+
+    let margin = div_box.margin_box();
+    assert_eq!(margin.x, 0.0);
+    assert_eq!(margin.y, 0.0);
+    assert_eq!(margin.width, 200.0);
+}
+
+#[test]
+fn applies_border_to_block_metrics() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:2px;border:5px solid #000000;padding:3px")],
+    );
+    text(&mut document, div, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let div_box = find_box_for_node(&layout, div).expect("div box");
+    assert_eq!(div_box.content().x, 10.0);
+    assert_eq!(div_box.content().y, 10.0);
+    assert_eq!(div_box.content().width, 180.0);
+    assert_eq!(div_box.border(), Edges::all(5.0));
+
+    let border = div_box.border_box();
+    assert_eq!(border.x, 2.0);
+    assert_eq!(border.y, 2.0);
+    assert_eq!(border.width, 196.0);
 
     let margin = div_box.margin_box();
     assert_eq!(margin.x, 0.0);

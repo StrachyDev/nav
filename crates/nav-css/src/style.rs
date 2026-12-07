@@ -63,6 +63,14 @@ pub enum FontWeight {
     Bold,
 }
 
+/// The border line style. Only solid borders are painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BorderStyle {
+    #[default]
+    None,
+    Solid,
+}
+
 /// Four physical edges, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
@@ -125,6 +133,9 @@ pub struct ComputedStyle {
     pub height: Dimension,
     pub margin: Edges,
     pub padding: Edges,
+    pub border_width: Edges,
+    pub border_style: BorderStyle,
+    pub border_color: Color,
 }
 
 impl ComputedStyle {
@@ -140,6 +151,9 @@ impl ComputedStyle {
             height: Dimension::Auto,
             margin: Edges::ZERO,
             padding: Edges::ZERO,
+            border_width: Edges::ZERO,
+            border_style: BorderStyle::None,
+            border_color: Color::BLACK,
         }
     }
 
@@ -155,6 +169,18 @@ impl ComputedStyle {
             height: Dimension::Auto,
             margin: Edges::ZERO,
             padding: Edges::ZERO,
+            border_width: Edges::ZERO,
+            border_style: BorderStyle::None,
+            border_color: Color::BLACK,
+        }
+    }
+
+    /// Returns the effective border widths, or zero when no border is painted.
+    pub fn border_edges(&self) -> Edges {
+        if self.border_style == BorderStyle::Solid {
+            self.border_width
+        } else {
+            Edges::ZERO
         }
     }
 
@@ -177,6 +203,18 @@ impl ComputedStyle {
             Declaration::PaddingRight(value) => self.padding.right = *value,
             Declaration::PaddingBottom(value) => self.padding.bottom = *value,
             Declaration::PaddingLeft(value) => self.padding.left = *value,
+            Declaration::Border {
+                width,
+                style,
+                color,
+            } => {
+                self.border_width = Edges::all(*width);
+                self.border_style = *style;
+                self.border_color = *color;
+            }
+            Declaration::BorderWidth(value) => self.border_width = *value,
+            Declaration::BorderStyle(value) => self.border_style = *value,
+            Declaration::BorderColor(value) => self.border_color = *value,
         }
     }
 }
@@ -206,4 +244,12 @@ pub(crate) enum Declaration {
     PaddingRight(f32),
     PaddingBottom(f32),
     PaddingLeft(f32),
+    Border {
+        width: f32,
+        style: BorderStyle,
+        color: Color,
+    },
+    BorderWidth(Edges),
+    BorderStyle(BorderStyle),
+    BorderColor(Color),
 }

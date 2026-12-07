@@ -37,6 +37,15 @@ impl Edges {
         left: 0.0,
     };
 
+    pub const fn all(value: f32) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+
     pub const fn horizontal(&self) -> f32 {
         self.left + self.right
     }

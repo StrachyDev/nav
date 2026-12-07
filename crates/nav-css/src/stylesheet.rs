@@ -12,7 +12,7 @@ use cssparser::{
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::Selector;
-use crate::style::{Color, Declaration, Dimension, Display, Edges, FontWeight};
+use crate::style::{BorderStyle, Color, Declaration, Dimension, Display, Edges, FontWeight};
 
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6,
@@ -271,6 +271,14 @@ fn parse_declaration(
         )?)]
     } else if name.eq_ignore_ascii_case("padding-left") {
         vec![Declaration::PaddingLeft(parse_non_negative_length(input)?)]
+    } else if name.eq_ignore_ascii_case("border") {
+        vec![parse_border(input)?]
+    } else if name.eq_ignore_ascii_case("border-width") {
+        vec![Declaration::BorderWidth(parse_border_widths(input)?)]
+    } else if name.eq_ignore_ascii_case("border-style") {
+        vec![Declaration::BorderStyle(parse_border_style(input)?)]
+    } else if name.eq_ignore_ascii_case("border-color") {
+        vec![Declaration::BorderColor(parse_color(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -454,4 +462,93 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
         return Ok(Dimension::Percent(percent * 100.0));
     }
     Ok(Dimension::Px(parse_length(input)?))
+}
+
+fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
+    let mut width = None;
+    let mut style = None;
+    let mut color = None;
+
+    while !input.is_exhausted() {
+        if width.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_border_width_value(input))
+        {
+            width = Some(value);
+            continue;
+        }
+        if style.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_border_style(input))
+        {
+            style = Some(value);
+            continue;
+        }
+        if color.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_color(input))
+        {
+            color = Some(value);
+            continue;
+        }
+        return Err(ParseError::unexpected_token());
+    }
+
+    Ok(Declaration::Border {
+        width: width.unwrap_or(3.0),
+        style: style.unwrap_or(BorderStyle::None),
+        color: color.unwrap_or(Color::BLACK),
+    })
+}
+
+fn parse_border_widths(input: &mut Parser<'_>) -> Result<Edges, ParseError<()>> {
+    let top = parse_border_width_value(input)?;
+    let right = input
+        .try_parse(|input| parse_border_width_value(input))
+        .unwrap_or(top);
+    let bottom = input
+        .try_parse(|input| parse_border_width_value(input))
+        .unwrap_or(top);
+    let left = input
+        .try_parse(|input| parse_border_width_value(input))
+        .unwrap_or(right);
+    input.expect_exhausted()?;
+
+    Ok(Edges {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn parse_border_width_value(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+            if *value >= 0.0 {
+                Ok(*value)
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+        Token::Ident(name) => {
+            if name.eq_ignore_ascii_case("thin") {
+                Ok(1.0)
+            } else if name.eq_ignore_ascii_case("medium") {
+                Ok(3.0)
+            } else if name.eq_ignore_ascii_case("thick") {
+                Ok(5.0)
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_border_style(input: &mut Parser<'_>) -> Result<BorderStyle, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "none" | "hidden" => Ok(BorderStyle::None),
+        "solid" => Ok(BorderStyle::Solid),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }

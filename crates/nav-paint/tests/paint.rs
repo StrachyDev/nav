@@ -109,6 +109,37 @@ fn renders_background_rect() {
 }
 
 #[test]
+fn renders_solid_border_edges() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let _div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:10px;height:10px;border:2px solid #ff0000")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 50.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 30, 30, Color::WHITE);
+
+    let pixel = |x: usize, y: usize| {
+        let offset = (y * canvas.width() as usize + x) * 4;
+        &canvas.pixels()[offset..offset + 4]
+    };
+
+    assert_eq!(pixel(0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(13, 6), [255, 0, 0, 255]);
+    assert_eq!(pixel(6, 13), [255, 0, 0, 255]);
+    assert_eq!(pixel(13, 13), [255, 0, 0, 255]);
+    assert_eq!(pixel(7, 7), [255, 255, 255, 255]);
+    assert_eq!(pixel(14, 7), [255, 255, 255, 255]);
+}
+
+#[test]
 fn clips_background_to_the_viewport() {
     let mut document = Document::new();
     let root = document.root();

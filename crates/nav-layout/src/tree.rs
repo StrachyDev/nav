@@ -25,6 +25,7 @@ pub struct LayoutBox {
     style: ComputedStyle,
     content: Rect,
     padding: Edges,
+    border: Edges,
     margin: Edges,
     children: Vec<BoxId>,
 }
@@ -50,6 +51,14 @@ impl LayoutBox {
 
     pub fn padding(&self) -> Edges {
         self.padding
+    }
+
+    pub fn border(&self) -> Edges {
+        self.border
+    }
+
+    pub fn border_color(&self) -> nav_css::Color {
+        self.style.border_color
     }
 
     pub fn margin(&self) -> Edges {
@@ -87,13 +96,13 @@ impl LayoutBox {
         self.style.font_size
     }
 
-    /// The border box rectangle (content + padding). Borders are not modeled yet.
+    /// The border box rectangle (content + padding + borders).
     pub fn border_box(&self) -> Rect {
         Rect {
-            x: self.content.x - self.padding.left,
-            y: self.content.y - self.padding.top,
-            width: self.content.width + self.padding.horizontal(),
-            height: self.content.height + self.padding.vertical(),
+            x: self.content.x - self.padding.left - self.border.left,
+            y: self.content.y - self.padding.top - self.border.top,
+            width: self.content.width + self.padding.horizontal() + self.border.horizontal(),
+            height: self.content.height + self.padding.vertical() + self.border.vertical(),
         }
     }
 
@@ -197,6 +206,7 @@ impl LayoutTree {
             content: Rect::ZERO,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
+            border: Edges::ZERO,
             children,
         })
     }
@@ -238,6 +248,7 @@ impl LayoutTree {
                         content: Rect::ZERO,
                         padding: Edges::ZERO,
                         margin: Edges::ZERO,
+                        border: Edges::ZERO,
                         children: Vec::new(),
                     });
                     out.push(id);
@@ -309,6 +320,7 @@ impl LayoutTree {
             content: Rect::ZERO,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
+            border: Edges::ZERO,
             children,
         })
     }
@@ -347,8 +359,17 @@ impl LayoutTree {
             bottom: style.padding.bottom,
             left: style.padding.left,
         };
+        let border = style.border_edges();
+        let border = Edges {
+            top: border.top,
+            right: border.right,
+            bottom: border.bottom,
+            left: border.left,
+        };
 
-        let available = (containing.width - margin.horizontal() - padding.horizontal()).max(0.0);
+        let available =
+            (containing.width - margin.horizontal() - border.horizontal() - padding.horizontal())
+                .max(0.0);
         let width = match style.width.resolve(containing.width) {
             Some(value) => value.max(0.0).min(available),
             None => available,
@@ -357,13 +378,14 @@ impl LayoutTree {
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width;
         b.padding = padding;
+        b.border = border;
         b.margin = margin;
     }
 
     fn calculate_block_position(&mut self, box_id: BoxId, containing: Rect, y: f32) {
         let b = &mut self.boxes[box_id.index()];
-        b.content.x = containing.x + b.margin.left + b.padding.left;
-        b.content.y = y + b.margin.top + b.padding.top;
+        b.content.x = containing.x + b.margin.left + b.border.left + b.padding.left;
+        b.content.y = y + b.margin.top + b.border.top + b.padding.top;
     }
 
     fn layout_block_children(&mut self, box_id: BoxId) {
@@ -486,6 +508,7 @@ impl LayoutTree {
                             content: Rect::ZERO,
                             padding: Edges::ZERO,
                             margin: Edges::ZERO,
+                            border: Edges::ZERO,
                             children: Vec::new(),
                         })
                     });
@@ -585,6 +608,7 @@ impl LayoutTree {
         b.kind = BoxKind::Text(fragment.text);
         b.content = fragment.rect;
         b.padding = Edges::ZERO;
+        b.border = Edges::ZERO;
         b.margin = Edges::ZERO;
         b.children.clear();
         out.push(target);
@@ -654,8 +678,15 @@ impl LayoutTree {
             bottom: style.margin.bottom,
             left: style.margin.left,
         };
+        let border = style.border_edges();
+        let border = Edges {
+            top: border.top,
+            right: border.right,
+            bottom: border.bottom,
+            left: border.left,
+        };
 
-        let left = margin.left + padding.left;
+        let left = margin.left + border.left + padding.left;
         if inline.x > inline.start_x && inline.x + left > inline.limit() {
             inline.wrap();
         }
@@ -689,9 +720,10 @@ impl LayoutTree {
             height: (bottom - content_y).max(min_height),
         };
         b.padding = padding;
+        b.border = border;
         b.margin = margin;
 
-        inline.x += padding.right + margin.right;
+        inline.x += padding.right + border.right + margin.right;
         out.push(box_id);
     }
 
