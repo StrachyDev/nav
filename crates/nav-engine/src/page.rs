@@ -12,6 +12,7 @@ use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::{ImageData, LayoutTree};
 use nav_paint::{Canvas, build_display_list, render_to_canvas_scrolled};
+use nav_text::TextEngine;
 
 use crate::{Source, SourceError};
 
@@ -23,6 +24,7 @@ pub struct Page {
     stylesheets: Vec<StyleSheet>,
     styles: StyleTree,
     images: HashMap<NodeId, Arc<ImageData>>,
+    text: Arc<TextEngine>,
 }
 
 impl Page {
@@ -40,6 +42,7 @@ impl Page {
             stylesheets,
             styles,
             images,
+            text: Arc::new(TextEngine::embedded()),
         })
     }
 
@@ -78,6 +81,11 @@ impl Page {
         &self.images
     }
 
+    /// Returns the text engine shared by layout and paint.
+    pub fn text_engine(&self) -> &TextEngine {
+        &self.text
+    }
+
     /// Returns the computed style of `node`, if the node belongs to this page.
     pub fn style(&self, node: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(node)
@@ -85,7 +93,13 @@ impl Page {
 
     /// Builds a layout tree for the current page using `viewport_width`.
     pub fn layout(&self, viewport_width: f32) -> LayoutTree {
-        LayoutTree::build_with_images(self.document(), &self.styles, viewport_width, &self.images)
+        LayoutTree::build_with_images_and_text(
+            self.document(),
+            &self.styles,
+            viewport_width,
+            &self.images,
+            Arc::clone(&self.text),
+        )
     }
 
     /// Renders the page to an RGBA canvas.

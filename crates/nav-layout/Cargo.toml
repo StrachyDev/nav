@@ -10,6 +10,7 @@ description = "Layout for the Nav browser engine."
 [dependencies]
 nav-css = { path = "../nav-css" }
 nav-dom = { path = "../nav-dom" }
+nav-text = { path = "../nav-text" }
 
 [lints]
 workspace = true

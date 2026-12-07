@@ -5,7 +5,6 @@
 //! Display list and software rasterizer for the Nav browser engine.
 
 mod display_list;
-mod font;
 mod raster;
 
 pub use display_list::{DisplayItem, DisplayList, build_display_list};

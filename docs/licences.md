@@ -17,14 +17,20 @@ de l'Exhibit A de la licence.
 
 ## Licences des dépendances
 
-Le projet utilise aujourd'hui `html5ever` pour le parsing HTML5 et `cssparser`
-pour la syntaxe CSS. Les licences des dépendances utilisées et étudiées pour la
-suite sont les suivantes :
+Le projet utilise aujourd'hui `html5ever` pour le parsing HTML5, `cssparser`
+pour la syntaxe CSS, `image` pour le décodage des images locales, `fontdue`
+pour le rendu du texte, et `winit`/`softbuffer` pour le viewer fenêtré. Les
+licences des dépendances utilisées et étudiées pour la suite sont les suivantes :
 
 | Dépendance | Licence | Famille |
 |---|---|---|
 | `html5ever` | MIT OR Apache-2.0 | permissive |
-| `wgpu`, `winit` | MIT OR Apache-2.0 / Apache-2.0 | permissive |
+| `image` | MIT OR Apache-2.0 | permissive |
+| `fontdue` | MIT OR Apache-2.0 OR Zlib | permissive |
+| `softbuffer` | MIT OR Apache-2.0 | permissive |
+| `winit` | Apache-2.0 | permissive |
+| `wgpu` | MIT OR Apache-2.0 | permissive |
+| Police `DejaVu Sans` (asset) | Bitstream Vera | permissive |
 | `vello`, `cosmic-text`, `parley`, `swash` | MIT OR Apache-2.0 | permissive |
 | `criterion`, `divan`, `cargo-deny` | MIT OR Apache-2.0 | permissive |
 | `cssparser` | MPL-2.0 | copyleft faible, au niveau du fichier |
@@ -173,13 +179,21 @@ Le code original de Nav est sous MPL-2.0. Les dépendances externes directes
 sont :
 
 - `html5ever` 0.40.1, sous `MIT OR Apache-2.0` ;
-- `cssparser` 0.38.0, sous `MPL-2.0`.
+- `cssparser` 0.38.0, sous `MPL-2.0` ;
+- `image` 0.25.10, sous `MIT OR Apache-2.0` ;
+- `fontdue` 0.9.5, sous `MIT OR Apache-2.0 OR Zlib` ;
+- `softbuffer` 0.4.8, sous `MIT OR Apache-2.0` ;
+- `winit` 0.30.13, sous `Apache-2.0`.
 
 Ces licences sont compatibles avec la distribution de Nav sous MPL-2.0 : il
 suffit de conserver les mentions de copyright et les textes de licence des
 dépendances. `cssparser` étant sous MPL-2.0, ses fichiers doivent rester sous
 MPL-2.0 et toute modification publiée de ces fichiers doit être rendue
 disponible. Nav l'utilise comme dépendance sans le modifier.
+
+La police `DejaVuSans.ttf` embarquée dans `crates/nav-text/assets/` est
+distribuée sous licence Bitstream Vera ; son texte est conservé dans
+`crates/nav-text/assets/LICENSE-DejaVu.txt`.
 
 Les crates transitives amenées par `html5ever` (`markup5ever`, `tendril`,
 `string_cache`, etc.) et par `cssparser` (`cssparser-macros`, `phf`, etc.) sont

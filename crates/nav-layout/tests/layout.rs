@@ -8,6 +8,7 @@ use std::sync::Arc;
 use nav_css::{Overflow, StyleSheet, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{Edges, ImageData, LayoutTree};
+use nav_text::TextEngine;
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let node = document.create_element(
@@ -1084,4 +1085,29 @@ fn min_and_max_width_constrain_inline_images() {
 
     assert_eq!(size(capped), (100.0, 50.0));
     assert_eq!(size(raised), (20.0, 10.0));
+}
+
+#[test]
+fn measures_text_with_the_provided_engine() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let t = text(&mut document, p, "Hello");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let engine = TextEngine::embedded();
+    let expected = engine.text_width("Hello", nav_text::TextStyle::new(16.0));
+    let layout = LayoutTree::build_with_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        &HashMap::new(),
+        Arc::new(engine),
+    );
+
+    let text_box = find_box_for_node(&layout, t).expect("text box");
+    assert!((text_box.content().width - expected).abs() < 0.01);
+    assert!(!layout.text_engine().is_bitmap());
 }

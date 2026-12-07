@@ -2,8 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::sync::Arc;
+
 use nav_css::{Color, Overflow};
 use nav_layout::{LayoutBox, LayoutTree, Rect};
+use nav_text::TextEngine;
 
 /// A display item to paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +24,7 @@ pub enum DisplayItem {
         text: String,
         color: Color,
         font_size: f32,
+        line_height: f32,
         clip: Option<Rect>,
     },
     /// Draw a decoded image scaled into a rectangle.
@@ -32,14 +36,38 @@ pub enum DisplayItem {
 }
 
 /// A list of display items in paint order.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct DisplayList {
     items: Vec<DisplayItem>,
+    text: Arc<TextEngine>,
+}
+
+impl Default for DisplayList {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            text: Arc::new(TextEngine::bitmap()),
+        }
+    }
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
 }
 
 impl DisplayList {
     pub fn new() -> Self {
-        Self { items: Vec::new() }
+        Self::default()
+    }
+
+    /// Creates an empty list that paints with `text`.
+    pub fn with_text_engine(text: Arc<TextEngine>) -> Self {
+        Self {
+            items: Vec::new(),
+            text,
+        }
     }
 
     pub fn push(&mut self, item: DisplayItem) {
@@ -49,11 +77,16 @@ impl DisplayList {
     pub fn items(&self) -> &[DisplayItem] {
         &self.items
     }
+
+    /// Returns the text engine used by this list.
+    pub fn text_engine(&self) -> &TextEngine {
+        &self.text
+    }
 }
 
 /// Builds a display list from a laid-out tree.
 pub fn build_display_list(layout: &LayoutTree) -> DisplayList {
-    let mut list = DisplayList::new();
+    let mut list = DisplayList::with_text_engine(Arc::clone(layout.text_engine()));
     if let Some(root) = layout.root() {
         paint_box(layout, root, &mut list, None);
     }
@@ -218,6 +251,7 @@ fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>
         text: text.to_owned(),
         color,
         font_size: layout_box.font_size(),
+        line_height: layout_box.line_height(),
         clip,
     });
 }

@@ -2,11 +2,12 @@
 
 ## Statut
 
-Ce document décrit la fondation technique du projet et l'architecture cible à
-court terme. Il ne décrit pas un moteur complet : le rendu et JavaScript sont
-volontairement hors périmètre pour l'instant. Le parsing HTML5 est intégré via
-`html5ever`, produit un DOM `nav-dom`, un sous-ensemble CSS calcule des styles,
-et un premier étage de disposition calcule des boîtes et rectangles.
+Ce document décrit la fondation technique du projet et le pipeline réellement
+implémenté. Le parsing HTML5 est intégré via `html5ever`, produit un DOM
+`nav-dom`, un sous-ensemble CSS calcule des styles, un étage de disposition
+calcule des boîtes et rectangles, une display list les traduit en primitives, et
+un rasteriseur logiciel headless les peint. JavaScript, le réseau et le rendu
+GPU restent volontairement hors périmètre.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -24,7 +25,7 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à sept crates.
+1. Workspace Cargo à neuf crates.
 2. Chargement d'un fichier local en UTF-8.
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
 4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
@@ -32,8 +33,10 @@ Le périmètre effectivement implémenté est le suivant :
    inline, `!important` et feuille de style par défaut du navigateur.
 6. Disposition minimale dans `nav-layout` : boîtes bloc/inline/texte, marges,
    remplissages, largeur disponible et hauteur selon le contenu.
-7. Display list et rasterisation logicielle headless dans `nav-paint`
-   (rectangles, texte bitmap, export PPM).
+7. Mesure et rasterisation du texte dans `nav-text` (police TrueType
+   embarquée, métriques partagées, fallback bitmap), display list et
+   rasterisation logicielle headless dans `nav-paint` (rectangles, texte,
+   export PPM).
 8. Orchestration chargement + parsing + styles + layout + rendu dans
    `nav-engine::Page`.
 9. Gestion explicite des erreurs de lecture et d'encodage.
@@ -70,6 +73,10 @@ nav/
 │   │   ├── src/stylesheet.rs
 │   │   ├── src/tree.rs
 │   │   └── tests/cascade.rs
+│   ├── nav-text/
+│   │   ├── src/lib.rs
+│   │   ├── src/bitmap.rs
+│   │   └── assets/DejaVuSans.ttf
 │   ├── nav-layout/
 │   │   ├── src/lib.rs
 │   │   ├── src/geometry.rs
@@ -78,14 +85,16 @@ nav/
 │   ├── nav-paint/
 │   │   ├── src/lib.rs
 │   │   ├── src/display_list.rs
-│   │   ├── src/font.rs
 │   │   ├── src/raster.rs
 │   │   └── tests/paint.rs
-│   └── nav-cli/
-│       ├── src/main.rs
-│       ├── src/layout.rs
-│       ├── src/styles.rs
-│       └── src/tree.rs
+│   ├── nav-cli/
+│   │   ├── src/main.rs
+│   │   ├── src/layout.rs
+│   │   ├── src/styles.rs
+│   │   ├── src/tree.rs
+│   │   └── tests/cli.rs
+│   └── nav-viewer/
+│       └── src/main.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -103,11 +112,11 @@ Responsabilité actuelle :
   de compatibilité, les erreurs récupérables, les feuilles de style et
   l'arbre de styles ; charger les feuilles `<link rel="stylesheet">` locales
   relatives au document ; décoder les images `<img>` locales (JPEG, PNG, GIF,
-  WebP) ; construire un arbre de disposition à la demande.
+  WebP) ; détenir le moteur de texte partagé par la disposition et la peinture ;
+  construire un arbre de disposition et rasteriser à la demande.
 
 Responsabilités futures :
 
-- orchestration complète du pipeline de document (disposition, rendu) ;
 - exposition d'une API de haut niveau pour les applications ;
 - aucune dépendance à `winit`, `wgpu` ou à un backend de rendu.
 
@@ -210,9 +219,29 @@ l'arbre DOM indenté, les styles calculés de chaque élément, puis l'arbre de
 disposition (viewport fixe de 800 px). Les messages de parsing récupérables
 sont écrits sur la sortie d'erreur.
 
+### `nav-text`
+
+Bibliothèque de texte. Elle ne dépend d'aucun autre crate du workspace et
+fournit l'unique source de vérité pour les métriques de texte.
+
+Responsabilité actuelle :
+
+- `TextEngine` avec deux backends : TrueType via `fontdue` (DejaVu Sans
+  embarquée) et bitmap 5x7 déterministe pour les tests ;
+- avance d'un caractère, largeur d'une chaîne (avec crénage quand la police le
+  fournit), métriques verticales (`ascent`, `descent`, `line_gap`) ;
+- rasterisation d'un caractère en masque de couverture 8 bits, avec offset
+  horizontal et distance au-dessus de la ligne de base ;
+- partage du même moteur par `nav-layout` et `nav-paint` via `nav-engine::Page`
+  et la display list, afin que mesure et peinture ne divergent jamais.
+
+Limites volontaires : aucune mise en forme complexe (shaping), pas de bidi, pas
+de ligatures, pas de sélection de police par famille ; `font-weight` n'est pas
+encore mappé sur une police grasse distincte.
+
 ### `nav-layout`
 
-Bibliothèque de disposition. Elle dépend de `nav-dom` et `nav-css`.
+Bibliothèque de disposition. Elle dépend de `nav-dom`, `nav-css` et `nav-text`.
 
 Responsabilité actuelle :
 
@@ -220,9 +249,10 @@ Responsabilité actuelle :
 - boîtes bloc, inline, texte et blocs anonymes pour les mélanges inline/bloc ;
 - calcul de la largeur disponible, des marges, des bordures et des remplissages ;
 - empilement vertical des blocs ;
-- mise en ligne du texte : effondrement des espaces blancs, suppression des
-  espaces en début/fin de ligne, césure caractère par caractère des mots trop
-  longs et retours à la ligne explicites via `<br>` ;
+- mise en ligne du texte avec les avances et métriques fournies par
+  `nav-text` : effondrement des espaces blancs, suppression des espaces en
+  début/fin de ligne, césure caractère par caractère des mots trop longs et
+  retours à la ligne explicites via `<br>` ;
 - contexte de mise en ligne partagé par les boîtes inline imbriquées, avec
   marges/remplissages/bordures horizontaux ;
 - alignement horizontal des lignes inline (`text-align`) dans chaque bloc ;
@@ -238,27 +268,32 @@ Responsabilité actuelle :
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
-flottants, pas de flex/grid, pas de shaping réel du texte, pas de fond inline
+flottants, pas de flex/grid, pas de shaping/bidi du texte, pas de fond inline
 répété par ligne, pas de style de bordure autre que `solid`.
 
 ### `nav-paint`
 
-Bibliothèque de peinture headless. Elle dépend de `nav-layout` et `nav-css`.
+Bibliothèque de peinture headless. Elle dépend de `nav-layout`, `nav-css` et
+`nav-text`.
 
 Responsabilité actuelle :
 
 - construction d'une display list à partir de l'arbre de disposition ;
+- transport du moteur de texte utilisé par la disposition, pour que paint
+  rasterise les mêmes glyphes avec les mêmes avances ;
 - peinture des fonds (`background-color`) sur la border box ;
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow: hidden` ;
-- peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
+- peinture du texte avec les masques de couverture fournis par `nav-text`
+  (TrueType par défaut, bitmap 5x7 pour les tests), repositionnés sur la ligne
+  de base avec un demi-interligne dérivé de `line-height` ;
 - peinture des images décodées, mises à l'échelle par échantillonnage du plus
   proche voisin et mélangées avec l'alpha ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
-Limites volontaires : pas de vraie police/shaping, pas de `srcset` ni
+Limites volontaires : pas de shaping/bidi, pas de `srcset` ni
 d'images de fond, pas de SVG, pas de style de bordure autre que `solid`,
 `scroll`/`auto` traités comme `hidden` sans barres de défilement, pas de
 blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
@@ -269,18 +304,22 @@ blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
 nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
                         ├──▶ nav-css ──▶ nav-dom
                         │            └──▶ cssparser
+                        ├──▶ nav-text ──▶ fontdue
                         ├──▶ nav-layout ──▶ nav-dom
-                        │              └──▶ nav-css
+                        │              ├──▶ nav-css
+                        │              └──▶ nav-text
                         ├──▶ nav-paint ──▶ nav-layout
-                        │              └──▶ nav-css
+                        │              ├──▶ nav-css
+                        │              └──▶ nav-text
                         └──▶ nav-dom
 nav-html ──▶ html5ever
 nav-engine ──▶ image
+nav-viewer ──▶ winit, softbuffer
 ```
 
-`html5ever`, `cssparser` et `image` sont les seules dépendances externes
-directes de production. Le `Cargo.lock` est versionné, car le projet produit une
-application.
+`html5ever`, `cssparser`, `image`, `fontdue`, `winit` et `softbuffer` sont les
+dépendances externes directes de production. Le `Cargo.lock` est versionné, car
+le projet produit une application.
 
 ## Dépendances externes
 
@@ -289,9 +328,11 @@ application.
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
 | `image` | Décodage JPEG/PNG/GIF/WebP | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
+| `fontdue` | Rasterisation TrueType/OpenType | Intégré dans `nav-text` ; la police DejaVu Sans est embarquée |
+| `winit` | Fenêtrage multiplateforme | Intégré dans `nav-viewer` |
+| `softbuffer` | Présentation logicielle dans une fenêtre | Intégré dans `nav-viewer` |
 | `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
-| `winit` | Fenêtrage multiplateforme | Différé ; utiliser une version stable |
 | `markup5ever_rcdom` | DOM de test de html5ever | À éviter en production : structure explicitement non supportée |
 
 Points de vigilance :
@@ -299,6 +340,8 @@ Points de vigilance :
 - `html5ever` ne fournit pas de DOM utilisable par un moteur ; l'adaptateur
   `TreeSink` implémenté dans `nav-html` construit notre arène.
 - `cssparser` ne fournit ni cascade, ni sélecteurs, ni valeurs typées.
+- `fontdue` mesure et rasterise des glyphes, mais ne fait ni shaping, ni bidi,
+  ni sélection de police par famille.
 - `wgpu` ne fournit ni texte, ni primitives 2D de haut niveau.
 - `cssparser` et `selectors` sont sous MPL-2.0, comme le code original de Nav ;
   les notices devront être conservées et les fichiers modifiés publiés lors
@@ -487,33 +530,48 @@ Les valeurs sont volontairement typées (`Display`, `Color`, `Edges`,
 `FontWeight`) plutôt que conservées sous forme de chaînes. Cela prépare la
 disposition et évite de reporter le parsing des valeurs à l'étage suivant.
 
-### Disposition cible (non implémentée)
+### Texte (implémenté dans `nav-text`)
+
+```rust
+pub struct TextEngine { /* backend bitmap ou TrueType */ }
+pub struct TextStyle { font_size: f32 }
+pub struct LineMetrics { ascent: f32, descent: f32, line_gap: f32 }
+pub struct GlyphBitmap { width: usize, height: usize, left: i32, top: i32, coverage: Vec<u8> }
+```
+
+`TextEngine` est l'unique autorité pour l'avance d'un caractère, la largeur
+d'une chaîne et les métriques verticales. `nav-layout` l'utilise pour le retour
+à la ligne et `nav-paint` pour positionner les glyphes sur la ligne de base. Le
+même `Arc<TextEngine>` est transporté jusqu'à la display list, ce qui interdit
+une divergence entre mesure et peinture.
+
+### Disposition (implémentée dans `nav-layout`)
 
 ```rust
 pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
-    root: BoxId,
+    root: Option<BoxId>,
 }
 
 pub struct LayoutBox {
-    node: NodeId,
-    children: Box<[BoxId]>,
-    rect: Rect,
-}
-
-pub struct Rect {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+    node: Option<NodeId>,
+    kind: BoxKind,
+    style: ComputedStyle,
+    content: Rect,
+    padding: Edges,
+    border: Edges,
+    margin: Edges,
+    children: Vec<BoxId>,
 }
 ```
 
-La disposition utilise des pixels logiques en `f32` dans un premier temps. Le
+`BoxKind` distingue bloc, bloc anonyme, inline, texte, saut de ligne explicite et
+image remplacée. Les rectangles de contenu, de bordure et de marge sont exposés
+par des accesseurs ; la disposition utilise des pixels logiques en `f32`. Le
 facteur d'échelle sera appliqué au rendu. La disposition incrémentale et les
 invalidations fines viendront après une première implémentation correcte.
 
-### Display list cible (non implémentée)
+### Display list (implémentée dans `nav-paint`)
 
 ```rust
 pub struct DisplayList {
@@ -521,15 +579,26 @@ pub struct DisplayList {
 }
 
 pub enum DisplayItem {
-    FillRect { rect: Rect, color: Color },
-    GlyphRun { /* ... */ },
+    FillRect { rect: Rect, color: Color, clip: Option<Rect> },
+    Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, clip: Option<Rect> },
+    Image { rect: Rect, image: ImageData, clip: Option<Rect> },
 }
 ```
 
 La display list est une représentation concrète et immuable de ce qui doit être
-dessiné. Elle permet des tests déterministes et sépare la disposition du GPU.
-Aucun trait générique de renderer n'est introduit avant l'existence d'un second
-backend concret.
+dessiné. Elle permet des tests déterministes et sépare la disposition du backend
+de rendu. Aucun trait générique de renderer n'est introduit avant l'existence
+d'un second backend concret.
+
+La display list porte aussi une référence au moteur de texte utilisé par la
+disposition. Paint rasterise donc les glyphes avec exactement les mêmes
+métriques et la même police que celles qui ont servi au retour à la ligne.
+
+Le texte reste le point de couture à faire évoluer : `DisplayItem::Text` porte
+encore une chaîne et une taille de police, et la rasterisation est faite
+caractère par caractère. Une shaping complet (ligatures, bidi, scripts
+complexes, `font-weight` réel) nécessitera des runs de glyphes pré-positionnés,
+mais les métriques de base sont désormais partagées.
 
 ## Règles de propriété et de partage
 
@@ -586,6 +655,10 @@ Tests présents :
 - styles par défaut du navigateur et héritage ;
 - valeurs de couleurs, longueurs, marges et remplissages ;
 - rejet des déclarations inconnues ou invalides ;
+- métriques bitmap et TrueType de `nav-text`, y compris avances proportionnelles
+  et masques de couverture ;
+- mesure du texte par la disposition avec le moteur fourni et peinture avec le
+  même moteur via la display list ;
 - styles calculés exposés par `nav-engine::Page` ;
 - affichage du résumé, de l'arbre DOM et des styles par la CLI ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
@@ -650,7 +723,7 @@ celles des dépendances actuelles et futures sont documentées dans
 | Complexité du HTML5 | Utiliser `html5ever` plutôt que réécrire un parseur |
 | Verrouillage prématuré du DOM | Arène à IDs, crate `nav-dom` isolé, réévaluation avant JavaScript |
 | Complexité du CSS | Sous-ensemble progressif, séparation syntaxe / sélecteurs / cascade |
-| Shaping du texte | Isoler `nav-text`, choisir la bibliothèque après prototypage |
+| Shaping du texte | `nav-text` centralise mesure et rasterisation ; shaping/bidi à ajouter derrière la même interface |
 | API et drivers GPU | Différer `wgpu`, limiter les features, prévoir des tests headless |
 | Obligations MPL | Conserver les notices, publier les fichiers modifiés, auditer les dépendances |
 | Optimisations prématurées | Mesurer avant d'optimiser, garder les structures simples |
@@ -676,11 +749,11 @@ celles des dépendances actuelles et futures sont documentées dans
 ## Prochaines étapes recommandées
 
 1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
-   mesure réelle des glyphes.
+   shaping/bidi et `font-weight` réel dans `nav-text`.
 2. Poursuivre les petits incréments CSS/layout/paint au besoin
    (`background-image`, etc.).
-3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
-   partagée entre layout et paint.
+3. Ajouter des golden tests de disposition/display list et des benchmarks
+   avant d'attaquer l'incrémental.
 4. Étudier `wgpu` dans un spike isolé.
 5. Seulement ensuite, envisager l'interaction et le réseau.
 
@@ -688,7 +761,7 @@ celles des dépendances actuelles et futures sont documentées dans
 
 - JavaScript ;
 - moteur CSS complet ;
-- rendu graphique ;
+- rendu GPU ;
 - accès réseau ;
 - abstractions de plateforme ;
 - optimisation prématurée de la mémoire ou du CPU ;

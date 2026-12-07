@@ -1,0 +1,13 @@
+[package]
+name = "nav-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fontdue = "0.9.5"
+
+[lints]
+workspace = true

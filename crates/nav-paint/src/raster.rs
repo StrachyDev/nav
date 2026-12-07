@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::Color;
+use nav_text::{TextEngine, TextStyle};
 
 use crate::display_list::{DisplayItem, DisplayList};
-use crate::font;
 
 /// An RGBA pixel buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,51 +88,52 @@ impl Canvas {
 
     pub fn draw_text(
         &mut self,
-        x: i32,
-        y: i32,
+        origin: (i32, i32),
         text: &str,
         color: Color,
-        font_size: f32,
+        style: TextStyle,
+        engine: &TextEngine,
         clip: Option<nav_layout::Rect>,
     ) {
-        if color.alpha == 0 || font_size <= 0.0 {
+        if color.alpha == 0 || style.font_size <= 0.0 {
             return;
         }
-        // Match layout metrics: advance = font_size * 0.6, line box = font_size * 1.2.
-        let advance = font_size * 0.6;
-        let glyph_w = font_size * 0.5;
-        let glyph_h = font_size;
-        let mut cursor_x = x as f32;
+        let metrics = engine.line_metrics(style);
+        let line_box = style.used_line_height(metrics);
+        let natural_height = metrics.ascent + metrics.descent;
+        let half_leading = ((line_box - natural_height) / 2.0).max(0.0);
+        let baseline = origin.1 as f32 + half_leading + metrics.ascent;
+        let mut cursor_x = origin.0 as f32;
         for ch in text.chars() {
             if ch == '\n' {
-                cursor_x = x as f32;
+                cursor_x = origin.0 as f32;
                 continue;
             }
-            let glyph = font::glyph(ch);
-            for (col, bits) in glyph.iter().enumerate() {
-                for row in 0..font::GLYPH_HEIGHT {
-                    if (bits >> row) & 1 == 0 {
-                        continue;
+            if let Some(glyph) = engine.rasterize(ch, style) {
+                let origin_x = (cursor_x + glyph.left as f32).round() as i32;
+                let origin_y = (baseline - glyph.top as f32).round() as i32;
+                for row in 0..glyph.height {
+                    for col in 0..glyph.width {
+                        let coverage = glyph.coverage[row * glyph.width + col];
+                        if coverage == 0 {
+                            continue;
+                        }
+                        let alpha = (u16::from(color.alpha) * u16::from(coverage) / 255) as u8;
+                        if alpha == 0 {
+                            continue;
+                        }
+                        self.fill_rect_clipped(
+                            origin_x + col as i32,
+                            origin_y + row as i32,
+                            1,
+                            1,
+                            Color { alpha, ..color },
+                            clip,
+                        );
                     }
-                    let px0 =
-                        (cursor_x + col as f32 * glyph_w / font::GLYPH_WIDTH as f32).round() as i32;
-                    let py0 = (y as f32 + row as f32 * glyph_h / font::GLYPH_HEIGHT as f32).round()
-                        as i32;
-                    let px1 = (cursor_x + (col as f32 + 1.0) * glyph_w / font::GLYPH_WIDTH as f32)
-                        .round() as i32;
-                    let py1 = (y as f32 + (row as f32 + 1.0) * glyph_h / font::GLYPH_HEIGHT as f32)
-                        .round() as i32;
-                    self.fill_rect_clipped(
-                        px0,
-                        py0,
-                        (px1 - px0).max(1),
-                        (py1 - py0).max(1),
-                        color,
-                        clip,
-                    );
                 }
             }
-            cursor_x += advance;
+            cursor_x += engine.advance(ch, style);
         }
     }
 
@@ -262,15 +263,17 @@ pub fn render_to_canvas_scrolled(
                 text,
                 color,
                 font_size,
+                line_height,
                 clip,
             } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                let style = TextStyle::new(*font_size).with_line_height(*line_height);
                 canvas.draw_text(
-                    x.round() as i32,
-                    y.round() as i32 - scroll_y,
+                    (x.round() as i32, y.round() as i32 - scroll_y),
                     text,
                     *color,
-                    *font_size,
+                    style,
+                    list.text_engine(),
                     clip,
                 );
             }

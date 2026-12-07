@@ -9,6 +9,7 @@ use nav_css::{Color, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{ImageData, LayoutTree};
 use nav_paint::{DisplayItem, build_display_list, render_to_canvas};
+use nav_text::TextEngine;
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let node = document.create_element(
@@ -253,4 +254,39 @@ fn paints_scaled_images() {
     assert_eq!(pixel(3, 0), Color::rgb(0, 255, 0));
     assert_eq!(pixel(0, 3), Color::rgb(0, 0, 255));
     assert_eq!(pixel(3, 3), Color::WHITE);
+}
+
+#[test]
+fn paints_text_with_the_layout_engine() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;color:#000000;font-size:16px")],
+    );
+    text(&mut document, p, "Nav");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let engine = Arc::new(TextEngine::embedded());
+    let layout = LayoutTree::build_with_images_and_text(
+        &document,
+        &styles,
+        100.0,
+        &HashMap::new(),
+        Arc::clone(&engine),
+    );
+    let list = build_display_list(&layout);
+    assert!(!list.text_engine().is_bitmap());
+
+    let canvas = render_to_canvas(&list, 60, 30, Color::WHITE);
+    let (chunks, _) = canvas.pixels().as_chunks::<4>();
+    let dark_pixels = chunks
+        .iter()
+        .filter(|[r, g, b, _a]| *r < 128 && *g < 128 && *b < 128)
+        .count();
+    assert!(dark_pixels > 5, "expected text pixels, got {dark_pixels}");
 }

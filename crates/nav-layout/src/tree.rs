@@ -3,11 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use nav_css::{
     BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
+use nav_text::{TextEngine, TextStyle};
 
 use crate::geometry::{Edges, Rect};
 
@@ -122,6 +124,11 @@ impl LayoutBox {
         self.style.font_size
     }
 
+    /// The used line height for this box.
+    pub fn line_height(&self) -> f32 {
+        self.style.line_height.used(self.style.font_size)
+    }
+
     /// The border box rectangle (content + padding + borders).
     pub fn border_box(&self) -> Rect {
         Rect {
@@ -187,6 +194,7 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
 pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
+    text: Arc<TextEngine>,
 }
 
 impl LayoutTree {
@@ -196,15 +204,40 @@ impl LayoutTree {
     }
 
     /// Builds and lays out a tree, using `images` for replaced `<img>` elements.
+    ///
+    /// This convenience constructor uses the deterministic bitmap text
+    /// backend. Callers that want a real font should use
+    /// [`LayoutTree::build_with_images_and_text`].
     pub fn build_with_images(
         document: &Document,
         styles: &StyleTree,
         viewport_width: f32,
         images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
     ) -> Self {
+        Self::build_with_images_and_text(
+            document,
+            styles,
+            viewport_width,
+            images,
+            Arc::new(TextEngine::bitmap()),
+        )
+    }
+
+    /// Builds and lays out a tree with an explicit text engine.
+    ///
+    /// The same engine is exposed by [`LayoutTree::text_engine`] so paint can
+    /// use the exact metrics and glyphs that layout measured.
+    pub fn build_with_images_and_text(
+        document: &Document,
+        styles: &StyleTree,
+        viewport_width: f32,
+        images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
+        text: Arc<TextEngine>,
+    ) -> Self {
         let mut tree = Self {
             boxes: Vec::new(),
             root: None,
+            text,
         };
 
         let Some(root_node) = document_root_element(document) else {
@@ -225,6 +258,11 @@ impl LayoutTree {
 
     pub fn root(&self) -> Option<BoxId> {
         self.root
+    }
+
+    /// Returns the text engine used for measurement.
+    pub fn text_engine(&self) -> &Arc<TextEngine> {
+        &self.text
     }
 
     pub fn get(&self, id: BoxId) -> Option<&LayoutBox> {
@@ -798,7 +836,9 @@ impl LayoutTree {
         };
 
         let font_size = style.font_size;
-        let char_width = font_size * 0.6;
+        let text_engine = Arc::clone(&self.text);
+        let text_style = TextStyle::new(font_size);
+        let space_advance = text_engine.advance(' ', text_style);
         let line_h = style.line_height.used(font_size);
         let wraps = style.white_space != WhiteSpace::Nowrap;
         let limit = if wraps { inline.limit() } else { f32::INFINITY };
@@ -848,9 +888,9 @@ impl LayoutTree {
                 continue;
             }
 
-            let token_width = token.chars().count() as f32 * char_width;
+            let token_width = text_engine.text_width(&token, text_style);
             let space_width = if inline.pending_space && inline.x > inline.start_x {
-                char_width
+                space_advance
             } else {
                 0.0
             };
@@ -882,8 +922,9 @@ impl LayoutTree {
                 && inline.x <= inline.start_x
             {
                 for ch in token.chars() {
+                    let advance = text_engine.advance(ch, text_style);
                     if inline.x > inline.start_x
-                        && inline.x + char_width > limit
+                        && inline.x + advance > limit
                         && !current.is_empty()
                     {
                         flush!();
@@ -895,8 +936,8 @@ impl LayoutTree {
                         current_width = 0.0;
                     }
                     current.push(ch);
-                    current_width += char_width;
-                    inline.x += char_width;
+                    current_width += advance;
+                    inline.x += advance;
                     inline.line_height = inline.line_height.max(line_h);
                 }
                 continue;
