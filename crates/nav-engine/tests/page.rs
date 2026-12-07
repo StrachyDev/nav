@@ -146,3 +146,79 @@ fn builds_a_layout_tree() {
     assert_eq!(div_box.content().width, 300.0);
     assert!(div_box.content().height > 0.0);
 }
+
+#[test]
+fn loads_linked_stylesheets_relative_to_the_page() {
+    let directory = test_dir("page-external-styles");
+    let styles = directory.join("styles");
+    fs::create_dir_all(&styles).expect("create styles directory");
+    fs::write(styles.join("theme.css"), "p { color: rgb(1, 2, 3); }").expect("write stylesheet");
+
+    let path = directory.join("linked.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <link rel=\"stylesheet\" href=\"styles/theme.css\"></head>\
+         <body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(
+        page.style(paragraph).expect("style").color,
+        Color::rgb(1, 2, 3)
+    );
+}
+
+#[test]
+fn keeps_author_stylesheet_order_between_style_and_link() {
+    let directory = test_dir("page-external-style-order");
+    fs::write(directory.join("theme.css"), "p { color: green; }").expect("write stylesheet");
+
+    let path = directory.join("ordered.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <style>p { color: red; }</style>\
+         <link rel=\"stylesheet\" href=\"theme.css\">\
+         <style>p { color: blue; }</style>\
+         </head><body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    assert_eq!(page.stylesheets().len(), 3);
+    assert_eq!(page.style(paragraph).expect("style").color, Color::BLUE);
+}
+
+#[test]
+fn skips_missing_and_remote_stylesheets() {
+    let directory = test_dir("page-external-styles-skipped");
+    let path = directory.join("skipped.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <link rel=\"stylesheet\" href=\"missing.css\">\
+         <link rel=\"stylesheet\" href=\"https://example.com/remote.css\">\
+         <style>p { color: red; }</style>\
+         </head><body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
+}

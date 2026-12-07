@@ -21,5 +21,7 @@ pub use style::{
     BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
     TextAlign,
 };
-pub use stylesheet::{StyleSheet, stylesheets_from_document};
+pub use stylesheet::{
+    StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
+};
 pub use tree::StyleTree;

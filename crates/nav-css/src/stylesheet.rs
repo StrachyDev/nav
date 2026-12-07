@@ -86,10 +86,31 @@ pub(crate) fn user_agent_stylesheet() -> &'static StyleSheet {
     STYLESHEET.get_or_init(|| StyleSheet::parse_with_origin(USER_AGENT_CSS, Origin::UserAgent))
 }
 
+/// Where an author stylesheet comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StyleSource {
+    /// The contents of an inline `<style>` element.
+    Inline { css: String },
+    /// A `<link rel="stylesheet">` reference, resolved by the caller.
+    External { href: String },
+}
+
+/// Extracts author stylesheet sources in document order.
+pub fn style_sources_from_document(document: &Document) -> Vec<StyleSource> {
+    let mut sources = Vec::new();
+    collect_style_sources(document, document.root(), &mut sources);
+    sources
+}
+
 /// Extracts and concatenates the text of every HTML `<style>` element.
 pub fn stylesheets_from_document(document: &Document) -> Vec<StyleSheet> {
     let mut css = String::new();
-    collect_style_text(document, document.root(), &mut css);
+    for source in style_sources_from_document(document) {
+        if let StyleSource::Inline { css: text } = source {
+            css.push_str(&text);
+            css.push('\n');
+        }
+    }
 
     if css.trim().is_empty() {
         Vec::new()
@@ -98,19 +119,59 @@ pub fn stylesheets_from_document(document: &Document) -> Vec<StyleSheet> {
     }
 }
 
-fn collect_style_text(document: &Document, node: NodeId, css: &mut String) {
+fn collect_style_sources(document: &Document, node: NodeId, sources: &mut Vec<StyleSource>) {
     if let Some(NodeData::Element(element)) = document.node(node).map(Node::data)
         && element.namespace() == HTML_NAMESPACE
-        && element.name().eq_ignore_ascii_case("style")
     {
-        collect_text(document, node, css);
-        css.push('\n');
-        return;
+        if element.name().eq_ignore_ascii_case("style") {
+            let mut css = String::new();
+            collect_text(document, node, &mut css);
+            if !css.trim().is_empty() {
+                sources.push(StyleSource::Inline { css });
+            }
+            return;
+        }
+        if element.name().eq_ignore_ascii_case("link") {
+            if let Some(href) = stylesheet_link_href(element) {
+                sources.push(StyleSource::External { href });
+            }
+            return;
+        }
     }
 
     for child in document.children(node) {
-        collect_style_text(document, child, css);
+        collect_style_sources(document, child, sources);
     }
+}
+
+fn stylesheet_link_href(element: &nav_dom::Element) -> Option<String> {
+    if element.attribute("disabled").is_some() {
+        return None;
+    }
+    let rel = element.attribute("rel")?;
+    if rel
+        .split_ascii_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("alternate"))
+    {
+        return None;
+    }
+    if !rel
+        .split_ascii_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+    {
+        return None;
+    }
+    if let Some(media) = element.attribute("media") {
+        let media = media.trim();
+        if !media.is_empty() && !media.eq_ignore_ascii_case("all") {
+            return None;
+        }
+    }
+    let href = element.attribute("href")?.trim();
+    if href.is_empty() {
+        return None;
+    }
+    Some(href.to_owned())
 }
 
 fn collect_text(document: &Document, node: NodeId, output: &mut String) {

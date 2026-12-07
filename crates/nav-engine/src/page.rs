@@ -2,9 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::fs;
 use std::path::Path;
 
-use nav_css::{ComputedStyle, StyleSheet, StyleTree, stylesheets_from_document};
+use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_from_document};
 use nav_dom::{Document, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::LayoutTree;
@@ -26,7 +27,7 @@ impl Page {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         let source = Source::load(path)?;
         let parsed = parse(source.text());
-        let stylesheets = stylesheets_from_document(parsed.document());
+        let stylesheets = authored_stylesheets(parsed.document(), source.path());
         let styles = StyleTree::compute(parsed.document(), &stylesheets);
 
         Ok(Self {
@@ -103,5 +104,43 @@ impl Page {
     /// Returns the laid-out content height for a viewport width.
     pub fn content_height(&self, viewport_width: f32) -> f32 {
         self.layout(viewport_width).content_height()
+    }
+}
+
+fn authored_stylesheets(document: &Document, source_path: &Path) -> Vec<StyleSheet> {
+    let base = source_path.parent();
+    let mut sheets = Vec::new();
+    for source in style_sources_from_document(document) {
+        match source {
+            StyleSource::Inline { css } => sheets.push(StyleSheet::parse(&css)),
+            StyleSource::External { href } => {
+                let Some(css) = load_local_stylesheet(base, &href) else {
+                    continue;
+                };
+                sheets.push(StyleSheet::parse(&css));
+            }
+        }
+    }
+    sheets
+}
+
+fn load_local_stylesheet(base: Option<&Path>, href: &str) -> Option<String> {
+    let href = href.split(['?', '#']).next().unwrap_or_default();
+    if href.is_empty() || href.starts_with("//") || has_url_scheme(href) {
+        return None;
+    }
+    let path = Path::new(href);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base?.join(path)
+    };
+    fs::read_to_string(path).ok()
+}
+
+fn has_url_scheme(href: &str) -> bool {
+    match href.find(':') {
+        Some(index) => !href[..index].contains('/'),
+        None => false,
     }
 }

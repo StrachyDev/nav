@@ -4,22 +4,13 @@ Document de reprise pour continuer le projet sur une autre machine.
 
 ## État actuel (branche `main`, poussée)
 
-Derniers commits :
-- `9167870` Support hidden elements and fix block-in-inline layout
-- `c0f5213` Update handoff notes for inline layout work
-- `76505d3` Make inline layout handle whitespace, wrapping and line breaks
-- `d001472` Validate HTML parser against html5lib tree-construction corpus
-- `c07e650` Add html5lib tree-construction test harness
-- `f5fb122` Add basic scroll support in viewer rendering
-- `cbdd04f` Add smoke tree-construction tests for html parser
-- `53aa087` Wrap inline text within layout width
-- `cf31dc5` Support basic width and height in layout
+Derniers commits : voir `git log --oneline -10` (l’historique évolue vite).
 
 Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow`, couleurs `rgb()`/`rgba()`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -125,7 +116,9 @@ Fait :
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
   hérité et appliqué au layout ;
 - `box-sizing: content-box | border-box` : `width` désigne la content box ou la
-  border box, les largeurs restant bornées à l'espace disponible.
+  border box, les largeurs restant bornées à l'espace disponible ;
+- feuilles `<link rel="stylesheet">` locales : sources collectées dans l'ordre
+  du document et chemins résolus relativement au fichier HTML.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 
@@ -162,7 +155,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
-- Pas d’images, media queries, ni de feuilles externes ; styles de bordure limités à `solid` ; pourcentages limités à `width`.
+- Pas d’images, media queries, ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 

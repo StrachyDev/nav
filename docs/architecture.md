@@ -101,7 +101,8 @@ Responsabilité actuelle :
   son chemin et son contenu ;
 - `page` : charger, parser, calculer les styles, et exposer le document, le mode
   de compatibilité, les erreurs récupérables, les feuilles de style et
-  l'arbre de styles ; construire un arbre de disposition à la demande.
+  l'arbre de styles ; charger les feuilles `<link rel="stylesheet">` locales
+  relatives au document ; construire un arbre de disposition à la demande.
 
 Responsabilités futures :
 
@@ -152,7 +153,8 @@ Bibliothèque de style. Elle dépend de `nav-dom` et de `cssparser`.
 Responsabilité actuelle :
 
 - point d'entrée `StyleSheet::parse(&str)` pour une feuille auteur ;
-- collecte des feuilles de style des éléments `<style>` du document ;
+- collecte ordonnée des sources de style : éléments `<style>` et
+  `<link rel="stylesheet">` locaux du document ;
 - analyse d'un attribut `style` ;
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
@@ -170,8 +172,8 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 Limites volontaires : pas de combinateurs autres que descendant, pas de
 pseudo-classes, pas d'attributs avec opérateurs autres que `=`, pas de `@media`,
 pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, et
-pas de feuilles externes. Les déclarations et règles non reconnues sont
-ignorées.
+pas de chargement des feuilles distantes, de `@import` ou des URL encodées.
+Les déclarations et règles non reconnues sont ignorées.
 
 ### `nav-cli`
 
