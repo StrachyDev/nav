@@ -309,6 +309,60 @@ fn parse_color(input: &mut Parser<'_>) -> Result<Color, ParseError<()>> {
                 .map_err(|()| ParseError::unexpected_token())?;
             Ok(Color::rgba(red, green, blue, alpha))
         }
+        Token::Function(name) => {
+            let name = name.to_ascii_lowercase();
+            input.parse_nested_block(|input| parse_color_function(&name, input))
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses the inside of an `rgb()` or `rgba()` function.
+///
+/// Both the legacy comma-separated syntax and the modern whitespace-separated
+/// syntax with an optional `/ alpha` part are accepted.
+fn parse_color_function(name: &str, input: &mut Parser<'_>) -> Result<Color, ParseError<()>> {
+    if !name.eq_ignore_ascii_case("rgb") && !name.eq_ignore_ascii_case("rgba") {
+        return Err(ParseError::unexpected_token());
+    }
+
+    let red = parse_color_channel(input)?;
+    let comma_separated = input.try_parse(|input| input.expect_comma()).is_ok();
+    let green = parse_color_channel(input)?;
+    if comma_separated {
+        input.expect_comma()?;
+    }
+    let blue = parse_color_channel(input)?;
+
+    let has_alpha = if comma_separated {
+        input.try_parse(|input| input.expect_comma()).is_ok()
+    } else {
+        input.try_parse(|input| input.expect_delim('/')).is_ok()
+    };
+    let alpha = if has_alpha {
+        parse_color_alpha(input)?
+    } else {
+        1.0
+    };
+    input.expect_exhausted()?;
+
+    Ok(Color::rgba(red, green, blue, alpha))
+}
+
+fn parse_color_channel(input: &mut Parser<'_>) -> Result<u8, ParseError<()>> {
+    match input.next()? {
+        Token::Number { value, .. } => Ok(value.clamp(0.0, 255.0).round() as u8),
+        Token::Percentage { unit_value, .. } => {
+            Ok((unit_value.clamp(0.0, 1.0) * 255.0).round() as u8)
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_color_alpha(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Number { value, .. } => Ok(value.clamp(0.0, 1.0)),
+        Token::Percentage { unit_value, .. } => Ok(unit_value.clamp(0.0, 1.0)),
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -395,6 +449,9 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
         .is_ok()
     {
         return Ok(Dimension::Auto);
+    }
+    if let Ok(percent) = input.try_parse(|input| input.expect_percentage()) {
+        return Ok(Dimension::Percent(percent * 100.0));
     }
     Ok(Dimension::Px(parse_length(input)?))
 }

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use nav_css::{ComputedStyle, Display, StyleTree};
+use nav_css::{ComputedStyle, Dimension, Display, StyleTree};
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 
 use crate::geometry::{Edges, Rect};
@@ -349,7 +349,7 @@ impl LayoutTree {
         };
 
         let available = (containing.width - margin.horizontal() - padding.horizontal()).max(0.0);
-        let width = match style.width.px() {
+        let width = match style.width.resolve(containing.width) {
             Some(value) => value.max(0.0).min(available),
             None => available,
         };
@@ -415,13 +415,21 @@ impl LayoutTree {
             let b = &mut self.boxes[box_id.index()];
             b.children = new_children;
             let auto_height = (end_y - b.content.y).max(0.0);
-            b.content.height = b.style.height.px().unwrap_or(auto_height).max(0.0);
+            let height = match b.style.height {
+                Dimension::Px(value) => value,
+                Dimension::Percent(_) | Dimension::Auto => auto_height,
+            };
+            b.content.height = height.max(0.0);
             return;
         }
 
         let b = &mut self.boxes[box_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
-        b.content.height = b.style.height.px().unwrap_or(auto_height).max(0.0);
+        let height = match b.style.height {
+            Dimension::Px(value) => value,
+            Dimension::Percent(_) | Dimension::Auto => auto_height,
+        };
+        b.content.height = height.max(0.0);
     }
 
     fn layout_inline_children(

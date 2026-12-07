@@ -19,8 +19,8 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding`, couleurs `rgb()`/`rgba()`.
+- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
@@ -114,8 +114,12 @@ Candidats prioritaires :
 - `border` simple (couleur/épaisseur/style solid minimal) en layout + paint.
 - `overflow: hidden` (au moins pour le clipping).
 - `text-align: left/center/right` simple.
-- Pourcentages simples pour `width` (si nécessaire).
-- Couleurs `rgb()`/`rgba()`.
+
+Fait :
+- couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
+  en pourcentage, alpha) ;
+- pourcentages pour `width`, résolus contre la largeur du bloc conteneur puis
+  bornés à l'espace disponible.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 
@@ -152,7 +156,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Clipping limité au viewport (pas de propriété `overflow`, pas de découpe à la content box).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
-- Pas d’images, bordures, `rgba()` CSS parser, pourcentages, media queries.
+- Pas d’images, bordures, media queries, ni de feuilles externes ; pourcentages limités à `width`.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 

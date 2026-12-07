@@ -91,17 +91,23 @@ impl Edges {
     }
 }
 
-/// A dimension that can be automatic or an absolute pixel length.
+/// A dimension that can be automatic, an absolute pixel length, or a
+/// percentage of the containing block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dimension {
     Auto,
     Px(f32),
+    Percent(f32),
 }
 
 impl Dimension {
-    pub fn px(self) -> Option<f32> {
+    /// Resolves the dimension against a reference length, if it is definite.
+    ///
+    /// `Percent` values are stored as percentages (`50.0` means `50%`).
+    pub fn resolve(self, reference: f32) -> Option<f32> {
         match self {
             Self::Px(value) => Some(value),
+            Self::Percent(percent) => Some(reference * percent / 100.0),
             Self::Auto => None,
         }
     }

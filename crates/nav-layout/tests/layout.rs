@@ -96,6 +96,22 @@ fn applies_margin_padding_and_box_metrics() {
 }
 
 #[test]
+fn resolves_percentage_width_against_containing_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(&mut document, body, "div", &[("style", "width:25%")]);
+    text(&mut document, div, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let div_box = find_box_for_node(&layout, div).expect("div box");
+    assert_eq!(div_box.content().width, 50.0);
+}
+
+#[test]
 fn skips_display_none() {
     let mut document = Document::new();
     let root = document.root();

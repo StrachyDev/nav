@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    Color, ComputedStyle, Display, FontWeight, StyleSheet, StyleTree, stylesheets_from_document,
+    Color, ComputedStyle, Dimension, Display, FontWeight, StyleSheet, StyleTree,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -211,6 +212,57 @@ fn parses_hex_and_named_colors() {
     assert_eq!(computed.color, Color::rgb(0, 255, 0));
     assert_eq!(computed.background_color, Color::WHITE);
     assert_eq!(computed.font_weight, FontWeight::Bold);
+}
+
+#[test]
+fn parses_percentage_dimensions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse("div { width: 50%; height: 25%; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let computed = style(&tree, div);
+
+    assert_eq!(computed.width, Dimension::Percent(50.0));
+    assert_eq!(computed.height, Dimension::Percent(25.0));
+}
+
+#[test]
+fn parses_rgb_and_rgba_color_functions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let span = element(&mut document, body, "span", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { color: rgb(10, 20, 30); background-color: rgba(200, 100, 50, 0.25); } \
+         span { color: rgb(100% 0% 50%); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let paragraph_style = style(&tree, paragraph);
+    assert_eq!(paragraph_style.color, Color::rgb(10, 20, 30));
+    assert_eq!(
+        paragraph_style.background_color,
+        Color::rgba(200, 100, 50, 0.25)
+    );
+    assert_eq!(style(&tree, span).color, Color::rgb(255, 0, 128));
+}
+
+#[test]
+fn ignores_invalid_color_functions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("p { color: rgb(1, 2); }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLACK);
 }
 
 #[test]

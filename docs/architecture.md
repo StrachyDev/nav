@@ -157,8 +157,9 @@ Responsabilité actuelle :
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `margin` et `padding` ;
-- valeurs en pixels et couleurs nommées, hexadécimales ou `transparent` ;
+  `font-weight`, `width`, `height`, `margin` et `padding` ;
+- valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
+  hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
 - `StyleTree` indexé par `NodeId`, avec héritage des propriétés héritées.
 
@@ -167,8 +168,9 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de combinateurs autres que descendant, pas de
 pseudo-classes, pas d'attributs avec opérateurs autres que `=`, pas de `@media`,
-pas de `calc()`, pas de `em`/`rem`/`%`, et pas de feuilles externes. Les
-déclarations et règles non reconnues sont ignorées.
+pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, et
+pas de feuilles externes. Les déclarations et règles non reconnues sont
+ignorées.
 
 ### `nav-cli`
 
@@ -629,7 +631,7 @@ celles des dépendances actuelles et futures sont documentées dans
 1. Rendre le flux inline plus robuste (espaces, hauteur de ligne, boîtes
    imbriquées) et ajouter le clipping au viewport.
 2. Étendre CSS, layout et paint par petits incréments : bordures, `overflow`,
-   `text-align`, pourcentages simples, `rgb()`/`rgba()`.
+   `text-align`, `box-sizing`.
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.
 4. Étudier `wgpu` dans un spike isolé.
