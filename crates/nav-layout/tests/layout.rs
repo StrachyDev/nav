@@ -159,6 +159,203 @@ fn anonymous_block_wraps_inline_siblings_of_block() {
 }
 
 #[test]
+fn collapses_whitespace_between_inline_elements() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let first = element(&mut document, p, "span", &[]);
+    text(&mut document, first, "Hello");
+    text(&mut document, p, "   \n  ");
+    let second = element(&mut document, p, "span", &[]);
+    let second_text = text(&mut document, second, "world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let second_text_box = find_box_for_node(&layout, second_text).expect("second text box");
+    assert_eq!(second_text_box.text(), Some(" world"));
+    // "Hello" is 5 * 16px * 0.6 = 48px wide.
+    assert!((second_text_box.content().x - 48.0).abs() < 0.1);
+    assert!((second_text_box.content().width - 6.0 * 9.6).abs() < 0.1);
+}
+
+#[test]
+fn collapses_consecutive_whitespace_inside_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let t = text(&mut document, p, "Hello   \n\t world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let text_box = find_box_for_node(&layout, t).expect("text box");
+    assert_eq!(text_box.text(), Some("Hello world"));
+    assert!((text_box.content().width - 11.0 * 9.6).abs() < 0.1);
+}
+
+#[test]
+fn drops_leading_and_trailing_spaces_at_line_edges() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let t = text(&mut document, p, "  Hello  ");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let p_box = find_box_for_node(&layout, p).expect("p");
+    assert_eq!(p_box.children().len(), 1);
+    let text_box = find_box_for_node(&layout, t).expect("text box");
+    assert_eq!(text_box.text(), Some("Hello"));
+    assert_eq!(text_box.content().x, 0.0);
+    assert!((text_box.content().width - 48.0).abs() < 0.1);
+}
+
+#[test]
+fn wraps_text_inside_a_nested_inline_element() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:60px")],
+    );
+    let span = element(&mut document, p, "span", &[]);
+    text(&mut document, span, "Hello world again");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let span_box = find_box_for_node(&layout, span).expect("span");
+    assert!(span_box.children().len() >= 2, "expected wrapped fragments");
+
+    let mut last_y = -1.0;
+    let mut saw_wrap = false;
+    for &child in span_box.children() {
+        let b = layout.get(child).expect("child");
+        if b.text().is_some() {
+            if b.content().y > last_y && last_y >= 0.0 {
+                saw_wrap = true;
+            }
+            assert!(b.content().x + b.content().width <= 60.1);
+            last_y = b.content().y;
+        }
+    }
+    assert!(saw_wrap, "expected nested inline text to wrap");
+    assert!(span_box.content().height > 20.0);
+}
+
+#[test]
+fn applies_inline_padding_and_margin() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let span = element(
+        &mut document,
+        p,
+        "span",
+        &[(
+            "style",
+            "padding-left:10px;padding-right:5px;margin-right:3px",
+        )],
+    );
+    let span_text = text(&mut document, span, "x");
+    let following = text(&mut document, p, "y");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let span_box = find_box_for_node(&layout, span).expect("span");
+    assert_eq!(span_box.content().x, 10.0);
+    assert_eq!(span_box.border_box().x, 0.0);
+    assert!((span_box.border_box().width - (9.6 + 15.0)).abs() < 0.1);
+
+    let span_text_box = find_box_for_node(&layout, span_text).expect("span text");
+    assert_eq!(span_text_box.content().x, 10.0);
+    let following_box = find_box_for_node(&layout, following).expect("following text");
+    assert!((following_box.content().x - (9.6 + 15.0 + 3.0)).abs() < 0.1);
+}
+
+#[test]
+fn drops_whitespace_only_inline_runs_between_blocks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[]);
+    text(&mut document, container, "   ");
+    let inner = element(&mut document, container, "div", &[]);
+    text(&mut document, container, "   ");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    assert_eq!(container_box.children().len(), 1);
+    let only_child = layout.get(container_box.children()[0]).expect("only child");
+    assert_eq!(only_child.node(), Some(inner));
+}
+
+#[test]
+fn line_break_starts_a_new_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let first = text(&mut document, p, "first");
+    element(&mut document, p, "br", &[]);
+    let second = text(&mut document, p, "second");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first text");
+    let second_box = find_box_for_node(&layout, second).expect("second text");
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 0.0);
+    assert!(second_box.content().y > first_box.content().y);
+    assert!((second_box.content().y - first_box.content().height).abs() < 0.1);
+
+    let p_box = find_box_for_node(&layout, p).expect("p");
+    assert!(
+        (p_box.content().height - second_box.content().y - second_box.content().height).abs() < 0.1
+    );
+}
+
+#[test]
+fn consecutive_line_breaks_create_blank_lines() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    text(&mut document, p, "first");
+    element(&mut document, p, "br", &[]);
+    element(&mut document, p, "br", &[]);
+    let third = text(&mut document, p, "third");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let third_box = find_box_for_node(&layout, third).expect("third text");
+    // Two line boxes of 16px * 1.2 each separate the two text runs.
+    assert!((third_box.content().y - 38.4).abs() < 0.1);
+}
+
+#[test]
 fn empty_document_produces_no_root() {
     let document = Document::new();
     let styles = StyleTree::compute(&document, &[]);

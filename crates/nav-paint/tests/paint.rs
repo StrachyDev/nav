@@ -94,7 +94,7 @@ fn renders_background_rect() {
         "div",
         &[("style", "width:0;background-color:#0000ff;padding:2px")],
     );
-    // Note: width is not supported; background should still paint over content+padding.
+    // A zero content width leaves only the padding in the border box.
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 20.0);
@@ -106,6 +106,33 @@ fn renders_background_rect() {
     assert_eq!(px[0], 0);
     assert_eq!(px[1], 0);
     assert_eq!(px[2], 255);
+}
+
+#[test]
+fn clips_background_to_the_viewport() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let _div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:100px;background-color:#ff0000")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 10, 10, Color::WHITE);
+
+    let (chunks, _) = canvas.pixels().as_chunks::<4>();
+    assert!(
+        chunks
+            .iter()
+            .all(|[r, g, b, a]| *r == 255 && *g == 0 && *b == 0 && *a == 255),
+        "the whole viewport should be clipped to the oversized background"
+    );
 }
 
 #[test]

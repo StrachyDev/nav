@@ -194,12 +194,16 @@ Responsabilité actuelle :
 - boîtes bloc, inline, texte et blocs anonymes pour les mélanges inline/bloc ;
 - calcul de la largeur disponible, des marges et des remplissages ;
 - empilement vertical des blocs ;
-- mise en ligne simple du texte (mesure heuristique en pixels logiques) ;
+- mise en ligne du texte : effondrement des espaces blancs, suppression des
+  espaces en début/fin de ligne, césure caractère par caractère des mots trop
+  longs et retours à la ligne explicites via `<br>` ;
+- contexte de mise en ligne partagé par les boîtes inline imbriquées, avec
+  marges/remplissages horizontaux ;
 - rectangles de contenu, de bordure (sans bordure modélisée) et de marge.
 
-Limites volontaires : pas de `width`/`height` CSS, pas de margin collapsing,
-pas de positionnement, pas de flottants, pas de flex/grid, pas de shaping réel
-du texte.
+Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
+flottants, pas de flex/grid, pas de shaping réel du texte, pas de fond inline
+répété par ligne.
 
 ### `nav-paint`
 
@@ -211,11 +215,12 @@ Responsabilité actuelle :
 - peinture des fonds (`background-color`) sur la border box ;
 - peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
+- clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
 Limites volontaires : pas de vraie police/shaping, pas d'images, pas de
-bordures, pas de clipping, pas de blending complexe au-delà de l'alpha simple,
-pas de rendu GPU/fenêtre.
+bordures, pas de clipping à la boîte de contenu (`overflow`), pas de blending
+complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
 
 ### Dépendances actuelles
 

@@ -19,7 +19,7 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/descendant, cascade, `!important`, `style` inline, UA stylesheet, `display/color/background-color/font-size/font-weight/width/height/margin/padding`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, wrapping texte basique.
+- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, effondrement des espaces, wrapping texte et `<br>`.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
@@ -76,22 +76,25 @@ Critère de sortie respecté : le corpus s’exécute via `cargo test --workspac
 `./scripts/check.sh`. Reste non couvert par construction : l’API
 `#document-fragment` (seul le parsing de documents complets est exposé).
 
-### 2. Rendre le texte/layout inline plus robuste (priorité actuelle)
+### 2. Rendre le texte/layout inline plus robuste — terminé (MVP)
 
 Objectif : réduire les débordements visuels restants et rendre le flux texte plus prévisible.
 
-À faire :
-- Ajouter un clipping simple au rendu (au minimum clip au viewport ; idéalement clip à la border box/content box des blocs).
-- Améliorer le wrapping/espaces :
-  - normalisation des espaces blancs (collapsing) ;
-  - gestion des retours ligne/espaces multiples selon un sous-ensemble CSS simple ;
-  - éviter les espaces “perdus” ou artefacts de mesure.
-- Améliorer le modèle inline (MVP) :
-  - padding/margin inline simples ;
-  - meilleure hauteur de ligne ;
-  - gestion plus propre des boîtes inline imbriquées.
+Fait :
+- effondrement des espaces blancs (suites d'espaces, tabulations, retours ligne)
+  en un seul espace ;
+- suppression des espaces en début et fin de ligne, y compris entre boîtes
+  inline adjacentes ;
+- contexte de mise en ligne partagé par les boîtes inline imbriquées, avec
+  marges/remplissages horizontaux et césure caractère par caractère des mots
+  trop longs ;
+- retours à la ligne explicites via `<br>` (y compris `<br><br>` pour une ligne
+  vide) ;
+- clipping implicite au viewport dans le rasteriseur ;
+- tests de layout dédiés.
 
-Critère de sortie : `examples/demo.html` rendu sans débordement visible inattendu ; tests de layout ajoutés.
+Reste hors périmètre pour l'instant : fonds inline répétés sur chaque ligne,
+`white-space`, `overflow`, largeur des glyphes réelle.
 
 ### 3. Étendre CSS/layout (petits incréments)
 
@@ -136,8 +139,9 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 ## Limites connues
 
 - Texte bitmap 5x7 ASCII uniquement (pas d’UTF-8 glyphes réels, pas de shaping/bidi/ligatures).
-- Mesure texte heuristique (`font_size * 0.6`) ; wrapping basique.
-- Pas de clipping/`overflow` ; le contenu peut dépasser visuellement.
+- Mesure texte heuristique (`font_size * 0.6`) ; wrapping basique mais espaces effondrés.
+- Clipping limité au viewport (pas de propriété `overflow`, pas de découpe à la content box).
+- Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
 - Pas d’images, bordures, `rgba()` CSS parser, pourcentages, media queries.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).

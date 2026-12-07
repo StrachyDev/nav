@@ -13,7 +13,7 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom`, validé sur le corpus `html5lib-tests` de construction d'arbre ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
-- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, marges et remplissages, largeur disponible et hauteur selon le contenu ;
+- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, marges et remplissages, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
 - display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond et texte bitmap, export PPM ;
 - orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
 - CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;
