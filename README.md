@@ -124,7 +124,7 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 
 ## Limites volontaires de cette étape
 
-- Un seul fichier local est accepté.
+- Un seul document HTML local est accepté ; il peut référencer des feuilles CSS locales via `<link rel="stylesheet">` (pas de chargement réseau).
 - Le contenu doit être en UTF-8.
 - La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
 - Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de GPU.
