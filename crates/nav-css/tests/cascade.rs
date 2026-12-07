@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
-    StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight,
+    LineHeight, Overflow, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -429,6 +430,154 @@ fn inherits_inherited_properties_from_parent() {
 
     assert_eq!(style(&tree, paragraph).color, Color::BLUE);
     assert_eq!(style(&tree, paragraph).font_size, 20.0);
+}
+
+#[test]
+fn resolves_relative_font_sizes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "font-size: 20px")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "font-size: 1.5em")],
+    );
+    let rem = element(&mut document, body, "p", &[("style", "font-size: 2rem")]);
+    let percent = element(&mut document, body, "span", &[("style", "font-size: 50%")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, html).font_size, 20.0);
+    assert_eq!(style(&tree, body).font_size, 30.0);
+    assert_eq!(style(&tree, rem).font_size, 40.0);
+    assert_eq!(style(&tree, percent).font_size, 15.0);
+}
+
+#[test]
+fn root_rem_uses_the_initial_font_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "font-size: 2rem")]);
+    let body = element(&mut document, html, "body", &[("style", "font-size: 1rem")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, html).font_size, 32.0);
+    assert_eq!(style(&tree, body).font_size, 32.0);
+}
+
+#[test]
+fn resolves_line_height_units() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "font-size: 20px")]);
+    let body = element(&mut document, html, "body", &[]);
+    let number = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "font-size: 10px; line-height: 1.5")],
+    );
+    let em = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "font-size: 10px; line-height: 2em")],
+    );
+    let percent = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "font-size: 10px; line-height: 150%")],
+    );
+    let px = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "font-size: 40px; line-height: 15px")],
+    );
+    let normal = element(&mut document, body, "p", &[("style", "font-size: 10px")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, number).line_height, LineHeight::Number(1.5));
+    assert_eq!(style(&tree, em).line_height, LineHeight::Px(20.0));
+    assert_eq!(style(&tree, percent).line_height, LineHeight::Px(15.0));
+    assert_eq!(style(&tree, px).line_height, LineHeight::Px(15.0));
+    assert_eq!(style(&tree, normal).line_height, LineHeight::Normal);
+}
+
+#[test]
+fn line_height_uses_the_final_font_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "line-height: 2em; font-size: 20px")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, paragraph).line_height, LineHeight::Px(40.0));
+}
+
+#[test]
+fn root_line_height_rem_uses_the_root_font_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(
+        &mut document,
+        root,
+        "html",
+        &[("style", "font-size: 2rem; line-height: 2rem")],
+    );
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "line-height: 1rem")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, html).font_size, 32.0);
+    assert_eq!(style(&tree, html).line_height, LineHeight::Px(64.0));
+    assert_eq!(style(&tree, body).line_height, LineHeight::Px(32.0));
+}
+
+#[test]
+fn line_height_inherits_numbers_and_lengths_differently() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let factor = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "font-size: 10px; line-height: 2")],
+    );
+    let factor_child = element(&mut document, factor, "p", &[("style", "font-size: 30px")]);
+    let length = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "font-size: 10px; line-height: 25px")],
+    );
+    let length_child = element(&mut document, length, "p", &[("style", "font-size: 30px")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(
+        style(&tree, factor_child).line_height,
+        LineHeight::Number(2.0)
+    );
+    assert_eq!(style(&tree, factor_child).line_height.used(30.0), 60.0);
+    assert_eq!(style(&tree, length_child).line_height, LineHeight::Px(25.0));
+    assert_eq!(style(&tree, length_child).line_height.used(30.0), 25.0);
 }
 
 #[test]

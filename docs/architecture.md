@@ -166,13 +166,16 @@ Responsabilité actuelle :
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `width`, `height`, `margin`, `padding`, `border`,
-  `overflow`, `text-align`, `box-sizing`, `white-space` et `vertical-align` ;
+  `font-weight`, `line-height`, `width`, `height`, `margin`, `padding`,
+  `border`, `overflow`, `text-align`, `box-sizing`, `white-space` et
+  `vertical-align` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
-- valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
-  hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
+- valeurs en pixels ; `font-size` en `px`, `em`, `rem` ou pourcentage et
+  `line-height` en `normal`, facteur sans unité, `px`, `em`, `rem` ou
+  pourcentage ; pourcentages pour `width` ; couleurs nommées, hexadécimales,
+  `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
 - index des règles par id, classe, type ou sélecteur universel du composé le
   plus à droite, afin de ne tester que les règles candidates pour chaque
@@ -185,7 +188,8 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 Limites volontaires : pas de combinateurs autres que descendant, pas de
 pseudo-classes au-delà de la liste ci-dessus, pas d'attributs avec opérateurs
 autres que `=`, pas de `@media`,
-pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, pas
+pas de `calc()`, pas de `em`/`rem` en dehors de `font-size` et `line-height`,
+pas de pourcentages en dehors de `width`, `font-size` et `line-height`, pas
 de `@property`, et pas de chargement des feuilles distantes, de `@import` ou
 des URL encodées.
 Les déclarations et règles non reconnues sont ignorées.
@@ -453,6 +457,7 @@ pub struct ComputedStyle {
     background_color: Color,
     font_size: f32,
     font_weight: FontWeight,
+    line_height: LineHeight,
     margin: Edges,
     padding: Edges,
 }
@@ -466,8 +471,14 @@ entrée pour chaque nœud, y compris les nœuds texte.
 Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.
 Les déclarations sont triées par `!important`, origine, spécificité et ordre de
-source. Les propriétés héritées (`color`, `font-size`, `font-weight`) partent du
-style du parent ; les autres repartent des valeurs initiales.
+source. Les propriétés héritées (`color`, `font-size`, `font-weight`,
+`line-height`) partent du style du parent ; les autres repartent des valeurs
+initiales. Les `em`/pourcentages de `font-size` sont résolus contre la taille du
+parent et les `rem` contre la taille calculée de l'élément racine ; un `rem`
+dans la `line-height` de la racine utilise sa propre taille calculée, tandis
+qu'un `rem` dans sa `font-size` utilise la valeur initiale. Les `em`,
+pourcentages et `rem` de `line-height` sont résolus une fois la taille de police
+finale connue ; un facteur sans unité reste un facteur pour ses descendants.
 
 Les valeurs sont volontairement typées (`Display`, `Color`, `Edges`,
 `FontWeight`) plutôt que conservées sous forme de chaînes. Cela prépare la
@@ -664,7 +675,7 @@ celles des dépendances actuelles et futures sont documentées dans
 1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
    mesure réelle des glyphes.
 2. Poursuivre les petits incréments CSS/layout/paint au besoin
-   (`line-height`, `background-image`, etc.).
+   (`background-image`, etc.).
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.
 4. Étudier `wgpu` dans un spike isolé.

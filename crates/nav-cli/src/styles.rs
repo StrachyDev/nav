@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_engine::{
-    Color, ComputedStyle, Display, Document, Edges, FontWeight, NodeData, NodeId, StyleTree,
+    Color, ComputedStyle, Display, Document, Edges, FontWeight, LineHeight, NodeData, NodeId,
+    StyleTree,
 };
 
 /// Renders the computed style of every element as indented plain text.
@@ -57,6 +58,13 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
     output.push_str(&format_color(style.background_color));
 
     output.push_str(&format!("; font-size: {}px", style.font_size));
+
+    output.push_str("; line-height: ");
+    match style.line_height {
+        LineHeight::Normal => output.push_str("normal"),
+        LineHeight::Number(value) => output.push_str(&format!("{value}")),
+        LineHeight::Px(value) => output.push_str(&format!("{value}px")),
+    }
 
     output.push_str("; font-weight: ");
     output.push_str(match style.font_weight {

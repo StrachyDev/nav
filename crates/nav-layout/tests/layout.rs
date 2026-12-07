@@ -850,3 +850,108 @@ fn percent_sized_images_keep_their_intrinsic_ratio() {
     assert_eq!(image_box.content().width, 100.0);
     assert_eq!(image_box.content().height, 50.0);
 }
+
+#[test]
+fn line_height_sets_used_line_metrics() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;line-height:30px")],
+    );
+    let first = text(&mut document, p, "first");
+    element(&mut document, p, "br", &[]);
+    let second = text(&mut document, p, "second");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first text");
+    let second_box = find_box_for_node(&layout, second).expect("second text");
+    let p_box = find_box_for_node(&layout, p).expect("p box");
+
+    assert_eq!(first_box.content().height, 30.0);
+    assert_eq!(second_box.content().y, 30.0);
+    assert_eq!(second_box.content().height, 30.0);
+    assert_eq!(p_box.content().height, 60.0);
+}
+
+#[test]
+fn normal_line_height_keeps_default_metrics() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:10px")],
+    );
+    let contents = text(&mut document, p, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let text_box = find_box_for_node(&layout, contents).expect("text box");
+    let p_box = find_box_for_node(&layout, p).expect("p box");
+
+    assert_eq!(text_box.content().height, 12.0);
+    assert_eq!(p_box.content().height, 12.0);
+}
+
+#[test]
+fn line_height_lengths_inherit_unchanged_across_font_size_changes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:10px;line-height:20px")],
+    );
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:40px")],
+    );
+    let contents = text(&mut document, p, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let text_box = find_box_for_node(&layout, contents).expect("text box");
+    assert_eq!(text_box.content().height, 20.0);
+}
+
+#[test]
+fn unitless_line_height_scales_with_each_font_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:10px;line-height:2")],
+    );
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:20px")],
+    );
+    let contents = text(&mut document, p, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let text_box = find_box_for_node(&layout, contents).expect("text box");
+    assert_eq!(text_box.content().height, 40.0);
+}

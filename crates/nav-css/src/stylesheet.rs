@@ -13,8 +13,8 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
-    TextAlign, VerticalAlign, WhiteSpace,
+    BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontSizeSpec,
+    FontWeight, LineHeightSpec, Overflow, TextAlign, VerticalAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -466,6 +466,8 @@ fn parse_declaration(
         vec![Declaration::FontSize(parse_font_size(input)?)]
     } else if name.eq_ignore_ascii_case("font-weight") {
         vec![Declaration::FontWeight(parse_font_weight(input)?)]
+    } else if name.eq_ignore_ascii_case("line-height") {
+        vec![Declaration::LineHeight(parse_line_height(input)?)]
     } else if name.eq_ignore_ascii_case("width") {
         vec![Declaration::Width(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("height") {
@@ -606,17 +608,46 @@ fn parse_color_alpha(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     }
 }
 
-fn parse_font_size(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+fn parse_font_size(input: &mut Parser<'_>) -> Result<FontSizeSpec, ParseError<()>> {
     match input.next()? {
-        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
-            if *value >= 0.0 {
-                Ok(*value)
+        Token::Dimension { value, unit, .. } if *value >= 0.0 => {
+            if unit.eq_ignore_ascii_case("px") {
+                Ok(FontSizeSpec::Px(*value))
+            } else if unit.eq_ignore_ascii_case("em") {
+                Ok(FontSizeSpec::Em(*value))
+            } else if unit.eq_ignore_ascii_case("rem") {
+                Ok(FontSizeSpec::Rem(*value))
             } else {
                 Err(ParseError::unexpected_token())
             }
         }
-        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
-        Token::Ident(name) if name.eq_ignore_ascii_case("medium") => Ok(16.0),
+        Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => {
+            Ok(FontSizeSpec::Percent(unit_value * 100.0))
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(FontSizeSpec::Px(0.0)),
+        Token::Ident(name) if name.eq_ignore_ascii_case("medium") => Ok(FontSizeSpec::Px(16.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_line_height(input: &mut Parser<'_>) -> Result<LineHeightSpec, ParseError<()>> {
+    match input.next()? {
+        Token::Ident(name) if name.eq_ignore_ascii_case("normal") => Ok(LineHeightSpec::Normal),
+        Token::Number { value, .. } if *value >= 0.0 => Ok(LineHeightSpec::Number(*value)),
+        Token::Dimension { value, unit, .. } if *value >= 0.0 => {
+            if unit.eq_ignore_ascii_case("px") {
+                Ok(LineHeightSpec::Px(*value))
+            } else if unit.eq_ignore_ascii_case("em") {
+                Ok(LineHeightSpec::Em(*value))
+            } else if unit.eq_ignore_ascii_case("rem") {
+                Ok(LineHeightSpec::Rem(*value))
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => {
+            Ok(LineHeightSpec::Percent(unit_value * 100.0))
+        }
         _ => Err(ParseError::unexpected_token()),
     }
 }

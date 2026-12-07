@@ -12,7 +12,7 @@ mod page;
 mod source;
 
 pub use nav_css::{
-    Color, ComputedStyle, Dimension, Display, Edges, FontWeight, StyleSheet, StyleTree,
+    Color, ComputedStyle, Dimension, Display, Edges, FontWeight, LineHeight, StyleSheet, StyleTree,
 };
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;

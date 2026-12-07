@@ -10,8 +10,8 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/line-height/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
@@ -101,9 +101,16 @@ largeur des glyphes réelle, valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `line-height` simple et meilleure métrique de lignes.
+- `max-width`/`min-width`, `margin: auto` et `inline-block`.
+- Flexbox de base, puis positionnement, puis grid minimal.
+- Vraie police, media queries.
 
 Fait :
+- `font-size` relatif (`em`, `rem`, `%`) résolu contre la taille du parent,
+  la racine ou la valeur initiale selon le cas, avec héritage correct ;
+- `line-height` (`normal`, facteur sans unité, `px`/`em`/`rem`/`%`) : métriques
+  de ligne utilisées par le layout, héritage d'un facteur tel quel et d'une
+  longueur comme valeur absolue ;
 - couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
   en pourcentage, alpha) ;
 - pourcentages pour `width`, résolus contre la largeur du bloc conteneur puis
@@ -172,7 +179,8 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
-- Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
+- Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`, `font-size` et `line-height` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
+- `line-height` ne déplace pas encore les glyphes : le texte bitmap est dessiné en haut de la boîte de ligne (pas de half-leading), et `normal` vaut `font-size * 1.2`.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 

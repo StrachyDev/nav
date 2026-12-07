@@ -7,10 +7,11 @@
 //! The current subset supports type, universal, id, class, attribute and
 //! descendant selectors, the cascade, inline `style` attributes, `!important`,
 //! and the properties needed by the first block layout: `display`, `color`,
-//! `background-color`, `font-size`, `font-weight`, `width`, `height`,
-//! `margin`, `padding`, simple solid `border`s, `overflow`, `text-align`,
-//! `box-sizing` and `white-space`. Lengths are expressed in pixels, with
-//! percentages supported for `width`.
+//! `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
+//! `height`, `margin`, `padding`, simple solid `border`s, `overflow`,
+//! `text-align`, `box-sizing` and `white-space`. Lengths are expressed in
+//! pixels, with percentages supported for `width`; relative units are
+//! supported for `font-size` and `line-height`.
 
 mod selector;
 mod style;
@@ -18,8 +19,8 @@ mod stylesheet;
 mod tree;
 
 pub use style::{
-    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
-    TextAlign, VerticalAlign, WhiteSpace,
+    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight,
+    LineHeight, Overflow, TextAlign, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

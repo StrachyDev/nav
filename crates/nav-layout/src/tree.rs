@@ -716,12 +716,12 @@ impl LayoutTree {
         let Some(offset) = self.first_text_offset(id, offsets, line_key) else {
             return;
         };
-        let (content_x, content_y, font_size, children) = {
+        let (content_x, content_y, line_height, children) = {
             let b = &self.boxes[id.index()];
             (
                 b.content.x + offset,
                 b.content.y,
-                b.style.font_size,
+                b.style.line_height.used(b.style.font_size),
                 b.children.clone(),
             )
         };
@@ -735,7 +735,7 @@ impl LayoutTree {
         let b = &mut self.boxes[id.index()];
         b.content.x = content_x;
         b.content.width = (right - content_x).max(0.0);
-        b.content.height = (bottom - content_y).max(font_size * 1.2);
+        b.content.height = (bottom - content_y).max(line_height);
     }
 
     fn first_text_offset(
@@ -771,7 +771,7 @@ impl LayoutTree {
 
         let font_size = style.font_size;
         let char_width = font_size * 0.6;
-        let line_h = font_size * 1.2;
+        let line_h = style.line_height.used(font_size);
         let wraps = style.white_space != WhiteSpace::Nowrap;
         let limit = if wraps { inline.limit() } else { f32::INFINITY };
 
@@ -908,7 +908,8 @@ impl LayoutTree {
         match self.boxes[box_id.index()].kind.clone() {
             BoxKind::Text(_) => self.layout_text_box(box_id, inline, out),
             BoxKind::LineBreak => {
-                let line_h = self.boxes[box_id.index()].style.font_size * 1.2;
+                let style = &self.boxes[box_id.index()].style;
+                let line_h = style.line_height.used(style.font_size);
                 if inline.line_height <= 0.0 {
                     inline.line_height = line_h;
                 }
@@ -1023,7 +1024,7 @@ impl LayoutTree {
             right = right.max(b.content.x + b.content.width);
             bottom = bottom.max(b.content.y + b.content.height);
         }
-        let min_height = style.font_size * 1.2;
+        let min_height = style.line_height.used(style.font_size);
         if laid_out.is_empty() {
             inline.line_height = inline.line_height.max(min_height);
         }

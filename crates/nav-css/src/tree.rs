@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::selector::INLINE_SPECIFICITY;
-use crate::style::{ComputedStyle, Declaration, Display};
+use crate::style::{ComputedStyle, Declaration, Display, LineHeightSpec};
 use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute, user_agent_stylesheet};
 
 /// Computed styles indexed by node.
@@ -29,12 +29,49 @@ impl StyleTree {
     }
 
     fn compute_with(document: &Document, sheets: &[&StyleSheet]) -> Self {
-        let root_style = ComputedStyle::initial();
+        let initial = ComputedStyle::initial();
         let mut styles = HashMap::new();
-        styles.insert(document.root(), root_style.clone());
+        styles.insert(document.root(), initial.clone());
+
+        let root_element = document.children(document.root()).find(|&node| {
+            matches!(
+                document.node(node).map(Node::data),
+                Some(NodeData::Element(_))
+            )
+        });
+
+        // `rem` in `font-size` on the root element refers to the initial font
+        // size. Once the root element is computed, its size becomes the
+        // reference for every descendant and for its own other properties.
+        let mut root_font_size = initial.font_size;
+        if let Some(root_element) = root_element {
+            let style = compute_style(
+                document,
+                root_element,
+                &initial,
+                sheets,
+                root_font_size,
+                true,
+            );
+            root_font_size = style.font_size;
+            styles.insert(root_element, style.clone());
+            for child in document.children(root_element) {
+                compute_node(document, child, &style, sheets, root_font_size, &mut styles);
+            }
+        }
 
         for child in document.children(document.root()) {
-            compute_node(document, child, &root_style, sheets, &mut styles);
+            if Some(child) == root_element {
+                continue;
+            }
+            compute_node(
+                document,
+                child,
+                &initial,
+                sheets,
+                root_font_size,
+                &mut styles,
+            );
         }
 
         Self { styles }
@@ -59,16 +96,39 @@ fn compute_node(
     node: NodeId,
     parent_style: &ComputedStyle,
     sheets: &[&StyleSheet],
+    root_font_size: f32,
     styles: &mut HashMap<NodeId, ComputedStyle>,
 ) {
+    let style = compute_style(document, node, parent_style, sheets, root_font_size, false);
+    styles.insert(node, style.clone());
+
+    for child in document.children(node) {
+        compute_node(document, child, &style, sheets, root_font_size, styles);
+    }
+}
+
+fn compute_style(
+    document: &Document,
+    node: NodeId,
+    parent_style: &ComputedStyle,
+    sheets: &[&StyleSheet],
+    root_font_size: f32,
+    is_root: bool,
+) -> ComputedStyle {
     let Some(data) = document.node(node).map(Node::data) else {
-        return;
+        return ComputedStyle::initial();
     };
 
-    let style = match data {
-        NodeData::Element(element) => {
-            compute_element(document, node, element, parent_style, sheets)
-        }
+    match data {
+        NodeData::Element(element) => compute_element(
+            document,
+            node,
+            element,
+            parent_style,
+            sheets,
+            root_font_size,
+            is_root,
+        ),
         NodeData::Text(_) => {
             let mut style = parent_style.clone();
             style.display = Display::Inline;
@@ -79,12 +139,6 @@ fn compute_node(
         }
         NodeData::Comment(_) => parent_style.clone(),
         NodeData::Doctype(_) | NodeData::Document => ComputedStyle::initial(),
-    };
-
-    styles.insert(node, style.clone());
-
-    for child in document.children(node) {
-        compute_node(document, child, &style, sheets, styles);
     }
 }
 
@@ -94,6 +148,8 @@ fn compute_element(
     element: &Element,
     parent_style: &ComputedStyle,
     sheets: &[&StyleSheet],
+    root_font_size: f32,
+    is_root: bool,
 ) -> ComputedStyle {
     let mut matched = Vec::new();
     let mut order = 0;
@@ -146,19 +202,44 @@ fn compute_element(
     matched.sort_by_key(|(priority, _)| *priority);
 
     let mut style = ComputedStyle::inherited_from(parent_style);
+    let parent_font_size = parent_style.font_size;
+    let mut pending_line_height: Option<LineHeightSpec> = None;
 
     // Custom properties are resolved lazily, so they must all be in place
     // before any `var()` reference is substituted, whatever the source order.
     for (_, declaration) in &matched {
         if matches!(declaration.declaration, Declaration::Custom { .. }) {
-            style.apply(&declaration.declaration);
+            style.apply(
+                &declaration.declaration,
+                parent_font_size,
+                root_font_size,
+                &mut pending_line_height,
+            );
         }
     }
     for (_, declaration) in matched {
         if matches!(declaration.declaration, Declaration::Custom { .. }) {
             continue;
         }
-        style.apply(&declaration.declaration);
+        style.apply(
+            &declaration.declaration,
+            parent_font_size,
+            root_font_size,
+            &mut pending_line_height,
+        );
+    }
+
+    // Relative line-heights use the element's own final font size, so they
+    // cannot be resolved before all declarations have been applied. On the
+    // root element `rem` refers to its own computed size, not the initial one
+    // that `rem` in `font-size` uses.
+    if let Some(spec) = pending_line_height {
+        let rem_reference = if is_root {
+            style.font_size
+        } else {
+            root_font_size
+        };
+        style.line_height = spec.resolve(style.font_size, rem_reference);
     }
     style
 }

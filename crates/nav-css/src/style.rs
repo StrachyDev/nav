@@ -66,6 +66,87 @@ pub enum FontWeight {
     Bold,
 }
 
+/// The computed line height of a box.
+///
+/// Unitless factors stay unitless so they keep scaling with the font size of
+/// descendants. Lengths are absolute pixels once computed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineHeight {
+    /// The user agent's normal line height, currently `font_size * 1.2`.
+    #[default]
+    Normal,
+    /// A multiple of the element's own font size.
+    Number(f32),
+    /// An absolute length in pixels.
+    Px(f32),
+}
+
+impl LineHeight {
+    /// Returns the used line height for `font_size`.
+    pub fn used(self, font_size: f32) -> f32 {
+        match self {
+            Self::Normal => font_size * 1.2,
+            Self::Number(factor) => font_size * factor,
+            Self::Px(value) => value,
+        }
+    }
+}
+
+/// A font size as specified, before relative units are resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FontSizeSpec {
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+    Percent(f32),
+}
+
+impl FontSizeSpec {
+    /// Resolves the size against the parent and root font sizes.
+    ///
+    /// `em` and percentages refer to the parent's computed size, while `rem`
+    /// refers to the root element's computed size (or the initial size when
+    /// the declaration is on the root element itself).
+    fn resolve(self, parent_font_size: f32, root_font_size: f32) -> f32 {
+        let value = match self {
+            Self::Px(value) => value,
+            Self::Em(value) => parent_font_size * value,
+            Self::Rem(value) => root_font_size * value,
+            Self::Percent(percent) => parent_font_size * percent / 100.0,
+        };
+        value.max(0.0)
+    }
+}
+
+/// A line height as specified, before relative lengths are resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LineHeightSpec {
+    Normal,
+    Number(f32),
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+    Percent(f32),
+}
+
+impl LineHeightSpec {
+    /// Resolves the line height against the element's own font size.
+    ///
+    /// `rem` uses the root font size. Lengths and percentages become absolute
+    /// computed lengths so descendants inherit a fixed value, while unitless
+    /// numbers remain factors.
+    pub(crate) fn resolve(self, font_size: f32, root_font_size: f32) -> LineHeight {
+        match self {
+            Self::Normal => LineHeight::Normal,
+            Self::Number(value) => LineHeight::Number(value),
+            Self::Px(value) => LineHeight::Px(value),
+            Self::Em(value) => LineHeight::Px(font_size * value),
+            Self::Rem(value) => LineHeight::Px(root_font_size * value),
+            Self::Percent(percent) => LineHeight::Px(font_size * percent / 100.0),
+        }
+    }
+}
+
 /// The border line style. Only solid borders are painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BorderStyle {
@@ -180,6 +261,7 @@ pub struct ComputedStyle {
     pub background_color: Color,
     pub font_size: f32,
     pub font_weight: FontWeight,
+    pub line_height: LineHeight,
     pub width: Dimension,
     pub height: Dimension,
     pub margin: Edges,
@@ -204,6 +286,7 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
+            line_height: LineHeight::Normal,
             width: Dimension::Auto,
             height: Dimension::Auto,
             margin: Edges::ZERO,
@@ -228,6 +311,7 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
+            line_height: parent.line_height,
             width: Dimension::Auto,
             height: Dimension::Auto,
             margin: Edges::ZERO,
@@ -253,13 +337,22 @@ impl ComputedStyle {
         }
     }
 
-    pub(crate) fn apply(&mut self, declaration: &Declaration) {
+    pub(crate) fn apply(
+        &mut self,
+        declaration: &Declaration,
+        parent_font_size: f32,
+        root_font_size: f32,
+        line_height: &mut Option<LineHeightSpec>,
+    ) {
         match declaration {
             Declaration::Display(value) => self.display = *value,
             Declaration::Color(value) => self.color = *value,
             Declaration::BackgroundColor(value) => self.background_color = *value,
-            Declaration::FontSize(value) => self.font_size = *value,
+            Declaration::FontSize(value) => {
+                self.font_size = value.resolve(parent_font_size, root_font_size);
+            }
             Declaration::FontWeight(value) => self.font_weight = *value,
+            Declaration::LineHeight(value) => *line_height = Some(*value),
             Declaration::Width(value) => self.width = *value,
             Declaration::Height(value) => self.height = *value,
             Declaration::Margin(value) => self.margin = *value,
@@ -297,7 +390,7 @@ impl ComputedStyle {
                     return;
                 };
                 for declaration in crate::stylesheet::parse_declaration_value(name, &resolved) {
-                    self.apply(&declaration);
+                    self.apply(&declaration, parent_font_size, root_font_size, line_height);
                 }
             }
         }
@@ -315,8 +408,9 @@ pub(crate) enum Declaration {
     Display(Display),
     Color(Color),
     BackgroundColor(Color),
-    FontSize(f32),
+    FontSize(FontSizeSpec),
     FontWeight(FontWeight),
+    LineHeight(LineHeightSpec),
     Width(Dimension),
     Height(Dimension),
     Margin(Edges),
