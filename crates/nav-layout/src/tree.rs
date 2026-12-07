@@ -602,8 +602,13 @@ impl LayoutTree {
                 self.layout_inline_box(box_id, inline, out);
             }
             BoxKind::Block => {
+                // A block inside an inline context starts on its own line and
+                // uses the containing block's width, not the inline cursor.
+                if inline.x > inline.start_x || inline.line_height > 0.0 {
+                    inline.wrap();
+                }
                 let containing = Rect {
-                    x: inline.x,
+                    x: inline.start_x,
                     y: inline.y,
                     width: inline.max_width.max(0.0),
                     height: 0.0,

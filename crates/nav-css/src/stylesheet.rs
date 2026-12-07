@@ -21,7 +21,7 @@ blockquote, pre, form, fieldset, hr, table, figure, figcaption {
     display: block;
 }
 
-head, title, meta, link, style, script, template, base {
+head, title, meta, link, style, script, template, base, [hidden] {
     display: none;
 }
 

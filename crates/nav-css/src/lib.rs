@@ -4,9 +4,9 @@
 
 //! Minimal CSS engine for the Nav browser engine.
 //!
-//! The current subset supports type, universal, id, class and descendant
-//! selectors, the cascade, inline `style` attributes, `!important`, and the
-//! properties needed by the first block layout: `display`, `color`,
+//! The current subset supports type, universal, id, class, attribute and
+//! descendant selectors, the cascade, inline `style` attributes, `!important`,
+//! and the properties needed by the first block layout: `display`, `color`,
 //! `background-color`, `font-size`, `font-weight`, `width`, `height`,
 //! `margin` and `padding`. Lengths are expressed in pixels.
 

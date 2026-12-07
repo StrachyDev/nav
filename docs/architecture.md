@@ -154,7 +154,7 @@ Responsabilité actuelle :
 - point d'entrée `StyleSheet::parse(&str)` pour une feuille auteur ;
 - collecte des feuilles de style des éléments `<style>` du document ;
 - analyse d'un attribut `style` ;
-- sélecteurs de type, universel, id, classe et descendant ;
+- sélecteurs de type, universel, id, classe, attribut et descendant ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
   `font-weight`, `margin` et `padding` ;
@@ -166,8 +166,9 @@ Responsabilité actuelle :
 les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de combinateurs autres que descendant, pas de
-pseudo-classes, pas de `@media`, pas de `calc()`, pas de `em`/`rem`/`%`, et pas
-de feuilles externes. Les déclarations et règles non reconnues sont ignorées.
+pseudo-classes, pas d'attributs avec opérateurs autres que `=`, pas de `@media`,
+pas de `calc()`, pas de `em`/`rem`/`%`, et pas de feuilles externes. Les
+déclarations et règles non reconnues sont ignorées.
 
 ### `nav-cli`
 
@@ -531,7 +532,7 @@ Tests présents :
 - collecte d'erreurs de parsing récupérables ;
 - chargement et parsing d'une page via `nav-engine::Page` ;
 - extraction des feuilles `<style>` et des attributs `style` ;
-- sélecteurs de type, universel, id, classe et descendant ;
+- sélecteurs de type, universel, id, classe, attribut et descendant ;
 - cascade par spécificité, ordre de source, `!important` et style inline ;
 - styles par défaut du navigateur et héritage ;
 - valeurs de couleurs, longueurs, marges et remplissages ;
@@ -556,7 +557,7 @@ via `HTML5LIB_TREE_CONSTRUCTION_DIR`.
 
 Tests prévus aux étapes suivantes :
 
-- extension des sélecteurs (combinateurs, pseudo-classes, attributs) ;
+- extension des sélecteurs (combinateurs, pseudo-classes, opérateurs d'attribut) ;
 - golden tests de disposition et de display list ;
 - tests de rendu headless ;
 - tests de propriétés et fuzzing des parseurs ;

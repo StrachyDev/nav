@@ -138,6 +138,43 @@ fn matches_descendant_and_compound_selectors() {
 }
 
 #[test]
+fn matches_attribute_presence_and_value_selectors() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let first = element(&mut document, body, "p", &[("data-role", "primary")]);
+    let second = element(&mut document, body, "p", &[("data-role", "secondary")]);
+    let plain = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p[data-role] { color: green; } p[data-role=\"primary\"] { color: blue; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, first).color, Color::BLUE);
+    assert_eq!(style(&tree, second).color, Color::GREEN);
+    assert_eq!(style(&tree, plain).color, Color::BLACK);
+}
+
+#[test]
+fn hides_elements_with_the_hidden_attribute() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let hidden = element(&mut document, body, "div", &[("hidden", "")]);
+    let visible = element(&mut document, body, "div", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, hidden).display, Display::None);
+    assert_eq!(style(&tree, visible).display, Display::Block);
+
+    let sheets = [StyleSheet::parse("[hidden] { display: block; }")];
+    let overridden = StyleTree::compute(&document, &sheets);
+    assert_eq!(style(&overridden, hidden).display, Display::Block);
+}
+
+#[test]
 fn parses_margin_and_padding_shorthands() {
     let mut document = Document::new();
     let root = document.root();

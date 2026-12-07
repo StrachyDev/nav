@@ -19,8 +19,8 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/descendant, cascade, `!important`, `style` inline, UA stylesheet, `display/color/background-color/font-size/font-weight/width/height/margin/padding`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, effondrement des espaces, wrapping texte et `<br>`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding`.
+- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding, `width`/`height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
@@ -91,6 +91,8 @@ Fait :
   trop longs ;
 - retours à la ligne explicites via `<br>` (y compris `<br><br>` pour une ligne
   vide) ;
+- blocs rencontrés dans un contexte inline : nouvelle ligne et largeur du bloc
+  conteneur, sans décalage horizontal ni chevauchement ;
 - clipping implicite au viewport dans le rasteriseur ;
 - tests de layout dédiés.
 
@@ -162,4 +164,7 @@ HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
 cargo run -p nav-cli -- examples/demo.html
 cargo run -p nav-cli -- examples/demo.html --out /tmp/demo.ppm
 cargo run -p nav-viewer -- examples/demo.html
+
+# Stress test optionnel avec une grosse page locale (fichiers non versionnés) :
+cargo run -p nav-cli -- examples/youtube.html --out /tmp/youtube.ppm
 ```

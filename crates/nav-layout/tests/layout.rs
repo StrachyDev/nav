@@ -219,6 +219,40 @@ fn drops_leading_and_trailing_spaces_at_line_edges() {
 }
 
 #[test]
+fn block_inside_inline_starts_on_its_own_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:200px")],
+    );
+    let prefix = text(&mut document, paragraph, "prefix");
+    let span = element(&mut document, paragraph, "span", &[]);
+    let inner = element(&mut document, span, "div", &[]);
+    let inner_text = text(&mut document, inner, "inner");
+    let suffix = text(&mut document, paragraph, "suffix");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let prefix_box = find_box_for_node(&layout, prefix).expect("prefix");
+    let inner_box = find_box_for_node(&layout, inner).expect("inner");
+    let inner_text_box = find_box_for_node(&layout, inner_text).expect("inner text");
+    let suffix_box = find_box_for_node(&layout, suffix).expect("suffix");
+
+    assert_eq!(inner_box.content().x, 0.0);
+    assert_eq!(inner_box.content().width, 200.0);
+    assert!(inner_box.content().y >= prefix_box.content().y + prefix_box.content().height);
+    assert_eq!(inner_text_box.content().x, 0.0);
+    assert!(suffix_box.content().y >= inner_box.content().y + inner_box.content().height);
+    assert_eq!(suffix_box.content().x, 0.0);
+}
+
+#[test]
 fn wraps_text_inside_a_nested_inline_element() {
     let mut document = Document::new();
     let root = document.root();

@@ -85,6 +85,59 @@ struct CompoundSelector {
     tag: Option<Box<str>>,
     id: Option<Box<str>>,
     classes: Vec<Box<str>>,
+    attributes: Vec<AttributeSelector>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AttributeSelector {
+    name: Box<str>,
+    value: Option<Box<str>>,
+}
+
+impl AttributeSelector {
+    fn parse(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
+        input.parse_nested_block(|input| {
+            let name = input.expect_ident()?.as_ref().into();
+            input.skip_whitespace();
+
+            if input.is_exhausted() {
+                return Ok(Self { name, value: None });
+            }
+
+            input.expect_delim('=')?;
+            input.skip_whitespace();
+
+            let value = match input.next()? {
+                Token::Ident(value) | Token::QuotedString(value) => value.as_ref().into(),
+                _ => return Err(ParseError::unexpected_token()),
+            };
+            input.skip_whitespace();
+            input.expect_exhausted()?;
+
+            Ok(Self {
+                name,
+                value: Some(value),
+            })
+        })
+    }
+
+    fn matches(&self, element: &nav_dom::Element) -> bool {
+        let Some(attribute) = element
+            .attributes()
+            .iter()
+            .find(|attribute| {
+                attribute.namespace().is_empty()
+                    && attribute.name().eq_ignore_ascii_case(&self.name)
+            })
+            .map(|attribute| attribute.value())
+        else {
+            return false;
+        };
+
+        self.value
+            .as_deref()
+            .is_none_or(|expected| attribute == expected)
+    }
 }
 
 impl CompoundSelector {
@@ -113,6 +166,10 @@ impl CompoundSelector {
                     }
                     seen = true;
                 }
+                Ok(Token::SquareBracketBlock) => {
+                    compound.attributes.push(AttributeSelector::parse(input)?);
+                    seen = true;
+                }
                 Ok(_) => return Err(ParseError::unexpected_token()),
                 Err(_) => break,
             }
@@ -133,8 +190,9 @@ impl CompoundSelector {
         if self.id.is_some() {
             specificity += ID_SPECIFICITY;
         }
+        let class_like = self.classes.len().saturating_add(self.attributes.len());
         specificity.saturating_add(
-            CLASS_SPECIFICITY.saturating_mul(u32::try_from(self.classes.len()).unwrap_or(u32::MAX)),
+            CLASS_SPECIFICITY.saturating_mul(u32::try_from(class_like).unwrap_or(u32::MAX)),
         )
     }
 
@@ -165,6 +223,12 @@ impl CompoundSelector {
                     .any(|candidate| candidate == class.as_ref())
             });
             if !has_class {
+                return false;
+            }
+        }
+
+        for attribute in &self.attributes {
+            if !attribute.matches(element) {
                 return false;
             }
         }
