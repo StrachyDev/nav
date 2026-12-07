@@ -61,6 +61,10 @@ impl LayoutBox {
         self.style.border_color
     }
 
+    pub fn overflow(&self) -> nav_css::Overflow {
+        self.style.overflow
+    }
+
     pub fn margin(&self) -> Edges {
         self.margin
     }
@@ -103,6 +107,17 @@ impl LayoutBox {
             y: self.content.y - self.padding.top - self.border.top,
             width: self.content.width + self.padding.horizontal() + self.border.horizontal(),
             height: self.content.height + self.padding.vertical() + self.border.vertical(),
+        }
+    }
+
+    /// The padding box rectangle (content + padding), used as the overflow clip.
+    pub fn padding_box(&self) -> Rect {
+        let border = self.border_box();
+        Rect {
+            x: border.x + self.border.left,
+            y: border.y + self.border.top,
+            width: (border.width - self.border.horizontal()).max(0.0),
+            height: (border.height - self.border.vertical()).max(0.0),
         }
     }
 

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, StyleSheet,
+    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow, StyleSheet,
     StyleTree, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
@@ -275,6 +275,21 @@ fn border_style_none_hides_the_border() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, div).border_edges(), Edges::ZERO);
+}
+
+#[test]
+fn parses_overflow() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let hidden = element(&mut document, body, "div", &[("class", "hidden")]);
+    let visible = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse("div.hidden { overflow: hidden; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, hidden).overflow, Overflow::Hidden);
+    assert_eq!(style(&tree, visible).overflow, Overflow::Visible);
 }
 
 #[test]

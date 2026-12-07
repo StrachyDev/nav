@@ -19,7 +19,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border`, couleurs `rgb()`/`rgba()`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow`, couleurs `rgb()`/`rgba()`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -103,7 +103,7 @@ ne produit plus de boîte dépassant la largeur du viewport après le correctif
 bloc-dans-inline ; les éléments `hidden` sont absents de l'arbre de layout.
 
 Reste hors périmètre pour l'instant : fonds inline répétés sur chaque ligne,
-`white-space`, `overflow`, largeur des glyphes réelle.
+`white-space`, largeur des glyphes réelle.
 
 ### 3. Étendre CSS/layout (petits incréments)
 
@@ -111,7 +111,6 @@ Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
 - `box-sizing` (ou documenter clairement le modèle actuel content-box).
-- `overflow: hidden` (au moins pour le clipping).
 - `text-align: left/center/right` simple.
 
 Fait :
@@ -121,7 +120,9 @@ Fait :
   bornés à l'espace disponible ;
 - bordures `solid` simples (`border`, `border-width`, `border-style`,
   `border-color`), prises en compte dans les boîtes de layout et peintes par
-  `nav-paint`.
+  `nav-paint` ;
+- `overflow: hidden` : clip des descendants et du contenu à la padding box,
+  appliqué dans la display list puis au raster.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 
@@ -155,7 +156,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 
 - Texte bitmap 5x7 ASCII uniquement (pas d’UTF-8 glyphes réels, pas de shaping/bidi/ligatures).
 - Mesure texte heuristique (`font_size * 0.6`) ; wrapping basique mais espaces effondrés.
-- Clipping limité au viewport (pas de propriété `overflow`, pas de découpe à la content box).
+- Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
 - Pas d’images, media queries, ni de feuilles externes ; styles de bordure limités à `solid` ; pourcentages limités à `width`.

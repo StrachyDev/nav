@@ -71,6 +71,14 @@ pub enum BorderStyle {
     Solid,
 }
 
+/// How content overflowing a box is handled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+}
+
 /// Four physical edges, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
@@ -136,6 +144,7 @@ pub struct ComputedStyle {
     pub border_width: Edges,
     pub border_style: BorderStyle,
     pub border_color: Color,
+    pub overflow: Overflow,
 }
 
 impl ComputedStyle {
@@ -154,6 +163,7 @@ impl ComputedStyle {
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
+            overflow: Overflow::Visible,
         }
     }
 
@@ -172,6 +182,7 @@ impl ComputedStyle {
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
+            overflow: Overflow::Visible,
         }
     }
 
@@ -215,6 +226,7 @@ impl ComputedStyle {
             Declaration::BorderWidth(value) => self.border_width = *value,
             Declaration::BorderStyle(value) => self.border_style = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
+            Declaration::Overflow(value) => self.overflow = *value,
         }
     }
 }
@@ -252,4 +264,5 @@ pub(crate) enum Declaration {
     BorderWidth(Edges),
     BorderStyle(BorderStyle),
     BorderColor(Color),
+    Overflow(Overflow),
 }

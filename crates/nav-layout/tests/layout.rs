@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use nav_css::{StyleSheet, StyleTree};
+use nav_css::{Overflow, StyleSheet, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{Edges, LayoutTree};
 
@@ -127,6 +127,38 @@ fn applies_border_to_block_metrics() {
     assert_eq!(margin.x, 0.0);
     assert_eq!(margin.y, 0.0);
     assert_eq!(margin.width, 200.0);
+}
+
+#[test]
+fn exposes_overflow_and_padding_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:100px;height:50px;padding:5px;border:2px solid #000000;overflow:hidden",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let div_box = find_box_for_node(&layout, div).expect("div box");
+    assert_eq!(div_box.overflow(), Overflow::Hidden);
+    assert_eq!(
+        div_box.padding_box(),
+        nav_layout::Rect {
+            x: 2.0,
+            y: 2.0,
+            width: 110.0,
+            height: 60.0,
+        }
+    );
 }
 
 #[test]

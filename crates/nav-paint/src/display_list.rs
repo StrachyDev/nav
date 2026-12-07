@@ -2,14 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use nav_css::Color;
+use nav_css::{Color, Overflow};
 use nav_layout::{LayoutBox, LayoutTree, Rect};
 
 /// A display item to paint.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
     /// Fill a rectangle with a solid color.
-    FillRect { rect: Rect, color: Color },
+    FillRect {
+        rect: Rect,
+        color: Color,
+        clip: Option<Rect>,
+    },
     /// Draw text at a position.
     Text {
         x: f32,
@@ -17,6 +21,7 @@ pub enum DisplayItem {
         text: String,
         color: Color,
         font_size: f32,
+        clip: Option<Rect>,
     },
 }
 
@@ -44,36 +49,63 @@ impl DisplayList {
 pub fn build_display_list(layout: &LayoutTree) -> DisplayList {
     let mut list = DisplayList::new();
     if let Some(root) = layout.root() {
-        paint_box(layout, root, &mut list);
+        paint_box(layout, root, &mut list, None);
     }
     list
 }
 
-fn paint_box(layout: &LayoutTree, id: nav_layout::BoxId, list: &mut DisplayList) {
+fn paint_box(
+    layout: &LayoutTree,
+    id: nav_layout::BoxId,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+) {
     let Some(layout_box) = layout.get(id) else {
         return;
     };
 
-    paint_background(layout_box, list);
-    paint_border(layout_box, list);
-    paint_text(layout_box, list);
+    paint_background(layout_box, list, clip);
+    paint_border(layout_box, list, clip);
+
+    let content_clip = if layout_box.overflow() == Overflow::Hidden {
+        intersect_clip(clip, layout_box.padding_box())
+    } else {
+        clip
+    };
+    paint_text(layout_box, list, content_clip);
 
     for &child in layout_box.children() {
-        paint_box(layout, child, list);
+        paint_box(layout, child, list, content_clip);
     }
 }
 
-fn paint_background(layout_box: &LayoutBox, list: &mut DisplayList) {
+fn intersect_clip(parent: Option<Rect>, rect: Rect) -> Option<Rect> {
+    let Some(parent) = parent else {
+        return Some(rect);
+    };
+    let x = parent.x.max(rect.x);
+    let y = parent.y.max(rect.y);
+    let right = (parent.x + parent.width).min(rect.x + rect.width);
+    let bottom = (parent.y + parent.height).min(rect.y + rect.height);
+    Some(Rect {
+        x,
+        y,
+        width: (right - x).max(0.0),
+        height: (bottom - y).max(0.0),
+    })
+}
+
+fn paint_background(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
     let color = layout_box_background(layout_box);
     if color.alpha == 0 {
         return;
     }
-    // Paint background over the border box (content + padding).
+    // Paint background over the border box (content + padding + borders).
     let rect = layout_box.border_box();
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    list.push(DisplayItem::FillRect { rect, color });
+    list.push(DisplayItem::FillRect { rect, color, clip });
 }
 
 fn layout_box_background(layout_box: &LayoutBox) -> Color {
@@ -82,7 +114,7 @@ fn layout_box_background(layout_box: &LayoutBox) -> Color {
     layout_box.background_color()
 }
 
-fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList) {
+fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
     let border = layout_box.border();
     if border.top <= 0.0 && border.right <= 0.0 && border.bottom <= 0.0 && border.left <= 0.0 {
         return;
@@ -98,7 +130,7 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList) {
 
     let middle_height = (rect.height - border.top - border.bottom).max(0.0);
     let middle_y = rect.y + border.top;
-    push_rect(list, rect.x, rect.y, rect.width, border.top, color);
+    push_rect(list, rect.x, rect.y, rect.width, border.top, color, clip);
     push_rect(
         list,
         rect.x,
@@ -106,8 +138,17 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList) {
         rect.width,
         border.bottom,
         color,
+        clip,
     );
-    push_rect(list, rect.x, middle_y, border.left, middle_height, color);
+    push_rect(
+        list,
+        rect.x,
+        middle_y,
+        border.left,
+        middle_height,
+        color,
+        clip,
+    );
     push_rect(
         list,
         rect.x + rect.width - border.right,
@@ -115,10 +156,19 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList) {
         border.right,
         middle_height,
         color,
+        clip,
     );
 }
 
-fn push_rect(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, color: Color) {
+fn push_rect(
+    list: &mut DisplayList,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    color: Color,
+    clip: Option<Rect>,
+) {
     if width <= 0.0 || height <= 0.0 {
         return;
     }
@@ -130,10 +180,11 @@ fn push_rect(list: &mut DisplayList, x: f32, y: f32, width: f32, height: f32, co
             height,
         },
         color,
+        clip,
     });
 }
 
-fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList) {
+fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
     let Some(text) = layout_box.text() else {
         return;
     };
@@ -145,5 +196,6 @@ fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList) {
         text: text.to_owned(),
         color,
         font_size: layout_box.font_size(),
+        clip,
     });
 }

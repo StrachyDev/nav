@@ -47,13 +47,38 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
+        self.fill_rect_clipped(x, y, width, height, color, None);
+    }
+
+    fn fill_rect_clipped(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        color: Color,
+        clip: Option<nav_layout::Rect>,
+    ) {
         if color.alpha == 0 || width <= 0 || height <= 0 {
             return;
         }
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = ((x + width).max(0) as u32).min(self.width);
-        let y1 = ((y + height).max(0) as u32).min(self.height);
+        let mut x0 = x;
+        let mut y0 = y;
+        let mut x1 = x + width;
+        let mut y1 = y + height;
+        if let Some(clip) = clip {
+            x0 = x0.max(clip.x.floor() as i32);
+            y0 = y0.max(clip.y.floor() as i32);
+            x1 = x1.min((clip.x + clip.width).ceil() as i32);
+            y1 = y1.min((clip.y + clip.height).ceil() as i32);
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let x0 = x0.max(0) as u32;
+        let y0 = y0.max(0) as u32;
+        let x1 = (x1.max(0) as u32).min(self.width);
+        let y1 = (y1.max(0) as u32).min(self.height);
         for py in y0..y1 {
             for px in x0..x1 {
                 self.blend_pixel(px, py, color);
@@ -61,7 +86,15 @@ impl Canvas {
         }
     }
 
-    pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, font_size: f32) {
+    pub fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: Color,
+        font_size: f32,
+        clip: Option<nav_layout::Rect>,
+    ) {
         if color.alpha == 0 || font_size <= 0.0 {
             return;
         }
@@ -89,7 +122,14 @@ impl Canvas {
                         .round() as i32;
                     let py1 = (y as f32 + (row as f32 + 1.0) * glyph_h / font::GLYPH_HEIGHT as f32)
                         .round() as i32;
-                    self.fill_rect(px0, py0, (px1 - px0).max(1), (py1 - py0).max(1), color);
+                    self.fill_rect_clipped(
+                        px0,
+                        py0,
+                        (px1 - px0).max(1),
+                        (py1 - py0).max(1),
+                        color,
+                        clip,
+                    );
                 }
             }
             cursor_x += advance;
@@ -159,13 +199,15 @@ pub fn render_to_canvas_scrolled(
     let scroll_y = scroll_y.round() as i32;
     for item in list.items() {
         match item {
-            DisplayItem::FillRect { rect, color } => {
-                canvas.fill_rect(
+            DisplayItem::FillRect { rect, color, clip } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                canvas.fill_rect_clipped(
                     rect.x.floor() as i32,
                     rect.y.floor() as i32 - scroll_y,
                     rect.width.ceil() as i32,
                     rect.height.ceil() as i32,
                     *color,
+                    clip,
                 );
             }
             DisplayItem::Text {
@@ -174,16 +216,26 @@ pub fn render_to_canvas_scrolled(
                 text,
                 color,
                 font_size,
+                clip,
             } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
                 canvas.draw_text(
                     x.round() as i32,
                     y.round() as i32 - scroll_y,
                     text,
                     *color,
                     *font_size,
+                    clip,
                 );
             }
         }
     }
     canvas
+}
+
+fn shift_rect(rect: nav_layout::Rect, dy: i32) -> nav_layout::Rect {
+    nav_layout::Rect {
+        y: rect.y + dy as f32,
+        ..rect
+    }
 }

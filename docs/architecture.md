@@ -157,7 +157,8 @@ Responsabilité actuelle :
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `width`, `height`, `margin`, `padding` et `border` ;
+  `font-weight`, `width`, `height`, `margin`, `padding`, `border` et
+  `overflow` ;
 - valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
   hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
@@ -217,14 +218,15 @@ Responsabilité actuelle :
 - construction d'une display list à partir de l'arbre de disposition ;
 - peinture des fonds (`background-color`) sur la border box ;
 - peinture des bordures `solid` sur les quatre côtés ;
+- clipping des descendants à la padding box pour `overflow: hidden` ;
 - peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
 Limites volontaires : pas de vraie police/shaping, pas d'images, pas de style
-de bordure autre que `solid`, pas de clipping à la boîte de contenu
-(`overflow`), pas de blending complexe au-delà de l'alpha simple, pas de rendu
+de bordure autre que `solid`, `scroll`/`auto` traités comme `hidden` sans barres
+de défilement, pas de blending complexe au-delà de l'alpha simple, pas de rendu
 GPU/fenêtre.
 
 ### Dépendances actuelles
@@ -630,10 +632,10 @@ celles des dépendances actuelles et futures sont documentées dans
 
 ## Prochaines étapes recommandées
 
-1. Rendre le flux inline plus robuste (espaces, hauteur de ligne, boîtes
-   imbriquées) et ajouter le clipping au viewport.
-2. Étendre CSS, layout et paint par petits incréments : `overflow`,
-   `text-align`, `box-sizing`.
+1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
+   `white-space`, mesure réelle des glyphes.
+2. Étendre CSS, layout et paint par petits incréments : `text-align`,
+   `box-sizing`.
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.
 4. Étudier `wgpu` dans un spike isolé.

@@ -140,6 +140,39 @@ fn renders_solid_border_edges() {
 }
 
 #[test]
+fn clips_children_with_overflow_hidden() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let clip = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:20px;overflow:hidden")],
+    );
+    let _child = element(
+        &mut document,
+        clip,
+        "div",
+        &[("style", "height:100px;background-color:#ff0000")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 50.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 50, 50, Color::WHITE);
+
+    let pixel = |x: usize, y: usize| {
+        let offset = (y * canvas.width() as usize + x) * 4;
+        &canvas.pixels()[offset..offset + 4]
+    };
+
+    assert_eq!(pixel(5, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(5, 30), [255, 255, 255, 255]);
+}
+
+#[test]
 fn clips_background_to_the_viewport() {
     let mut document = Document::new();
     let root = document.root();

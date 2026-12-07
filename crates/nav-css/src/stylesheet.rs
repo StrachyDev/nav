@@ -12,7 +12,9 @@ use cssparser::{
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::Selector;
-use crate::style::{BorderStyle, Color, Declaration, Dimension, Display, Edges, FontWeight};
+use crate::style::{
+    BorderStyle, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
+};
 
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6,
@@ -279,6 +281,8 @@ fn parse_declaration(
         vec![Declaration::BorderStyle(parse_border_style(input)?)]
     } else if name.eq_ignore_ascii_case("border-color") {
         vec![Declaration::BorderColor(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("overflow") {
+        vec![Declaration::Overflow(parse_overflow(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -549,6 +553,15 @@ fn parse_border_style(input: &mut Parser<'_>) -> Result<BorderStyle, ParseError<
     match name.as_str() {
         "none" | "hidden" => Ok(BorderStyle::None),
         "solid" => Ok(BorderStyle::Solid),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_overflow(input: &mut Parser<'_>) -> Result<Overflow, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "visible" => Ok(Overflow::Visible),
+        "hidden" | "scroll" | "auto" => Ok(Overflow::Hidden),
         _ => Err(ParseError::unexpected_token()),
     }
 }

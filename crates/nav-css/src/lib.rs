@@ -8,14 +8,16 @@
 //! descendant selectors, the cascade, inline `style` attributes, `!important`,
 //! and the properties needed by the first block layout: `display`, `color`,
 //! `background-color`, `font-size`, `font-weight`, `width`, `height`,
-//! `margin`, `padding` and simple solid `border`s. Lengths are expressed in
-//! pixels, with percentages supported for `width`.
+//! `margin`, `padding`, simple solid `border`s and `overflow`. Lengths are
+//! expressed in pixels, with percentages supported for `width`.
 
 mod selector;
 mod style;
 mod stylesheet;
 mod tree;
 
-pub use style::{BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight};
+pub use style::{
+    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
+};
 pub use stylesheet::{StyleSheet, stylesheets_from_document};
 pub use tree::StyleTree;
