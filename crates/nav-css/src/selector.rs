@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use cssparser::{ParseError, Parser, Token};
+use cssparser::{ParseError, Parser, Token, parse_nth};
 use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 const ID_SPECIFICITY: u32 = 1 << 20;
@@ -126,11 +126,16 @@ struct CompoundSelector {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PseudoClass {
     Root,
+    Empty,
     FirstChild,
     LastChild,
     OnlyChild,
     FirstOfType,
     LastOfType,
+    NthChild(i32, i32),
+    NthLastChild(i32, i32),
+    NthOfType(i32, i32),
+    NthLastOfType(i32, i32),
     Not(Box<CompoundSelector>),
     Never,
 }
@@ -139,6 +144,7 @@ impl PseudoClass {
     fn parse_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "root" => Self::Root,
+            "empty" => Self::Empty,
             "first-child" => Self::FirstChild,
             "last-child" => Self::LastChild,
             "only-child" => Self::OnlyChild,
@@ -162,6 +168,12 @@ impl PseudoClass {
                 .and_then(Node::parent)
                 .and_then(|parent| document.node(parent))
                 .is_some_and(|parent| matches!(parent.data(), NodeData::Document)),
+            Self::Empty => document.children(node).all(|child| {
+                !matches!(
+                    document.node(child).map(Node::data),
+                    Some(NodeData::Element(_) | NodeData::Text(_))
+                )
+            }),
             Self::FirstChild => is_child_at_edge(document, node, Edge::First),
             Self::LastChild => is_child_at_edge(document, node, Edge::Last),
             Self::OnlyChild => {
@@ -170,10 +182,69 @@ impl PseudoClass {
             }
             Self::FirstOfType => is_type_at_edge(document, node, Edge::First),
             Self::LastOfType => is_type_at_edge(document, node, Edge::Last),
+            Self::NthChild(a, b) => {
+                nth_matches(*a, *b, sibling_position(document, node, false, false))
+            }
+            Self::NthLastChild(a, b) => {
+                nth_matches(*a, *b, sibling_position(document, node, false, true))
+            }
+            Self::NthOfType(a, b) => {
+                nth_matches(*a, *b, sibling_position(document, node, true, false))
+            }
+            Self::NthLastOfType(a, b) => {
+                nth_matches(*a, *b, sibling_position(document, node, true, true))
+            }
             Self::Not(inner) => !inner.matches(document, node),
             Self::Never => false,
         }
     }
+}
+
+/// Returns the 1-based position of `node` among its element siblings, optionally
+/// restricted to siblings of the same type and counted from the end.
+fn sibling_position(
+    document: &Document,
+    node: NodeId,
+    of_type: bool,
+    from_end: bool,
+) -> Option<i32> {
+    let element = element_data(document, node)?;
+    let parent = document.node(node).and_then(Node::parent)?;
+    let mut total = 0;
+    let mut position = None;
+    for child in document.children(parent) {
+        let Some(candidate) = element_data(document, child) else {
+            continue;
+        };
+        if of_type
+            && !(candidate.name().eq_ignore_ascii_case(element.name())
+                && candidate.namespace() == element.namespace())
+        {
+            continue;
+        }
+        total += 1;
+        if child == node {
+            position = Some(total);
+        }
+    }
+    let position = position?;
+    Some(if from_end {
+        total - position + 1
+    } else {
+        position
+    })
+}
+
+/// Returns whether `index` equals `a * n + b` for some `n >= 0`.
+fn nth_matches(a: i32, b: i32, index: Option<i32>) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    if a == 0 {
+        return index == b;
+    }
+    let difference = index - b;
+    difference % a == 0 && difference / a >= 0
 }
 
 #[derive(Clone, Copy)]
@@ -343,8 +414,28 @@ impl CompoundSelector {
                 })?;
                 Ok(PseudoClass::Not(Box::new(inner)))
             }
-            // Unknown functional pseudo-class: let the parser skip the block.
-            Token::Function(_) => Ok(PseudoClass::Never),
+            Token::Function(name) => {
+                let name = name.to_ascii_lowercase();
+                let is_nth = matches!(
+                    name.as_str(),
+                    "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type"
+                );
+                if !is_nth {
+                    // Unknown functional pseudo-class: let the parser skip it.
+                    return Ok(PseudoClass::Never);
+                }
+                let (a, b) = input.parse_nested_block(|input| {
+                    let (a, b) = parse_nth(input)?;
+                    input.expect_exhausted()?;
+                    Ok((a, b))
+                })?;
+                Ok(match name.as_str() {
+                    "nth-child" => PseudoClass::NthChild(a, b),
+                    "nth-last-child" => PseudoClass::NthLastChild(a, b),
+                    "nth-of-type" => PseudoClass::NthOfType(a, b),
+                    _ => PseudoClass::NthLastOfType(a, b),
+                })
+            }
             // Pseudo-element (`::before`): its name must be consumed.
             Token::Colon => {
                 match input.next_including_whitespace()? {

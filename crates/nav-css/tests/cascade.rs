@@ -629,3 +629,81 @@ fn pseudo_class_specificity_counts_negated_selector() {
 
     assert_eq!(style(&tree, paragraph).color, Color::GREEN);
 }
+
+#[test]
+fn matches_empty_pseudo_class() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let empty = element(&mut document, body, "div", &[("class", "target")]);
+    let holder = element(&mut document, body, "div", &[]);
+    let with_text = element(&mut document, holder, "span", &[("class", "target")]);
+    text(&mut document, with_text, " ");
+    let comment = document.create_comment("note");
+    document
+        .append_child(holder, comment)
+        .expect("append comment");
+    let with_comment = element(&mut document, holder, "span", &[("class", "target")]);
+    document
+        .append_child(with_comment, comment)
+        .expect("move comment");
+    let sheets = [StyleSheet::parse(".target:empty { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, empty).color, Color::RED);
+    assert_eq!(style(&tree, with_text).color, Color::BLACK);
+    assert_eq!(style(&tree, with_comment).color, Color::RED);
+}
+
+#[test]
+fn matches_nth_child_formulas() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let items: Vec<NodeId> = (0..5)
+        .map(|_| element(&mut document, body, "div", &[]))
+        .collect();
+    let sheets = [StyleSheet::parse(
+        "div:nth-child(odd) { color: red; } \
+         div:nth-child(2) { background-color: blue; } \
+         div:nth-child(-n+2) { border-color: green; } \
+         div:nth-last-child(1) { background-color: black; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, items[0]).color, Color::RED);
+    assert_eq!(style(&tree, items[0]).border_color, Color::GREEN);
+    assert_eq!(style(&tree, items[1]).background_color, Color::BLUE);
+    assert_eq!(style(&tree, items[1]).border_color, Color::GREEN);
+    assert_eq!(style(&tree, items[2]).color, Color::RED);
+    assert_eq!(style(&tree, items[2]).border_color, Color::BLACK);
+    assert_eq!(style(&tree, items[3]).color, Color::BLACK);
+    assert_eq!(style(&tree, items[4]).color, Color::RED);
+    assert_eq!(style(&tree, items[4]).background_color, Color::BLACK);
+}
+
+#[test]
+fn matches_nth_of_type_formulas() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div1 = element(&mut document, body, "div", &[]);
+    let span1 = element(&mut document, body, "span", &[]);
+    let div2 = element(&mut document, body, "div", &[]);
+    let span2 = element(&mut document, body, "span", &[]);
+    let div3 = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div:nth-of-type(2) { color: red; } \
+         span:nth-last-of-type(1) { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, div1).color, Color::BLACK);
+    assert_eq!(style(&tree, div2).color, Color::RED);
+    assert_eq!(style(&tree, div3).color, Color::BLACK);
+    assert_eq!(style(&tree, span1).color, Color::BLACK);
+    assert_eq!(style(&tree, span2).color, Color::GREEN);
+}

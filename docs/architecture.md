@@ -157,8 +157,10 @@ Responsabilité actuelle :
   `<link rel="stylesheet">` locaux du document ;
 - analyse d'un attribut `style` ;
 - sélecteurs de type, universel, id, classe, attribut et descendant ;
-- pseudo-classes `:root`, `:first-child`, `:last-child`, `:only-child`,
-  `:first-of-type`, `:last-of-type` et `:not(...)` (argument limité à un
+- pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
+  `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`,
+  `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` (notation
+  *An+B* via `cssparser::parse_nth`) et `:not(...)` (argument limité à un
   composé simple) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
