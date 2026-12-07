@@ -1083,7 +1083,13 @@ impl LayoutTree {
         let available = (containing.width - margin.horizontal()).max(0.0);
         let content_available = (available - extra_h).max(0.0);
         let specified_w = style.width.resolve(containing.width);
-        let specified_h = style.height.resolve(containing.height);
+        // Percentage heights are resolved against an indefinite containing
+        // height in the current layout, so replaced boxes treat them as auto
+        // and keep their intrinsic ratio instead of collapsing to zero.
+        let specified_h = match style.height {
+            Dimension::Percent(_) => None,
+            _ => style.height.resolve(containing.height),
+        };
         let mut width = match specified_w {
             Some(value) => match style.box_sizing {
                 BoxSizing::ContentBox => value.max(0.0),

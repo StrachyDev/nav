@@ -817,3 +817,36 @@ fn images_participate_in_line_height() {
 
     assert!(p_box.content().height >= 30.0);
 }
+
+#[test]
+fn percent_sized_images_keep_their_intrinsic_ratio() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:100px")],
+    );
+    let img = element(
+        &mut document,
+        p,
+        "img",
+        &[("style", "display:block;width:100%;height:100%")],
+    );
+    let image = Arc::new(ImageData {
+        width: 10,
+        height: 5,
+        pixels: Arc::from(vec![0u8; 10 * 5 * 4]),
+    });
+    let images = HashMap::from([(img, image)]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 800.0, &images);
+    let image_box = find_box_for_node(&layout, img).expect("image box");
+
+    assert_eq!(image_box.content().width, 100.0);
+    assert_eq!(image_box.content().height, 50.0);
+}

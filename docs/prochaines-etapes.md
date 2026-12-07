@@ -172,7 +172,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
-- Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`.
+- Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 
