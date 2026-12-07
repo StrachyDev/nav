@@ -47,6 +47,7 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   └── nav-viewer/             # viewer fenêtré minimal (winit + softbuffer)
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/licences.md            # synthèse des obligations de licence
+├── examples/cafe-orbit/        # page de démonstration dense, sans JavaScript
 ├── scripts/check.sh            # vérification locale complète
 └── VISION.md                   # vision du projet
 ```
