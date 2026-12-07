@@ -13,7 +13,8 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::Selector;
 use crate::style::{
-    BorderStyle, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow, TextAlign,
+    BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
+    TextAlign,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -285,6 +286,8 @@ fn parse_declaration(
         vec![Declaration::Overflow(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("text-align") {
         vec![Declaration::TextAlign(parse_text_align(input)?)]
+    } else if name.eq_ignore_ascii_case("box-sizing") {
+        vec![Declaration::BoxSizing(parse_box_sizing(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -574,6 +577,15 @@ fn parse_text_align(input: &mut Parser<'_>) -> Result<TextAlign, ParseError<()>>
         "left" | "start" | "justify" => Ok(TextAlign::Left),
         "center" => Ok(TextAlign::Center),
         "right" | "end" => Ok(TextAlign::Right),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_box_sizing(input: &mut Parser<'_>) -> Result<BoxSizing, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "content-box" => Ok(BoxSizing::ContentBox),
+        "border-box" => Ok(BoxSizing::BorderBox),
         _ => Err(ParseError::unexpected_token()),
     }
 }

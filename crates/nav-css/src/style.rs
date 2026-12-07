@@ -88,6 +88,14 @@ pub enum TextAlign {
     Right,
 }
 
+/// Whether `width` refers to the content box or the border box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxSizing {
+    #[default]
+    ContentBox,
+    BorderBox,
+}
+
 /// Four physical edges, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
@@ -155,6 +163,7 @@ pub struct ComputedStyle {
     pub border_color: Color,
     pub overflow: Overflow,
     pub text_align: TextAlign,
+    pub box_sizing: BoxSizing,
 }
 
 impl ComputedStyle {
@@ -175,6 +184,7 @@ impl ComputedStyle {
             border_color: Color::BLACK,
             overflow: Overflow::Visible,
             text_align: TextAlign::Left,
+            box_sizing: BoxSizing::ContentBox,
         }
     }
 
@@ -195,6 +205,7 @@ impl ComputedStyle {
             border_color: Color::BLACK,
             overflow: Overflow::Visible,
             text_align: parent.text_align,
+            box_sizing: BoxSizing::ContentBox,
         }
     }
 
@@ -240,6 +251,7 @@ impl ComputedStyle {
             Declaration::BorderColor(value) => self.border_color = *value,
             Declaration::Overflow(value) => self.overflow = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
+            Declaration::BoxSizing(value) => self.box_sizing = *value,
         }
     }
 }
@@ -279,4 +291,5 @@ pub(crate) enum Declaration {
     BorderColor(Color),
     Overflow(Overflow),
     TextAlign(TextAlign),
+    BoxSizing(BoxSizing),
 }

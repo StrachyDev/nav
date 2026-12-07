@@ -201,6 +201,40 @@ fn centers_and_right_aligns_inline_text() {
 }
 
 #[test]
+fn applies_box_sizing_to_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let content_box = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;padding:10px;border:5px solid #000000")],
+    );
+    let border_box = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:100px;box-sizing:border-box;padding:10px;border:5px solid #000000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let content = find_box_for_node(&layout, content_box).expect("content box");
+    assert_eq!(content.content().width, 100.0);
+    assert_eq!(content.border_box().width, 130.0);
+
+    let border = find_box_for_node(&layout, border_box).expect("border box");
+    assert_eq!(border.content().width, 70.0);
+    assert_eq!(border.border_box().width, 100.0);
+}
+
+#[test]
 fn resolves_percentage_width_against_containing_block() {
     let mut document = Document::new();
     let root = document.root();

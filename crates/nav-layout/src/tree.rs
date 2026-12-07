@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use nav_css::{ComputedStyle, Dimension, Display, StyleTree, TextAlign};
+use nav_css::{BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign};
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 
 use crate::geometry::{Edges, Rect};
@@ -384,12 +384,18 @@ impl LayoutTree {
             left: border.left,
         };
 
-        let available =
-            (containing.width - margin.horizontal() - border.horizontal() - padding.horizontal())
-                .max(0.0);
+        let available = (containing.width - margin.horizontal()).max(0.0);
+        let extra = border.horizontal() + padding.horizontal();
+        let content_available = (available - extra).max(0.0);
         let width = match style.width.resolve(containing.width) {
-            Some(value) => value.max(0.0).min(available),
-            None => available,
+            Some(value) => {
+                let content = match style.box_sizing {
+                    BoxSizing::ContentBox => value.max(0.0),
+                    BoxSizing::BorderBox => (value - extra).max(0.0),
+                };
+                content.min(content_available)
+            }
+            None => content_available,
         };
 
         let b = &mut self.boxes[box_id.index()];

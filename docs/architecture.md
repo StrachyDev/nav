@@ -158,7 +158,7 @@ Responsabilité actuelle :
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
   `font-weight`, `width`, `height`, `margin`, `padding`, `border`,
-  `overflow` et `text-align` ;
+  `overflow`, `text-align` et `box-sizing` ;
 - valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
   hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
@@ -204,6 +204,7 @@ Responsabilité actuelle :
 - contexte de mise en ligne partagé par les boîtes inline imbriquées, avec
   marges/remplissages/bordures horizontaux ;
 - alignement horizontal des lignes inline (`text-align`) dans chaque bloc ;
+- modèle `content-box` par défaut et `border-box` via `box-sizing` ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
@@ -635,7 +636,8 @@ celles des dépendances actuelles et futures sont documentées dans
 
 1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
    `white-space`, mesure réelle des glyphes.
-2. Étendre CSS, layout et paint par petits incréments : `box-sizing`.
+2. Poursuivre les petits incréments CSS/layout/paint au besoin
+   (`white-space`, `vertical-align`, etc.).
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.
 4. Étudier `wgpu` dans un spike isolé.

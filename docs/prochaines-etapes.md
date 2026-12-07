@@ -110,7 +110,7 @@ Reste hors périmètre pour l'instant : fonds inline répétés sur chaque ligne
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `box-sizing` (ou documenter clairement le modèle actuel content-box).
+- `white-space` et `vertical-align` simples.
 
 Fait :
 - couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
@@ -123,7 +123,9 @@ Fait :
 - `overflow: hidden` : clip des descendants et du contenu à la padding box,
   appliqué dans la display list puis au raster ;
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
-  hérité et appliqué au layout.
+  hérité et appliqué au layout ;
+- `box-sizing: content-box | border-box` : `width` désigne la content box ou la
+  border box, les largeurs restant bornées à l'espace disponible.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 

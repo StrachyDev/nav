@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow, StyleSheet,
-    StyleTree, TextAlign, stylesheets_from_document,
+    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
+    StyleSheet, StyleTree, TextAlign, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -290,6 +290,24 @@ fn parses_overflow() {
 
     assert_eq!(style(&tree, hidden).overflow, Overflow::Hidden);
     assert_eq!(style(&tree, visible).overflow, Overflow::Visible);
+}
+
+#[test]
+fn parses_box_sizing() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let border_box = element(&mut document, body, "div", &[]);
+    let content_box = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { box-sizing: border-box; } p { box-sizing: content-box; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, border_box).box_sizing, BoxSizing::BorderBox);
+    assert_eq!(style(&tree, content_box).box_sizing, BoxSizing::ContentBox);
+    assert_eq!(style(&tree, body).box_sizing, BoxSizing::ContentBox);
 }
 
 #[test]
