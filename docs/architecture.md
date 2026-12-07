@@ -164,6 +164,9 @@ Responsabilité actuelle :
 - valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
   hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
+- index des règles par id, classe, type ou sélecteur universel du composé le
+  plus à droite, afin de ne tester que les règles candidates pour chaque
+  élément ;
 - `StyleTree` indexé par `NodeId`, avec héritage des propriétés héritées.
 
 `cssparser` fournit uniquement la couche lexicale et syntaxique. La cascade,

@@ -94,9 +94,12 @@ fn compute_element(
 ) -> ComputedStyle {
     let mut matched = Vec::new();
     let mut order = 0;
+    let mut candidates = Vec::new();
 
     for sheet in sheets {
-        for rule in &sheet.rules {
+        sheet.candidates(element, &mut candidates);
+        for &rule_index in &candidates {
+            let rule = &sheet.rules[rule_index];
             let specificity = rule
                 .selectors
                 .iter()

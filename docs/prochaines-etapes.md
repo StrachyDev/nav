@@ -120,7 +120,10 @@ Fait :
 - feuilles `<link rel="stylesheet">` locales : sources collectées dans l'ordre
   du document et chemins résolus relativement au fichier HTML ;
 - `white-space: normal | nowrap` : `nowrap` empêche le retour à la ligne du
-  texte, hérité comme en CSS.
+  texte, hérité comme en CSS ;
+- index des règles par clé de sélecteur droit (id/classe/type/universel) :
+  `examples/youtube.html` avec ses 16 feuilles (≈4 Mo de CSS) passe d’environ
+  28 s à moins d’une seconde de calcul de styles, à rendu identique.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 

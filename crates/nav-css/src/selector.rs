@@ -19,6 +19,15 @@ pub(crate) struct Selector {
     specificity: u32,
 }
 
+/// A quick lookup key derived from a selector's rightmost compound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectorKey<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Tag(&'a str),
+    Universal,
+}
+
 impl Selector {
     /// Parses a comma-separated selector list.
     pub(crate) fn parse_list(input: &mut Parser<'_>) -> Result<Vec<Self>, ParseError<()>> {
@@ -52,6 +61,25 @@ impl Selector {
 
     pub(crate) fn specificity(&self) -> u32 {
         self.specificity
+    }
+
+    /// Returns a key for indexing rules by their rightmost compound.
+    ///
+    /// Any element matched by this selector must match the returned key, so
+    /// rules can be skipped without walking their ancestors.
+    pub(crate) fn key(&self) -> SelectorKey<'_> {
+        let Some(last) = self.compounds.last() else {
+            return SelectorKey::Universal;
+        };
+        if let Some(id) = &last.id {
+            SelectorKey::Id(id)
+        } else if let Some(class) = last.classes.first() {
+            SelectorKey::Class(class)
+        } else if let Some(tag) = &last.tag {
+            SelectorKey::Tag(tag)
+        } else {
+            SelectorKey::Universal
+        }
     }
 
     /// Returns whether this selector matches `node`.

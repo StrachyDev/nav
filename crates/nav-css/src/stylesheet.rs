@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use cssparser::{
@@ -9,9 +10,9 @@ use cssparser::{
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
     parse_important,
 };
-use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
+use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
-use crate::selector::Selector;
+use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
     TextAlign, WhiteSpace,
@@ -54,6 +55,66 @@ pub(crate) enum Origin {
 pub struct StyleSheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<StyleRule>,
+    index: RuleIndex,
+}
+
+/// Lookup tables for candidate rules, keyed by the rightmost selector.
+#[derive(Debug, Default)]
+struct RuleIndex {
+    by_id: HashMap<Box<str>, Vec<usize>>,
+    by_class: HashMap<Box<str>, Vec<usize>>,
+    by_tag: HashMap<Box<str>, Vec<usize>>,
+    universal: Vec<usize>,
+}
+
+impl RuleIndex {
+    fn build(rules: &[StyleRule]) -> Self {
+        let mut index = Self::default();
+        for (rule_index, rule) in rules.iter().enumerate() {
+            for selector in &rule.selectors {
+                match selector.key() {
+                    SelectorKey::Id(id) => {
+                        index.by_id.entry(id.into()).or_default().push(rule_index)
+                    }
+                    SelectorKey::Class(class) => index
+                        .by_class
+                        .entry(class.into())
+                        .or_default()
+                        .push(rule_index),
+                    SelectorKey::Tag(tag) => index
+                        .by_tag
+                        .entry(tag.to_ascii_lowercase().into())
+                        .or_default()
+                        .push(rule_index),
+                    SelectorKey::Universal => index.universal.push(rule_index),
+                }
+            }
+        }
+        index
+    }
+
+    fn candidates(&self, element: &Element, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.universal);
+        if let Some(id) = element.attribute("id")
+            && let Some(rules) = self.by_id.get(id)
+        {
+            out.extend_from_slice(rules);
+        }
+        if let Some(classes) = element.attribute("class") {
+            for class in classes.split_ascii_whitespace() {
+                if let Some(rules) = self.by_class.get(class) {
+                    out.extend_from_slice(rules);
+                }
+            }
+        }
+        let tag = element.name().to_ascii_lowercase();
+        if let Some(rules) = self.by_tag.get(tag.as_str()) {
+            out.extend_from_slice(rules);
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
 }
 
 impl StyleSheet {
@@ -76,7 +137,17 @@ impl StyleSheet {
             }
         }
 
-        Self { origin, rules }
+        let index = RuleIndex::build(&rules);
+        Self {
+            origin,
+            rules,
+            index,
+        }
+    }
+
+    /// Appends rule indices that could match `element`, in source order.
+    pub(crate) fn candidates(&self, element: &Element, out: &mut Vec<usize>) {
+        self.index.candidates(element, out);
     }
 }
 
