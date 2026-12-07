@@ -472,6 +472,10 @@ fn parse_declaration(
         vec![Declaration::Width(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("height") {
         vec![Declaration::Height(parse_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("min-width") {
+        vec![Declaration::MinWidth(parse_non_negative_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("max-width") {
+        vec![Declaration::MaxWidth(parse_max_width(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_edges(input, false)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -724,6 +728,28 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
         return Ok(Dimension::Percent(percent * 100.0));
     }
     Ok(Dimension::Px(parse_length(input)?))
+}
+
+fn parse_non_negative_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    let dimension = parse_dimension(input)?;
+    if matches!(dimension, Dimension::Px(value) if value < 0.0) {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(dimension)
+}
+
+fn parse_max_width(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Dimension::Auto);
+    }
+    let dimension = parse_non_negative_dimension(input)?;
+    if dimension == Dimension::Auto {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(dimension)
 }
 
 fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {

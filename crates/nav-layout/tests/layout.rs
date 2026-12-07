@@ -955,3 +955,133 @@ fn unitless_line_height_scales_with_each_font_size() {
     let text_box = find_box_for_node(&layout, contents).expect("text box");
     assert_eq!(text_box.content().height, 40.0);
 }
+
+#[test]
+fn min_and_max_width_constrain_block_widths() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let raised = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:50px;min-width:80px")],
+    );
+    let capped = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:150px;max-width:100px")],
+    );
+    let percent_max = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:150px;max-width:40%")],
+    );
+    let percent_min = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:10px;min-width:25%")],
+    );
+    let auto_capped = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;max-width:120px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let width = |node| {
+        find_box_for_node(&layout, node)
+            .expect("box")
+            .content()
+            .width
+    };
+
+    assert_eq!(width(raised), 80.0);
+    assert_eq!(width(capped), 100.0);
+    assert_eq!(width(percent_max), 80.0);
+    assert_eq!(width(percent_min), 50.0);
+    assert_eq!(width(auto_capped), 120.0);
+}
+
+#[test]
+fn min_and_max_width_respect_box_sizing() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let capped = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "margin:0;padding:10px;border:5px solid #000;box-sizing:border-box;\
+             width:150px;max-width:120px",
+        )],
+    );
+    let raised = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "margin:0;padding:10px;border:5px solid #000;box-sizing:border-box;\
+             width:10px;min-width:100px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 300.0);
+    let boxes = |node| find_box_for_node(&layout, node).expect("box");
+
+    assert_eq!(boxes(capped).content().width, 90.0);
+    assert_eq!(boxes(capped).border_box().width, 120.0);
+    assert_eq!(boxes(raised).content().width, 70.0);
+    assert_eq!(boxes(raised).border_box().width, 100.0);
+}
+
+#[test]
+fn min_and_max_width_constrain_inline_images() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let wide = element(&mut document, body, "div", &[("style", "margin:0")]);
+    let capped = element(
+        &mut document,
+        wide,
+        "img",
+        &[("style", "margin:0;max-width:100%")],
+    );
+    let narrow = element(&mut document, body, "div", &[("style", "margin:0")]);
+    let raised = element(
+        &mut document,
+        narrow,
+        "img",
+        &[("style", "margin:0;width:4px;min-width:20px")],
+    );
+    let image = || {
+        Arc::new(ImageData {
+            width: 200,
+            height: 100,
+            pixels: Arc::from(vec![0u8; 200 * 100 * 4]),
+        })
+    };
+    let images = HashMap::from([(capped, image()), (raised, image())]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 100.0, &images);
+    let size = |node| {
+        let b = find_box_for_node(&layout, node).expect("image box");
+        (b.content().width, b.content().height)
+    };
+
+    assert_eq!(size(capped), (100.0, 50.0));
+    assert_eq!(size(raised), (20.0, 10.0));
+}

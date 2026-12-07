@@ -166,16 +166,16 @@ Responsabilité actuelle :
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `line-height`, `width`, `height`, `margin`, `padding`,
-  `border`, `overflow`, `text-align`, `box-sizing`, `white-space` et
-  `vertical-align` ;
+  `font-weight`, `line-height`, `width`, `height`, `min-width`, `max-width`,
+  `margin`, `padding`, `border`, `overflow`, `text-align`, `box-sizing`,
+  `white-space` et `vertical-align` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
 - valeurs en pixels ; `font-size` en `px`, `em`, `rem` ou pourcentage et
   `line-height` en `normal`, facteur sans unité, `px`, `em`, `rem` ou
-  pourcentage ; pourcentages pour `width` ; couleurs nommées, hexadécimales,
-  `rgb()`/`rgba()` ou `transparent` ;
+  pourcentage ; pourcentages pour `width`, `min-width` et `max-width` ;
+  couleurs nommées, hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
 - index des règles par id, classe, type ou sélecteur universel du composé le
   plus à droite, afin de ne tester que les règles candidates pour chaque
@@ -189,7 +189,8 @@ Limites volontaires : pas de combinateurs autres que descendant, pas de
 pseudo-classes au-delà de la liste ci-dessus, pas d'attributs avec opérateurs
 autres que `=`, pas de `@media`,
 pas de `calc()`, pas de `em`/`rem` en dehors de `font-size` et `line-height`,
-pas de pourcentages en dehors de `width`, `font-size` et `line-height`, pas
+pas de pourcentages en dehors de `width`, `min-width`, `max-width`,
+`font-size` et `line-height`, pas
 de `@property`, et pas de chargement des feuilles distantes, de `@import` ou
 des URL encodées.
 Les déclarations et règles non reconnues sont ignorées.
@@ -226,6 +227,8 @@ Responsabilité actuelle :
   marges/remplissages/bordures horizontaux ;
 - alignement horizontal des lignes inline (`text-align`) dans chaque bloc ;
 - modèle `content-box` par défaut et `border-box` via `box-sizing` ;
+- contraintes `min-width`/`max-width` en px ou pourcentage, appliquées après
+  `box-sizing`, avec priorité à `min-width` en cas de conflit ;
 - `white-space: nowrap` pour empêcher le retour à la ligne du texte ;
 - `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
   `super` et longueurs px ;

@@ -8,10 +8,11 @@
 //! descendant selectors, the cascade, inline `style` attributes, `!important`,
 //! and the properties needed by the first block layout: `display`, `color`,
 //! `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
-//! `height`, `margin`, `padding`, simple solid `border`s, `overflow`,
-//! `text-align`, `box-sizing` and `white-space`. Lengths are expressed in
-//! pixels, with percentages supported for `width`; relative units are
-//! supported for `font-size` and `line-height`.
+//! `height`, `min-width`, `max-width`, `margin`, `padding`, simple solid
+//! `border`s, `overflow`, `text-align`, `box-sizing` and `white-space`. Lengths
+//! are expressed in pixels, with percentages supported for `width`,
+//! `min-width` and `max-width`; relative units are supported for `font-size`
+//! and `line-height`.
 
 mod selector;
 mod style;

@@ -155,6 +155,33 @@ impl LayoutBox {
     }
 }
 
+/// Applies `min-width` and `max-width` to a content-box width.
+///
+/// Percentages resolve against the containing block width and the result is
+/// clamped after `box-sizing` has converted the specified length to content
+/// terms. As in CSS, `min-width` wins when both constraints conflict.
+fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: f32) -> f32 {
+    let to_content = |dimension: Dimension| {
+        dimension.resolve(containing_width).map(|value| {
+            let value = value.max(0.0);
+            if style.box_sizing == BoxSizing::BorderBox {
+                (value - extra).max(0.0)
+            } else {
+                value
+            }
+        })
+    };
+
+    let mut width = width;
+    if let Some(max) = to_content(style.max_width) {
+        width = width.min(max);
+    }
+    if let Some(min) = to_content(style.min_width) {
+        width = width.max(min);
+    }
+    width
+}
+
 /// A tree of laid-out boxes.
 #[derive(Debug)]
 pub struct LayoutTree {
@@ -446,6 +473,7 @@ impl LayoutTree {
             }
             None => content_available,
         };
+        let width = clamp_width(&style, width, containing.width, extra);
 
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width;
@@ -1117,6 +1145,11 @@ impl LayoutTree {
                 width = width.min(content_available);
                 height = intrinsic_h * (width / intrinsic_w);
             }
+        }
+
+        width = clamp_width(&style, width, containing.width, extra_h);
+        if specified_h.is_none() {
+            height = intrinsic_h * (width / intrinsic_w);
         }
 
         let b = &mut self.boxes[box_id.index()];

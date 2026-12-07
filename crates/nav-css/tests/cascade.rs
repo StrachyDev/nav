@@ -231,6 +231,60 @@ fn parses_percentage_dimensions() {
 }
 
 #[test]
+fn parses_min_and_max_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "min-width: 20px; max-width: 75%")],
+    );
+    let uncapped = element(
+        &mut document,
+        body,
+        "section",
+        &[("style", "max-width: none")],
+    );
+    let automatic = element(&mut document, body, "p", &[("style", "min-width: auto")]);
+    let invalid = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "min-width: -10px; max-width: auto")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, sized).min_width, Dimension::Px(20.0));
+    assert_eq!(style(&tree, sized).max_width, Dimension::Percent(75.0));
+    assert_eq!(style(&tree, uncapped).max_width, Dimension::Auto);
+    assert_eq!(style(&tree, automatic).min_width, Dimension::Auto);
+    assert_eq!(style(&tree, invalid).min_width, Dimension::Auto);
+    assert_eq!(style(&tree, invalid).max_width, Dimension::Auto);
+}
+
+#[test]
+fn min_and_max_width_are_not_inherited() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "min-width: 30px; max-width: 40px")],
+    );
+    let child = element(&mut document, parent, "p", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, child).min_width, Dimension::Auto);
+    assert_eq!(style(&tree, child).max_width, Dimension::Auto);
+}
+
+#[test]
 fn parses_solid_borders() {
     let mut document = Document::new();
     let root = document.root();
