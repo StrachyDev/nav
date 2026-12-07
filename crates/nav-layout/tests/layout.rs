@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use nav_css::{Overflow, StyleSheet, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
-use nav_layout::{Edges, LayoutTree};
+use nav_layout::{Edges, ImageData, LayoutTree};
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let node = document.create_element(
@@ -740,4 +743,77 @@ fn middle_aligns_box_centers_with_the_line() {
     let tall_center = tall.content().y + tall.content().height / 2.0;
     let small_center = small.content().y + small.content().height / 2.0;
     assert!((tall_center - small_center).abs() < 0.1);
+}
+
+#[test]
+fn sizes_images_from_intrinsic_and_css_dimensions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let intrinsic = element(
+        &mut document,
+        body,
+        "img",
+        &[("style", "display:block;margin:0")],
+    );
+    let scaled = element(
+        &mut document,
+        body,
+        "img",
+        &[("style", "display:block;margin:0;width:20px")],
+    );
+    let fixed = element(
+        &mut document,
+        body,
+        "img",
+        &[("style", "display:block;margin:0;width:20px;height:6px")],
+    );
+    let image = || {
+        Arc::new(ImageData {
+            width: 10,
+            height: 5,
+            pixels: Arc::from(vec![0u8; 10 * 5 * 4]),
+        })
+    };
+    let images = HashMap::from([(intrinsic, image()), (scaled, image()), (fixed, image())]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 100.0, &images);
+    let size = |node| {
+        let b = find_box_for_node(&layout, node).expect("image box");
+        (b.content().width, b.content().height)
+    };
+
+    assert_eq!(size(intrinsic), (10.0, 5.0));
+    assert_eq!(size(scaled), (20.0, 10.0));
+    assert_eq!(size(fixed), (20.0, 6.0));
+}
+
+#[test]
+fn images_participate_in_line_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    text(&mut document, p, "x");
+    let img = element(
+        &mut document,
+        p,
+        "img",
+        &[("style", "width:10px;height:30px")],
+    );
+    let image = Arc::new(ImageData {
+        width: 10,
+        height: 30,
+        pixels: Arc::from(vec![0u8; 10 * 30 * 4]),
+    });
+    let images = HashMap::from([(img, image)]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 100.0, &images);
+    let p_box = find_box_for_node(&layout, p).expect("p box");
+
+    assert!(p_box.content().height >= 30.0);
 }

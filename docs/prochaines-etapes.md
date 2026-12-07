@@ -125,6 +125,9 @@ Fait :
   substitution paresseuse et repli, sans `@property` ;
 - `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
   `super` et longueurs px ;
+- images locales : décodage JPEG/PNG/GIF/WebP dans `nav-engine`, boîtes
+  remplacées dimensionnées par les attributs intrinsèques ou `width`/`height`
+  CSS, peinture mise à l'échelle ;
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`,
   `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et
@@ -169,7 +172,7 @@ Critère de sortie : rendu texte lisible avec police TrueType, métriques cohér
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
-- Pas d’images, media queries, ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`.
+- Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`.
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 

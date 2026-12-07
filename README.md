@@ -13,8 +13,8 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom`, validé sur le corpus `html5lib-tests` de construction d'arbre ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
-- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, marges et remplissages, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
-- display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond et texte bitmap, export PPM ;
+- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, images remplacées, marges et remplissages, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
+- display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond, texte bitmap et images, export PPM ;
 - orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
 - CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;
 - viewer fenêtré minimal (`nav-viewer`, `winit` + `softbuffer`) qui affiche la page rendue dans une fenêtre ;
@@ -127,10 +127,11 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 - Un seul document HTML local est accepté ; il peut référencer des feuilles CSS locales via `<link rel="stylesheet">` (pas de chargement réseau).
 - Le contenu doit être en UTF-8.
 - La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
-- Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond et texte bitmap 5x7 ASCII (pas de vraie police/shaping). Pas de GPU.
+- Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond, texte bitmap 5x7 ASCII (pas de vraie police/shaping) et images locales JPEG/PNG/GIF/WebP. Pas de GPU.
 - Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe, attribut (`[attr]`, `[attr=value]`), descendant, et aux pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)` ; aux propriétés `display`, `color`, `background-color`, `font-size`, `font-weight`, `width`, `height`, `margin`, `padding`, `border`, `overflow`, `text-align`, `box-sizing`, `white-space` et `vertical-align` ; aux propriétés personnalisées `--x` avec `var(--x, fallback)` ; aux longueurs en pixels, aux pourcentages pour `width` ; et aux couleurs nommées, hexadécimales, `rgb()`/`rgba()` et `transparent`. L'attribut HTML `hidden` masque l'élément via la feuille de style par défaut ; `overflow: hidden` découpe le contenu débordant.
 - Les feuilles de style auteur sont lues dans les éléments `<style>`, les attributs `style` et les `<link rel="stylesheet">` locaux (chemins résolus relativement au fichier HTML). Les feuilles distantes, `@import` et les blocs `@media` ne sont pas encore pris en charge.
-- Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0) et `cssparser` (MPL-2.0).
+- Les images `<img>` locales (JPEG, PNG, GIF, WebP) sont décodées et dimensionnées par leurs métriques intrinsèques ou `width`/`height` CSS ; `srcset`, les images de fond, SVG et les URL distantes ne sont pas pris en charge.
+- Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0), `cssparser` (MPL-2.0) et `image` (MIT OR Apache-2.0).
 - Les contenus de `<template>` sont stockés comme enfants ordinaires du template.
 - Les espaces de noms des éléments et des attributs (`xlink`, `xml`, `xmlns`) sont conservés.
 - Les cas `#document-fragment` du corpus `html5lib-tests` ne sont pas exécutés ; seul le parsing de documents complets est exposé.

@@ -102,7 +102,8 @@ Responsabilité actuelle :
 - `page` : charger, parser, calculer les styles, et exposer le document, le mode
   de compatibilité, les erreurs récupérables, les feuilles de style et
   l'arbre de styles ; charger les feuilles `<link rel="stylesheet">` locales
-  relatives au document ; construire un arbre de disposition à la demande.
+  relatives au document ; décoder les images `<img>` locales (JPEG, PNG, GIF,
+  WebP) ; construire un arbre de disposition à la demande.
 
 Responsabilités futures :
 
@@ -224,6 +225,9 @@ Responsabilité actuelle :
 - `white-space: nowrap` pour empêcher le retour à la ligne du texte ;
 - `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
   `super` et longueurs px ;
+- boîtes remplacées pour les images locales : dimensions intrinsèques, mise à
+  l'échelle par `width`/`height` CSS en conservant le ratio quand une seule
+  dimension est fixée, marges/bordures/remplissages usuels ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
@@ -241,14 +245,16 @@ Responsabilité actuelle :
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow: hidden` ;
 - peinture du texte avec une police bitmap 5x7 intégrée (ASCII imprimable) ;
+- peinture des images décodées, mises à l'échelle par échantillonnage du plus
+  proche voisin et mélangées avec l'alpha ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
-Limites volontaires : pas de vraie police/shaping, pas d'images, pas de style
-de bordure autre que `solid`, `scroll`/`auto` traités comme `hidden` sans barres
-de défilement, pas de blending complexe au-delà de l'alpha simple, pas de rendu
-GPU/fenêtre.
+Limites volontaires : pas de vraie police/shaping, pas de `srcset` ni
+d'images de fond, pas de SVG, pas de style de bordure autre que `solid`,
+`scroll`/`auto` traités comme `hidden` sans barres de défilement, pas de
+blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
 
 ### Dépendances actuelles
 
@@ -262,10 +268,11 @@ nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
                         │              └──▶ nav-css
                         └──▶ nav-dom
 nav-html ──▶ html5ever
+nav-engine ──▶ image
 ```
 
-`html5ever` et `cssparser` sont les seules dépendances externes directes de
-production. Le `Cargo.lock` est versionné, car le projet produit une
+`html5ever`, `cssparser` et `image` sont les seules dépendances externes
+directes de production. Le `Cargo.lock` est versionné, car le projet produit une
 application.
 
 ## Dépendances externes
@@ -274,6 +281,7 @@ application.
 |---|---|---|
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
+| `image` | Décodage JPEG/PNG/GIF/WebP | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
 | `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
 | `winit` | Fenêtrage multiplateforme | Différé ; utiliser une version stable |
@@ -656,7 +664,7 @@ celles des dépendances actuelles et futures sont documentées dans
 1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
    mesure réelle des glyphes.
 2. Poursuivre les petits incréments CSS/layout/paint au besoin
-   (`vertical-align`, etc.).
+   (`line-height`, `background-image`, etc.).
 3. Remplacer la police bitmap par un rendu de police réel, avec une mesure
    partagée entre layout et paint.
 4. Étudier `wgpu` dans un spike isolé.

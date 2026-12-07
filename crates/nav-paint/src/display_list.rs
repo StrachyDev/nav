@@ -23,6 +23,12 @@ pub enum DisplayItem {
         font_size: f32,
         clip: Option<Rect>,
     },
+    /// Draw a decoded image scaled into a rectangle.
+    Image {
+        rect: Rect,
+        image: nav_layout::ImageData,
+        clip: Option<Rect>,
+    },
 }
 
 /// A list of display items in paint order.
@@ -73,6 +79,7 @@ fn paint_box(
         clip
     };
     paint_text(layout_box, list, content_clip);
+    paint_image(layout_box, list, content_clip);
 
     for &child in layout_box.children() {
         paint_box(layout, child, list, content_clip);
@@ -180,6 +187,21 @@ fn push_rect(
             height,
         },
         color,
+        clip,
+    });
+}
+
+fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
+    let Some(image) = layout_box.image() else {
+        return;
+    };
+    let rect = layout_box.content();
+    if rect.width <= 0.0 || rect.height <= 0.0 || image.width == 0 || image.height == 0 {
+        return;
+    }
+    list.push(DisplayItem::Image {
+        rect,
+        image: image.clone(),
         clip,
     });
 }

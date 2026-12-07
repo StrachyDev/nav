@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use nav_css::{Color, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
-use nav_layout::LayoutTree;
+use nav_layout::{ImageData, LayoutTree};
 use nav_paint::{DisplayItem, build_display_list, render_to_canvas};
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
@@ -205,4 +208,49 @@ fn ppm_has_header() {
     let ppm = canvas.to_ppm();
     assert!(ppm.starts_with(b"P6\n2 1\n255\n"));
     assert_eq!(&ppm[ppm.len() - 6..], &[10, 20, 30, 10, 20, 30]);
+}
+
+#[test]
+fn paints_scaled_images() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("style", "display:block;width:4px;height:4px;margin:0")],
+    );
+    let pixels = vec![
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let images = HashMap::from([(
+        img,
+        Arc::new(ImageData {
+            width: 2,
+            height: 2,
+            pixels: pixels.into(),
+        }),
+    )]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 20.0, &images);
+    let list = build_display_list(&layout);
+
+    assert!(list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::Image { image, .. } if image.width == 2 && image.height == 2
+    )));
+
+    let canvas = render_to_canvas(&list, 4, 4, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 4 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    assert_eq!(pixel(0, 0), Color::RED);
+    assert_eq!(pixel(3, 0), Color::rgb(0, 255, 0));
+    assert_eq!(pixel(0, 3), Color::rgb(0, 0, 255));
+    assert_eq!(pixel(3, 3), Color::WHITE);
 }

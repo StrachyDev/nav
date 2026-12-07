@@ -222,3 +222,31 @@ fn skips_missing_and_remote_stylesheets() {
     assert_eq!(page.stylesheets().len(), 1);
     assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
 }
+
+#[test]
+fn decodes_local_images_for_layout() {
+    let directory = test_dir("page-images");
+    let image_path = directory.join("pixel.png");
+    let image =
+        image::RgbaImage::from_raw(3, 2, [255u8, 0, 0, 255].repeat(6)).expect("build image");
+    image.save(&image_path).expect("write image");
+    let page_path = directory.join("image.html");
+    fs::write(
+        &page_path,
+        "<!doctype html><html><body><img src=\"pixel.png\" \
+         style=\"display:block;margin:0\"></body></html>",
+    )
+    .expect("write page");
+
+    let page = Page::load(&page_path).expect("load page");
+    assert_eq!(page.images().len(), 1);
+
+    let layout = page.layout(100.0);
+    let image_box = layout
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.image().is_some())
+        .expect("image box");
+    assert_eq!(image_box.content().width, 3.0);
+    assert_eq!(image_box.content().height, 2.0);
+}

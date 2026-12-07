@@ -2,13 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_from_document};
-use nav_dom::{Document, NodeId};
+use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
-use nav_layout::LayoutTree;
+use nav_layout::{ImageData, LayoutTree};
 use nav_paint::{Canvas, build_display_list, render_to_canvas_scrolled};
 
 use crate::{Source, SourceError};
@@ -20,6 +22,7 @@ pub struct Page {
     parsed: ParsedDocument,
     stylesheets: Vec<StyleSheet>,
     styles: StyleTree,
+    images: HashMap<NodeId, Arc<ImageData>>,
 }
 
 impl Page {
@@ -29,12 +32,14 @@ impl Page {
         let parsed = parse(source.text());
         let stylesheets = authored_stylesheets(parsed.document(), source.path());
         let styles = StyleTree::compute(parsed.document(), &stylesheets);
+        let images = load_images(parsed.document(), source.path());
 
         Ok(Self {
             source,
             parsed,
             stylesheets,
             styles,
+            images,
         })
     }
 
@@ -68,6 +73,11 @@ impl Page {
         &self.styles
     }
 
+    /// Returns the decoded images loaded for this page, keyed by node.
+    pub fn images(&self) -> &HashMap<NodeId, Arc<ImageData>> {
+        &self.images
+    }
+
     /// Returns the computed style of `node`, if the node belongs to this page.
     pub fn style(&self, node: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(node)
@@ -75,7 +85,7 @@ impl Page {
 
     /// Builds a layout tree for the current page using `viewport_width`.
     pub fn layout(&self, viewport_width: f32) -> LayoutTree {
-        LayoutTree::build(self.document(), &self.styles, viewport_width)
+        LayoutTree::build_with_images(self.document(), &self.styles, viewport_width, &self.images)
     }
 
     /// Renders the page to an RGBA canvas.
@@ -143,4 +153,56 @@ fn has_url_scheme(href: &str) -> bool {
         Some(index) => !href[..index].contains('/'),
         None => false,
     }
+}
+
+fn load_images(document: &Document, source_path: &Path) -> HashMap<NodeId, Arc<ImageData>> {
+    let base = source_path.parent();
+    let mut images = HashMap::new();
+    collect_images(document, document.root(), base, &mut images);
+    images
+}
+
+fn collect_images(
+    document: &Document,
+    parent: NodeId,
+    base: Option<&Path>,
+    images: &mut HashMap<NodeId, Arc<ImageData>>,
+) {
+    for child in document.children(parent) {
+        let Some(data) = document.node(child).map(|node| node.data()) else {
+            continue;
+        };
+        if let NodeData::Element(element) = data
+            && element.name().eq_ignore_ascii_case("img")
+        {
+            let src = element.attribute("src").unwrap_or_default();
+            if let Some(image) = load_local_image(base, src) {
+                images.insert(child, Arc::new(image));
+            }
+        }
+        collect_images(document, child, base, images);
+    }
+}
+
+fn load_local_image(base: Option<&Path>, src: &str) -> Option<ImageData> {
+    let src = src.split(['?', '#']).next().unwrap_or_default();
+    if src.is_empty() || src.starts_with("//") || has_url_scheme(src) {
+        return None;
+    }
+    let path = Path::new(src);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base?.join(path)
+    };
+    let decoded = image::open(path).ok()?.to_rgba8();
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(ImageData {
+        width,
+        height,
+        pixels: decoded.into_raw().into(),
+    })
 }

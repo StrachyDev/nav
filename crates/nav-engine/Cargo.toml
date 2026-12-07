@@ -13,6 +13,7 @@ nav-dom = { path = "../nav-dom" }
 nav-html = { path = "../nav-html" }
 nav-layout = { path = "../nav-layout" }
 nav-paint = { path = "../nav-paint" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
 [lints]
 workspace = true

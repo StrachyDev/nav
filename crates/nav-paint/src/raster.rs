@@ -136,6 +136,52 @@ impl Canvas {
         }
     }
 
+    /// Draws a decoded RGBA image, scaled to `rect` with nearest-neighbour
+    /// sampling, blending each source pixel onto the canvas.
+    pub fn draw_image(
+        &mut self,
+        rect: nav_layout::Rect,
+        image: &nav_layout::ImageData,
+        clip: Option<nav_layout::Rect>,
+    ) {
+        if image.width == 0 || image.height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let mut x0 = rect.x.floor() as i32;
+        let mut y0 = rect.y.floor() as i32;
+        let mut x1 = (rect.x + rect.width).ceil() as i32;
+        let mut y1 = (rect.y + rect.height).ceil() as i32;
+        if let Some(clip) = clip {
+            x0 = x0.max(clip.x.floor() as i32);
+            y0 = y0.max(clip.y.floor() as i32);
+            x1 = x1.min((clip.x + clip.width).ceil() as i32);
+            y1 = y1.min((clip.y + clip.height).ceil() as i32);
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let x0 = x0.max(0) as u32;
+        let y0 = y0.max(0) as u32;
+        let x1 = (x1.max(0) as u32).min(self.width);
+        let y1 = (y1.max(0) as u32).min(self.height);
+        let scale_x = image.width as f32 / rect.width;
+        let scale_y = image.height as f32 / rect.height;
+        for py in y0..y1 {
+            let sy = (((py as f32 + 0.5 - rect.y) * scale_y) as u32).min(image.height - 1);
+            for px in x0..x1 {
+                let sx = (((px as f32 + 0.5 - rect.x) * scale_x) as u32).min(image.width - 1);
+                let idx = ((sy * image.width + sx) as usize) * 4;
+                let color = Color {
+                    red: image.pixels[idx],
+                    green: image.pixels[idx + 1],
+                    blue: image.pixels[idx + 2],
+                    alpha: image.pixels[idx + 3],
+                };
+                self.blend_pixel(px, py, color);
+            }
+        }
+    }
+
     fn blend_pixel(&mut self, x: u32, y: u32, src: Color) {
         let idx = ((y * self.width + x) as usize) * 4;
         if src.alpha == 255 {
@@ -225,6 +271,17 @@ pub fn render_to_canvas_scrolled(
                     text,
                     *color,
                     *font_size,
+                    clip,
+                );
+            }
+            DisplayItem::Image { rect, image, clip } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                canvas.draw_image(
+                    nav_layout::Rect {
+                        y: rect.y - scroll_y as f32,
+                        ..*rect
+                    },
+                    image,
                     clip,
                 );
             }

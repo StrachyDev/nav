@@ -16,7 +16,7 @@ pub use nav_css::{
 };
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
-pub use nav_layout::{BoxId, LayoutBox, LayoutTree, Rect};
+pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect};
 pub use nav_paint::{Canvas, DisplayItem, DisplayList, build_display_list, render_to_canvas};
 pub use page::Page;
 pub use source::{Source, SourceError};

@@ -42,6 +42,16 @@ enum BoxKind {
     Text(String),
     /// An explicit line break, from `<br>`.
     LineBreak,
+    /// A replaced image element.
+    Image(std::sync::Arc<ImageData>),
+}
+
+/// Decoded RGBA image data used by replaced image boxes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: std::sync::Arc<[u8]>,
 }
 
 impl LayoutBox {
@@ -88,6 +98,14 @@ impl LayoutBox {
     pub fn text(&self) -> Option<&str> {
         match &self.kind {
             BoxKind::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Returns decoded image data for replaced image boxes.
+    pub fn image(&self) -> Option<&ImageData> {
+        match &self.kind {
+            BoxKind::Image(image) => Some(image),
             _ => None,
         }
     }
@@ -147,6 +165,16 @@ pub struct LayoutTree {
 impl LayoutTree {
     /// Builds and lays out a tree for `document`.
     pub fn build(document: &Document, styles: &StyleTree, viewport_width: f32) -> Self {
+        Self::build_with_images(document, styles, viewport_width, &HashMap::new())
+    }
+
+    /// Builds and lays out a tree, using `images` for replaced `<img>` elements.
+    pub fn build_with_images(
+        document: &Document,
+        styles: &StyleTree,
+        viewport_width: f32,
+        images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
+    ) -> Self {
         let mut tree = Self {
             boxes: Vec::new(),
             root: None,
@@ -162,7 +190,7 @@ impl LayoutTree {
             return tree;
         }
 
-        let root_id = tree.build_box(document, styles, root_node, root_style.clone());
+        let root_id = tree.build_box(document, styles, root_node, root_style.clone(), images);
         tree.root = Some(root_id);
         tree.layout_root(viewport_width);
         tree
@@ -203,7 +231,21 @@ impl LayoutTree {
         styles: &StyleTree,
         node: NodeId,
         style: ComputedStyle,
+        images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
     ) -> BoxId {
+        if let Some(image) = images.get(&node) {
+            return self.push(LayoutBox {
+                node: Some(node),
+                kind: BoxKind::Image(image.clone()),
+                style,
+                content: Rect::ZERO,
+                padding: Edges::ZERO,
+                margin: Edges::ZERO,
+                border: Edges::ZERO,
+                children: Vec::new(),
+            });
+        }
+
         let kind = match style.display {
             Display::Block => BoxKind::Block,
             Display::Inline | Display::None => {
@@ -215,7 +257,7 @@ impl LayoutTree {
             }
         };
         let mut children = Vec::new();
-        self.collect_children(document, styles, node, &mut children);
+        self.collect_children(document, styles, node, &mut children, images);
         let children = self.wrap_inline_children_if_needed(&kind, children);
 
         self.push(LayoutBox {
@@ -236,6 +278,7 @@ impl LayoutTree {
         styles: &StyleTree,
         parent: NodeId,
         out: &mut Vec<BoxId>,
+        images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
     ) {
         for child in document.children(parent) {
             let Some(data) = document.node(child).map(|node| node.data()) else {
@@ -249,7 +292,7 @@ impl LayoutTree {
                     if style.display == Display::None {
                         continue;
                     }
-                    let id = self.build_box(document, styles, child, style.clone());
+                    let id = self.build_box(document, styles, child, style.clone(), images);
                     out.push(id);
                 }
                 NodeData::Text(text) => {
@@ -358,6 +401,10 @@ impl LayoutTree {
     }
 
     fn layout_block(&mut self, box_id: BoxId, containing: Rect, y: f32) {
+        if matches!(self.boxes[box_id.index()].kind, BoxKind::Image(_)) {
+            self.layout_replaced(box_id, containing, y, false);
+            return;
+        }
         self.calculate_block_width(box_id, containing);
         self.calculate_block_position(box_id, containing, y);
         self.layout_block_children(box_id);
@@ -871,6 +918,38 @@ impl LayoutTree {
             BoxKind::Inline | BoxKind::AnonymousBlock => {
                 self.layout_inline_box(box_id, inline, out);
             }
+            BoxKind::Image(_) => {
+                let containing = Rect {
+                    x: inline.start_x,
+                    y: inline.y,
+                    width: inline.max_width.max(0.0),
+                    height: 0.0,
+                };
+                self.layout_replaced(box_id, containing, inline.y, true);
+                let margin_box = self.boxes[box_id.index()].margin_box();
+                if inline.x > inline.start_x && margin_box.x + margin_box.width > inline.limit() {
+                    inline.wrap();
+                    let containing = Rect {
+                        x: inline.start_x,
+                        y: inline.y,
+                        width: inline.max_width.max(0.0),
+                        height: 0.0,
+                    };
+                    self.layout_replaced(box_id, containing, inline.y, true);
+                }
+                let margin_box = self.boxes[box_id.index()].margin_box();
+                // Place image at the current inline cursor.
+                let dx = inline.x - margin_box.x;
+                let dy = inline.y - margin_box.y;
+                let b = &mut self.boxes[box_id.index()];
+                b.content.x += dx;
+                b.content.y += dy;
+                let margin_box = b.margin_box();
+                inline.x = margin_box.x + margin_box.width;
+                inline.line_height = inline.line_height.max(margin_box.height);
+                inline.pending_space = false;
+                out.push(box_id);
+            }
             BoxKind::Block => {
                 // A block inside an inline context starts on its own line and
                 // uses the containing block's width, not the inline cursor.
@@ -969,6 +1048,78 @@ impl LayoutTree {
         // Height was already computed from children in layout_block_children.
         // If there were no children, height stays 0.
         let _ = box_id;
+    }
+
+    fn layout_replaced(&mut self, box_id: BoxId, containing: Rect, y: f32, inline: bool) {
+        let (style, intrinsic_w, intrinsic_h) = {
+            let b = &self.boxes[box_id.index()];
+            let (w, h) = match &b.kind {
+                BoxKind::Image(image) => (image.width as f32, image.height as f32),
+                _ => (0.0, 0.0),
+            };
+            (b.style.clone(), w.max(1.0), h.max(1.0))
+        };
+        let margin = Edges {
+            top: style.margin.top,
+            right: style.margin.right,
+            bottom: style.margin.bottom,
+            left: style.margin.left,
+        };
+        let padding = Edges {
+            top: style.padding.top,
+            right: style.padding.right,
+            bottom: style.padding.bottom,
+            left: style.padding.left,
+        };
+        let border_edges = style.border_edges();
+        let border = Edges {
+            top: border_edges.top,
+            right: border_edges.right,
+            bottom: border_edges.bottom,
+            left: border_edges.left,
+        };
+        let extra_h = border.horizontal() + padding.horizontal();
+        let extra_v = border.vertical() + padding.vertical();
+        let available = (containing.width - margin.horizontal()).max(0.0);
+        let content_available = (available - extra_h).max(0.0);
+        let specified_w = style.width.resolve(containing.width);
+        let specified_h = style.height.resolve(containing.height);
+        let mut width = match specified_w {
+            Some(value) => match style.box_sizing {
+                BoxSizing::ContentBox => value.max(0.0),
+                BoxSizing::BorderBox => (value - extra_h).max(0.0),
+            },
+            None => {
+                if inline {
+                    intrinsic_w
+                } else {
+                    intrinsic_w.min(content_available).max(0.0)
+                }
+            }
+        };
+        let mut height = match specified_h {
+            Some(value) => match style.box_sizing {
+                BoxSizing::ContentBox => value.max(0.0),
+                BoxSizing::BorderBox => (value - extra_v).max(0.0),
+            },
+            None => intrinsic_h * (width / intrinsic_w),
+        };
+        if specified_w.is_none() && specified_h.is_some() {
+            width = intrinsic_w * (height / intrinsic_h);
+            if !inline {
+                width = width.min(content_available);
+                height = intrinsic_h * (width / intrinsic_w);
+            }
+        }
+
+        let b = &mut self.boxes[box_id.index()];
+        b.content.width = width.max(0.0);
+        b.content.height = height.max(0.0);
+        b.padding = padding;
+        b.border = border;
+        b.margin = margin;
+        b.content.x = containing.x + margin.left + border.left + padding.left;
+        b.content.y = y + margin.top + border.top + padding.top;
     }
 }
 
