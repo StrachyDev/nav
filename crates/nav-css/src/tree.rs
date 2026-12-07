@@ -72,6 +72,9 @@ fn compute_node(
         NodeData::Text(_) => {
             let mut style = parent_style.clone();
             style.display = Display::Inline;
+            // Text nodes cannot be aligned independently: they follow the
+            // inline box that contains them.
+            style.vertical_align = crate::style::VerticalAlign::Baseline;
             style
         }
         NodeData::Comment(_) => parent_style.clone(),

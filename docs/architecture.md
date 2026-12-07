@@ -166,7 +166,7 @@ Responsabilité actuelle :
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `color`, `background-color`, `font-size`,
   `font-weight`, `width`, `height`, `margin`, `padding`, `border`,
-  `overflow`, `text-align`, `box-sizing` et `white-space` ;
+  `overflow`, `text-align`, `box-sizing`, `white-space` et `vertical-align` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
@@ -222,6 +222,8 @@ Responsabilité actuelle :
 - alignement horizontal des lignes inline (`text-align`) dans chaque bloc ;
 - modèle `content-box` par défaut et `border-box` via `box-sizing` ;
 - `white-space: nowrap` pour empêcher le retour à la ligne du texte ;
+- `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
+  `super` et longueurs px ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de

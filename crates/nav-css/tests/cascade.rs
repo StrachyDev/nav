@@ -4,7 +4,7 @@
 
 use nav_css::{
     BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
-    StyleSheet, StyleTree, TextAlign, WhiteSpace, stylesheets_from_document,
+    StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -706,4 +706,34 @@ fn matches_nth_of_type_formulas() {
     assert_eq!(style(&tree, div3).color, Color::BLACK);
     assert_eq!(style(&tree, span1).color, Color::BLACK);
     assert_eq!(style(&tree, span2).color, Color::GREEN);
+}
+
+#[test]
+fn parses_vertical_align_without_inheriting_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let middle = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "vertical-align: middle")],
+    );
+    let child = element(&mut document, middle, "span", &[]);
+    let raised = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "vertical-align: 4px")],
+    );
+    let sheets = [StyleSheet::parse("sup { vertical-align: super; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, middle).vertical_align, VerticalAlign::Middle);
+    assert_eq!(style(&tree, child).vertical_align, VerticalAlign::Baseline);
+    assert_eq!(
+        style(&tree, raised).vertical_align,
+        VerticalAlign::Length(4.0)
+    );
 }

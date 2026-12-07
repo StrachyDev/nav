@@ -10,7 +10,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -101,7 +101,7 @@ largeur des glyphes réelle, valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `vertical-align` simple.
+- `line-height` simple et meilleure métrique de lignes.
 
 Fait :
 - couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
@@ -123,6 +123,8 @@ Fait :
   texte, hérité comme en CSS ;
 - propriétés personnalisées `--x` et `var(--x, fallback)` : héritage,
   substitution paresseuse et repli, sans `@property` ;
+- `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
+  `super` et longueurs px ;
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`,
   `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et

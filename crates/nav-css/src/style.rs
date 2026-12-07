@@ -107,6 +107,21 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// Vertical alignment of an inline-level box within its line.
+///
+/// Lengths are translations: a positive value raises the box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum VerticalAlign {
+    #[default]
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    Sub,
+    Super,
+    Length(f32),
+}
+
 /// Four physical edges, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
@@ -176,6 +191,7 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
+    pub vertical_align: VerticalAlign,
     pub(crate) custom_properties: Arc<HashMap<String, String>>,
 }
 
@@ -199,6 +215,7 @@ impl ComputedStyle {
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
+            vertical_align: VerticalAlign::Baseline,
             custom_properties: Arc::new(HashMap::new()),
         }
     }
@@ -222,6 +239,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
+            vertical_align: VerticalAlign::Baseline,
             custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
@@ -270,6 +288,7 @@ impl ComputedStyle {
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
+            Declaration::VerticalAlign(value) => self.vertical_align = *value,
             Declaration::Custom { name, value } => {
                 Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
             }
@@ -322,6 +341,7 @@ pub(crate) enum Declaration {
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),
+    VerticalAlign(VerticalAlign),
     Custom {
         name: String,
         value: String,

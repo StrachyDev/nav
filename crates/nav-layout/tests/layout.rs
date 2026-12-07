@@ -664,3 +664,80 @@ fn wraps_long_inline_text() {
     assert!(p_box.content().height > 20.0);
     let _ = t;
 }
+
+#[test]
+fn aligns_super_sub_and_length_vertically() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:20px")],
+    );
+    let base = text(&mut document, p, "base");
+    let sup = element(&mut document, p, "sup", &[]);
+    let up = text(&mut document, sup, "up");
+    let sub = element(&mut document, p, "sub", &[]);
+    let down = text(&mut document, sub, "down");
+    let span = element(
+        &mut document,
+        p,
+        "span",
+        &[("style", "vertical-align: 5px")],
+    );
+    let raised = text(&mut document, span, "raised");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let y = |node| find_box_for_node(&layout, node).expect("box").content().y;
+
+    eprintln!(
+        "base={} up={} down={} raised={}",
+        y(base),
+        y(up),
+        y(down),
+        y(raised)
+    );
+    assert!((y(base) - 0.0).abs() < 0.1);
+    assert!((y(up) - (y(base) - 8.0)).abs() < 0.1);
+    assert!((y(down) - (y(base) + 5.0)).abs() < 0.1);
+    assert!((y(raised) - (y(base) - 5.0)).abs() < 0.1);
+}
+
+#[test]
+fn middle_aligns_box_centers_with_the_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:40px")],
+    );
+    text(&mut document, p, "tall");
+    let span = element(
+        &mut document,
+        p,
+        "span",
+        &[("style", "font-size:10px;vertical-align:middle")],
+    );
+    text(&mut document, span, "small");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let tall = layout
+        .boxes()
+        .iter()
+        .find(|b| b.text() == Some("tall"))
+        .expect("tall text");
+    let small = find_box_for_node(&layout, span).expect("span box");
+
+    let tall_center = tall.content().y + tall.content().height / 2.0;
+    let small_center = small.content().y + small.content().height / 2.0;
+    assert!((tall_center - small_center).abs() < 0.1);
+}

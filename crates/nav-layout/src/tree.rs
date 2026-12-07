@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use nav_css::{BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign, WhiteSpace};
+use nav_css::{
+    BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+};
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 
 use crate::geometry::{Edges, Rect};
@@ -510,7 +512,79 @@ impl LayoutTree {
             inline.end_y()
         };
         self.align_inline_run(&out, start_x, max_width, text_align);
+        self.apply_vertical_alignment(&out);
         (out, end_y)
+    }
+
+    /// Applies `vertical-align` to the inline-level boxes of each line.
+    ///
+    /// The line metrics are computed before any shift so every box on a line
+    /// is aligned against the same line box. Descendants that do not set
+    /// `vertical-align` move with their parent box.
+    fn apply_vertical_alignment(&mut self, roots: &[BoxId]) {
+        let line_key = |y: f32| (y * 100.0).round() as i64;
+        let mut lines: HashMap<i64, (f32, f32)> = HashMap::new();
+        for &root in roots {
+            let b = &self.boxes[root.index()];
+            if b.is_block() {
+                continue;
+            }
+            let margin = b.margin_box();
+            let line = lines
+                .entry(line_key(b.content.y))
+                .or_insert((margin.y, margin.y + margin.height));
+            line.0 = line.0.min(margin.y);
+            line.1 = line.1.max(margin.y + margin.height);
+        }
+
+        for &root in roots {
+            let b = &self.boxes[root.index()];
+            if b.is_block() {
+                continue;
+            }
+            if let Some(&(top, bottom)) = lines.get(&line_key(b.content.y)) {
+                self.align_box_vertically(root, top, bottom);
+            }
+        }
+    }
+
+    fn align_box_vertically(&mut self, id: BoxId, line_top: f32, line_bottom: f32) {
+        let b = &self.boxes[id.index()];
+        if b.is_block() {
+            return;
+        }
+        let margin_top = b.content.y - b.padding.top - b.border.top - b.margin.top;
+        let margin_bottom =
+            b.content.y + b.content.height + b.padding.bottom + b.border.bottom + b.margin.bottom;
+        let delta = match b.style.vertical_align {
+            VerticalAlign::Baseline => 0.0,
+            VerticalAlign::Middle => {
+                (line_top + line_bottom) / 2.0 - (margin_top + margin_bottom) / 2.0
+            }
+            VerticalAlign::Top => line_top - margin_top,
+            VerticalAlign::Bottom => line_bottom - margin_bottom,
+            VerticalAlign::Sub => b.style.font_size * 0.25,
+            VerticalAlign::Super => -b.style.font_size * 0.4,
+            VerticalAlign::Length(value) => -value,
+        };
+        let children = b.children.clone();
+        if delta != 0.0 {
+            self.translate_subtree(id, delta);
+        }
+        for child in children {
+            self.align_box_vertically(child, line_top, line_bottom);
+        }
+    }
+
+    fn translate_subtree(&mut self, id: BoxId, delta: f32) {
+        let children = {
+            let b = &mut self.boxes[id.index()];
+            b.content.y += delta;
+            b.children.clone()
+        };
+        for child in children {
+            self.translate_subtree(child, delta);
+        }
     }
 
     fn align_inline_run(

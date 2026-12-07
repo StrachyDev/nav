@@ -14,7 +14,7 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
-    TextAlign, WhiteSpace,
+    TextAlign, VerticalAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -40,6 +40,8 @@ h3 { font-size: 19px; font-weight: bold; margin: 18px 0; }
 p { margin: 16px 0; }
 ul, ol { margin: 16px 0; padding-left: 40px; }
 strong, b { font-weight: bold; }
+sup { vertical-align: super; }
+sub { vertical-align: sub; }
 "#;
 
 /// Cascade origin of a stylesheet.
@@ -506,6 +508,8 @@ fn parse_declaration(
         vec![Declaration::BoxSizing(parse_box_sizing(input)?)]
     } else if name.eq_ignore_ascii_case("white-space") {
         vec![Declaration::WhiteSpace(parse_white_space(input)?)]
+    } else if name.eq_ignore_ascii_case("vertical-align") {
+        vec![Declaration::VerticalAlign(parse_vertical_align(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -815,4 +819,21 @@ fn parse_white_space(input: &mut Parser<'_>) -> Result<WhiteSpace, ParseError<()
         "nowrap" => Ok(WhiteSpace::Nowrap),
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_vertical_align(input: &mut Parser<'_>) -> Result<VerticalAlign, ParseError<()>> {
+    if let Ok(name) =
+        input.try_parse(|input| input.expect_ident().map(|name| name.to_ascii_lowercase()))
+    {
+        return match name.as_str() {
+            "baseline" => Ok(VerticalAlign::Baseline),
+            "middle" => Ok(VerticalAlign::Middle),
+            "top" => Ok(VerticalAlign::Top),
+            "bottom" => Ok(VerticalAlign::Bottom),
+            "sub" => Ok(VerticalAlign::Sub),
+            "super" => Ok(VerticalAlign::Super),
+            _ => Err(ParseError::unexpected_token()),
+        };
+    }
+    Ok(VerticalAlign::Length(parse_length(input)?))
 }
