@@ -111,7 +111,6 @@ Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
 - `box-sizing` (ou documenter clairement le modèle actuel content-box).
-- `text-align: left/center/right` simple.
 
 Fait :
 - couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
@@ -122,7 +121,9 @@ Fait :
   `border-color`), prises en compte dans les boîtes de layout et peintes par
   `nav-paint` ;
 - `overflow: hidden` : clip des descendants et du contenu à la padding box,
-  appliqué dans la display list puis au raster.
+  appliqué dans la display list puis au raster ;
+- `text-align: left/center/right` : alignement des lignes inline dans un bloc,
+  hérité et appliqué au layout.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 

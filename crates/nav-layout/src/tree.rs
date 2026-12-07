@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use nav_css::{ComputedStyle, Dimension, Display, StyleTree};
+use std::collections::HashMap;
+
+use nav_css::{ComputedStyle, Dimension, Display, StyleTree, TextAlign};
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 
 use crate::geometry::{Edges, Rect};
@@ -407,6 +409,7 @@ impl LayoutTree {
         let children = self.boxes[box_id.index()].children.clone();
         let content_x = self.boxes[box_id.index()].content.x;
         let content_width = self.boxes[box_id.index()].content.width;
+        let text_align = self.boxes[box_id.index()].style.text_align;
         let mut cursor_y = self.boxes[box_id.index()].content.y;
 
         let has_block = children.iter().any(|id| self.boxes[id.index()].is_block());
@@ -424,6 +427,7 @@ impl LayoutTree {
                         content_x,
                         cursor_y,
                         content_width,
+                        text_align,
                     );
                     laid_out.extend(fragments);
                     cursor_y = end_y;
@@ -440,15 +444,25 @@ impl LayoutTree {
                 laid_out.push(child);
             }
             if !inline_run.is_empty() {
-                let (fragments, end_y) =
-                    self.layout_inline_children(inline_run, content_x, cursor_y, content_width);
+                let (fragments, end_y) = self.layout_inline_children(
+                    inline_run,
+                    content_x,
+                    cursor_y,
+                    content_width,
+                    text_align,
+                );
                 laid_out.extend(fragments);
                 cursor_y = end_y;
             }
             self.boxes[box_id.index()].children = laid_out;
         } else {
-            let (new_children, end_y) =
-                self.layout_inline_children(children, content_x, cursor_y, content_width);
+            let (new_children, end_y) = self.layout_inline_children(
+                children,
+                content_x,
+                cursor_y,
+                content_width,
+                text_align,
+            );
             let b = &mut self.boxes[box_id.index()];
             b.children = new_children;
             let auto_height = (end_y - b.content.y).max(0.0);
@@ -475,6 +489,7 @@ impl LayoutTree {
         start_x: f32,
         start_y: f32,
         max_width: f32,
+        text_align: TextAlign,
     ) -> (Vec<BoxId>, f32) {
         let mut inline = InlineLayout::new(start_x, start_y, max_width);
         let mut out = Vec::new();
@@ -488,7 +503,133 @@ impl LayoutTree {
         } else {
             inline.end_y()
         };
+        self.align_inline_run(&out, start_x, max_width, text_align);
         (out, end_y)
+    }
+
+    fn align_inline_run(
+        &mut self,
+        roots: &[BoxId],
+        start_x: f32,
+        max_width: f32,
+        text_align: TextAlign,
+    ) {
+        if text_align == TextAlign::Left || max_width <= 0.0 {
+            return;
+        }
+
+        let mut texts = Vec::new();
+        for &root in roots {
+            self.collect_text_boxes(root, &mut texts, true);
+        }
+
+        let line_key = |y: f32| (y * 100.0).round() as i64;
+        let mut lines: HashMap<i64, (f32, f32)> = HashMap::new();
+        for &id in &texts {
+            let rect = self.boxes[id.index()].content;
+            let line = lines
+                .entry(line_key(rect.y))
+                .or_insert((rect.x, rect.x + rect.width));
+            line.0 = line.0.min(rect.x);
+            line.1 = line.1.max(rect.x + rect.width);
+        }
+
+        let mut offsets = HashMap::new();
+        for (&line, &(left, right)) in &lines {
+            let offset = match text_align {
+                TextAlign::Left => 0.0,
+                TextAlign::Center => (start_x + max_width - left - right) / 2.0,
+                TextAlign::Right => start_x + max_width - right,
+            };
+            offsets.insert(line, offset);
+        }
+
+        for &id in &texts {
+            let y = self.boxes[id.index()].content.y;
+            if let Some(offset) = offsets.get(&line_key(y)) {
+                self.boxes[id.index()].content.x += *offset;
+            }
+        }
+
+        for &root in roots {
+            self.align_inline_boxes(root, &offsets, &line_key);
+        }
+    }
+
+    fn collect_text_boxes(&self, id: BoxId, out: &mut Vec<BoxId>, is_root: bool) {
+        let layout_box = &self.boxes[id.index()];
+        if layout_box.is_text() {
+            out.push(id);
+            return;
+        }
+        if !is_root && layout_box.is_block() {
+            return;
+        }
+        for &child in &layout_box.children {
+            self.collect_text_boxes(child, out, false);
+        }
+    }
+
+    fn align_inline_boxes(
+        &mut self,
+        id: BoxId,
+        offsets: &HashMap<i64, f32>,
+        line_key: &impl Fn(f32) -> i64,
+    ) {
+        match self.boxes[id.index()].kind {
+            BoxKind::Inline => {}
+            _ => return,
+        }
+
+        let children = self.boxes[id.index()].children.clone();
+        for child in children {
+            self.align_inline_boxes(child, offsets, line_key);
+        }
+
+        let Some(offset) = self.first_text_offset(id, offsets, line_key) else {
+            return;
+        };
+        let (content_x, content_y, font_size, children) = {
+            let b = &self.boxes[id.index()];
+            (
+                b.content.x + offset,
+                b.content.y,
+                b.style.font_size,
+                b.children.clone(),
+            )
+        };
+        let mut right = content_x;
+        let mut bottom = content_y;
+        for child in children {
+            let child = &self.boxes[child.index()];
+            right = right.max(child.content.x + child.content.width);
+            bottom = bottom.max(child.content.y + child.content.height);
+        }
+        let b = &mut self.boxes[id.index()];
+        b.content.x = content_x;
+        b.content.width = (right - content_x).max(0.0);
+        b.content.height = (bottom - content_y).max(font_size * 1.2);
+    }
+
+    fn first_text_offset(
+        &self,
+        id: BoxId,
+        offsets: &HashMap<i64, f32>,
+        line_key: &impl Fn(f32) -> i64,
+    ) -> Option<f32> {
+        let layout_box = &self.boxes[id.index()];
+        if layout_box.is_text() {
+            return offsets.get(&line_key(layout_box.content.y)).copied();
+        }
+        if layout_box.is_block() {
+            return None;
+        }
+        for &child in &layout_box.children {
+            if let Some(offset) = self.first_text_offset(child, offsets, line_key) {
+                return Some(offset);
+            }
+        }
+        None
     }
 
     fn layout_text_box(&mut self, box_id: BoxId, inline: &mut InlineLayout, out: &mut Vec<BoxId>) {

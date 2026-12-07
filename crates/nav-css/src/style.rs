@@ -79,6 +79,15 @@ pub enum Overflow {
     Hidden,
 }
 
+/// Horizontal alignment of inline content inside a block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
 /// Four physical edges, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
@@ -145,6 +154,7 @@ pub struct ComputedStyle {
     pub border_style: BorderStyle,
     pub border_color: Color,
     pub overflow: Overflow,
+    pub text_align: TextAlign,
 }
 
 impl ComputedStyle {
@@ -164,6 +174,7 @@ impl ComputedStyle {
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
             overflow: Overflow::Visible,
+            text_align: TextAlign::Left,
         }
     }
 
@@ -183,6 +194,7 @@ impl ComputedStyle {
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
             overflow: Overflow::Visible,
+            text_align: parent.text_align,
         }
     }
 
@@ -227,6 +239,7 @@ impl ComputedStyle {
             Declaration::BorderStyle(value) => self.border_style = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
             Declaration::Overflow(value) => self.overflow = *value,
+            Declaration::TextAlign(value) => self.text_align = *value,
         }
     }
 }
@@ -265,4 +278,5 @@ pub(crate) enum Declaration {
     BorderStyle(BorderStyle),
     BorderColor(Color),
     Overflow(Overflow),
+    TextAlign(TextAlign),
 }

@@ -4,7 +4,7 @@
 
 use nav_css::{
     BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow, StyleSheet,
-    StyleTree, stylesheets_from_document,
+    StyleTree, TextAlign, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -290,6 +290,25 @@ fn parses_overflow() {
 
     assert_eq!(style(&tree, hidden).overflow, Overflow::Hidden);
     assert_eq!(style(&tree, visible).overflow, Overflow::Visible);
+}
+
+#[test]
+fn parses_and_inherits_text_align() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let centered = element(&mut document, body, "div", &[]);
+    let span = element(&mut document, centered, "span", &[]);
+    let right = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "body { text-align: center; } p { text-align: right; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, centered).text_align, TextAlign::Center);
+    assert_eq!(style(&tree, span).text_align, TextAlign::Center);
+    assert_eq!(style(&tree, right).text_align, TextAlign::Right);
 }
 
 #[test]

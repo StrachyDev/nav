@@ -161,6 +161,45 @@ fn exposes_overflow_and_padding_box() {
     );
 }
 
+fn text_box_x(tree: &LayoutTree, node: NodeId) -> f32 {
+    tree.boxes()
+        .iter()
+        .find(|b| b.node() == Some(node) && b.is_text())
+        .expect("text box")
+        .content()
+        .x
+}
+
+#[test]
+fn centers_and_right_aligns_inline_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let centered = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;text-align:center")],
+    );
+    let centered_text = text(&mut document, centered, "abc");
+    let right = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;text-align:right")],
+    );
+    let right_text = text(&mut document, right, "abc");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // Each glyph advances font_size * 0.6 = 9.6 px, so "abc" is 28.8 px wide.
+    let width = 28.8;
+    assert!((text_box_x(&layout, centered_text) - (100.0 - width) / 2.0).abs() < 0.01);
+    assert!((text_box_x(&layout, right_text) - (100.0 - width)).abs() < 0.01);
+}
+
 #[test]
 fn resolves_percentage_width_against_containing_block() {
     let mut document = Document::new();
