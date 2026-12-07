@@ -5,6 +5,7 @@ Document de reprise pour continuer le projet sur une autre machine.
 ## État actuel (branche `main`, poussée)
 
 Derniers commits :
+- `76505d3` Make inline layout handle whitespace, wrapping and line breaks
 - `d001472` Validate HTML parser against html5lib tree-construction corpus
 - `c07e650` Add html5lib tree-construction test harness
 - `f5fb122` Add basic scroll support in viewer rendering
