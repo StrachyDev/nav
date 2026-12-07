@@ -702,6 +702,31 @@ baseline indicative. Aucun seuil bloquant n'est imposé dans `check.sh`, les
 runners partagés étant trop bruités. La stratégie reste : mesurer avant
 d'optimiser, puis comparer avant/après sur la même machine.
 
+### Backlog d'optimisations mesurées
+
+Sur la démo 800x600, le rendu logiciel pèse plus de 95 % du temps de frame
+(~1,47 ms contre ~17 µs de disposition et ~0,4 µs de display list). La
+génération des masques de glyphes représente environ 5 % (~77 µs pour ~220
+caractères visibles). Le reste est du mélange pixel par pixel dans le
+rasteriseur. Ces mesures interdisent d'optimiser au hasard : les postes
+suivants restent volontairement dans le backlog jusqu'à ce qu'un déclencheur
+les rende utiles.
+
+| Optimisation | Gain attendu aujourd'hui | Coût / risque | Déclencheur |
+|---|---|---|---|
+| Cache ou atlas de glyphes | ~5 % au mieux (masques de glyphes), moins après surcoût de cache | cache par `(char, taille)`, gestion mémoire, propriété partagée | atlas nécessaire à `wgpu`, pages très riches en texte, ou texte devenu dominant |
+| Rasterisation par spans au lieu de rectangles 1×1 | potentiellement fort, à mesurer | réécriture locale de `fill_rect`/blend | si le backend logiciel reste principal et que le viewer doit être plus fluide |
+| Repaint partiel au scroll | fort sur le défilement | invalidation de zones, copie de framebuffer | si le scroll devient perceptiblement saccadé |
+| Cache de layout et de display list | ~1-2 % ici | invalidation fine, dépendances entre étages | pages dynamiques, interaction, ou layout qui dépasse le rendu |
+| Runs de glyphes pré-positionnés | prépare shaping/bidi et l'atlas | change le contrat de `DisplayItem::Text` | arrivée du shaping ou du backend GPU |
+| Benchmarks parsing/styles | inconnu | harnais supplémentaire | si `Page::load` devient un chemin chaud |
+
+Règle : une ligne du backlog ne sort que si un benchmark ou une gêne
+utilisateur la justifie ; on remesure avant et après. Les choix structurels
+déjà faits (moteur de texte partagé, display list qui transporte ce moteur)
+sont conservés, car ils évitent une divergence layout/paint sans imposer de
+cache prématuré.
+
 ## Outillage et vérification locale
 
 - toolchain stable décrite dans `rust-toolchain.toml` ;

@@ -207,6 +207,12 @@ layout ~17 µs avec police TrueType, display list ~0,4 µs, rendu 800x600
 ~1,5 ms. Le rendu logiciel domine largement la disposition et la construction
 de la display list.
 
+Conséquence : les optimisations candidates (cache/atlas de glyphes,
+rasterisation par spans, repaint partiel, cache de layout, runs de glyphes)
+sont documentées dans le backlog de `docs/architecture.md` et ne seront
+intégrées qu'après un déclencheur mesuré. Le cache de glyphes seul ne
+représenterait qu'environ 5 % de la frame actuelle.
+
 ### 7. Étape suivante “grosse” (après 1-6)
 
 - Spike `wgpu` isolé pour présenter le framebuffer / primitives 2D (sans coupler au moteur trop tôt).
