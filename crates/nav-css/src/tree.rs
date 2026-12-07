@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::selector::INLINE_SPECIFICITY;
-use crate::style::{ComputedStyle, Display};
+use crate::style::{ComputedStyle, Declaration, Display};
 use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute, user_agent_stylesheet};
 
 /// Computed styles indexed by node.
@@ -143,7 +143,18 @@ fn compute_element(
     matched.sort_by_key(|(priority, _)| *priority);
 
     let mut style = ComputedStyle::inherited_from(parent_style);
+
+    // Custom properties are resolved lazily, so they must all be in place
+    // before any `var()` reference is substituted, whatever the source order.
+    for (_, declaration) in &matched {
+        if matches!(declaration.declaration, Declaration::Custom { .. }) {
+            style.apply(&declaration.declaration);
+        }
+    }
     for (_, declaration) in matched {
+        if matches!(declaration.declaration, Declaration::Custom { .. }) {
+            continue;
+        }
         style.apply(&declaration.declaration);
     }
     style

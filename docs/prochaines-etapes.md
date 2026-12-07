@@ -10,7 +10,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -121,6 +121,8 @@ Fait :
   du document et chemins résolus relativement au fichier HTML ;
 - `white-space: normal | nowrap` : `nowrap` empêche le retour à la ligne du
   texte, hérité comme en CSS ;
+- propriétés personnalisées `--x` et `var(--x, fallback)` : héritage,
+  substitution paresseuse et repli, sans `@property` ;
 - index des règles par clé de sélecteur droit (id/classe/type/universel) :
   `examples/youtube.html` avec ses 16 feuilles (≈4 Mo de CSS) passe d’environ
   28 s à moins d’une seconde de calcul de styles, à rendu identique.

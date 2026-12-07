@@ -2,6 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 /// An RGBA color with 8-bit channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
@@ -173,11 +176,12 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
+    pub(crate) custom_properties: Arc<HashMap<String, String>>,
 }
 
 impl ComputedStyle {
     /// Returns the CSS initial values.
-    pub const fn initial() -> Self {
+    pub fn initial() -> Self {
         Self {
             display: Display::Inline,
             color: Color::BLACK,
@@ -195,6 +199,7 @@ impl ComputedStyle {
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
+            custom_properties: Arc::new(HashMap::new()),
         }
     }
 
@@ -217,6 +222,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
+            custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
 
@@ -264,6 +270,17 @@ impl ComputedStyle {
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
+            Declaration::Custom { name, value } => {
+                Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
+            }
+            Declaration::Pending { name, value } => {
+                let Some(resolved) = substitute_vars(value, &self.custom_properties, 0) else {
+                    return;
+                };
+                for declaration in crate::stylesheet::parse_declaration_value(name, &resolved) {
+                    self.apply(&declaration);
+                }
+            }
         }
     }
 }
@@ -305,4 +322,114 @@ pub(crate) enum Declaration {
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),
+    Custom {
+        name: String,
+        value: String,
+    },
+    Pending {
+        name: String,
+        value: String,
+    },
+}
+
+/// Replaces `var(--name[, fallback])` references in `value`.
+///
+/// Returns `None` when a reference has no value and no fallback, or when
+/// substitution exceeds the recursion limit. CSS custom property values are
+/// substituted lazily so a value may reference properties declared later.
+fn substitute_vars(value: &str, custom: &HashMap<String, String>, depth: u32) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = find_var_function(rest) {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        let end = find_closing_paren(after)?;
+        let (name, fallback) = split_var_arguments(&after[..end]);
+        if !name.starts_with("--") {
+            return None;
+        }
+
+        let replacement = if let Some(replacement) = custom.get(name) {
+            substitute_vars(replacement, custom, depth + 1)?
+        } else {
+            let fallback = fallback?;
+            substitute_vars(fallback, custom, depth + 1)?
+        };
+        output.push_str(&replacement);
+        rest = &after[end + 1..];
+    }
+    output.push_str(rest);
+    Some(output)
+}
+
+fn find_var_function(value: &str) -> Option<usize> {
+    let bytes = value.as_bytes();
+    (0..bytes.len().saturating_sub(3))
+        .find(|&index| bytes[index..index + 4].eq_ignore_ascii_case(b"var("))
+}
+
+fn find_closing_paren(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut depth = 1;
+    let mut quote = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index += 1;
+            } else if byte == active {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                b'\\' => index += 1,
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn split_var_arguments(input: &str) -> (&str, Option<&str>) {
+    let bytes = input.as_bytes();
+    let mut depth = 0u32;
+    let mut quote = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index += 1;
+            } else if byte == active {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    return (input[..index].trim(), Some(input[index + 1..].trim()));
+                }
+                b'\\' => index += 1,
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    (input.trim(), None)
 }

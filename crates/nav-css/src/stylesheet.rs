@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
-    parse_important,
 };
 use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
@@ -330,9 +329,37 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
         input: &mut Parser<'i>,
         _start: &ParserState,
     ) -> Result<Self::Declaration, ParseError<()>> {
-        let declarations = parse_declaration(&name, input)?;
-        let important = input.try_parse(parse_important).is_ok();
+        // Consume the value once to recover its raw source text. Custom
+        // properties and `var()` references need the text as authored.
+        let start = input.position();
+        while input.next().is_ok() {}
+        let raw = input.slice_from(start);
         input.expect_exhausted()?;
+        let (value, important) = split_important(raw);
+
+        if name.starts_with("--") {
+            return Ok(vec![ParsedDeclaration {
+                declaration: Declaration::Custom {
+                    name: name.as_ref().to_owned(),
+                    value,
+                },
+                important,
+            }]);
+        }
+
+        if contains_var_function(&value) {
+            return Ok(vec![ParsedDeclaration {
+                declaration: Declaration::Pending {
+                    name: name.as_ref().to_owned(),
+                    value,
+                },
+                important,
+            }]);
+        }
+
+        let mut value_parser = Parser::new(&value);
+        let declarations = parse_declaration(&name, &mut value_parser)?;
+        value_parser.expect_exhausted()?;
 
         Ok(declarations
             .into_iter()
@@ -364,6 +391,63 @@ impl<'i> RuleBodyItemParser<'i, Vec<ParsedDeclaration>, ()> for DeclarationBlock
     fn parse_qualified(&self) -> bool {
         false
     }
+}
+
+/// Parses a substituted declaration value for a known property.
+pub(crate) fn parse_declaration_value(name: &str, value: &str) -> Vec<Declaration> {
+    let mut input = Parser::new(value);
+    let declarations = parse_declaration(name, &mut input).unwrap_or_default();
+    if input.expect_exhausted().is_ok() {
+        declarations
+    } else {
+        Vec::new()
+    }
+}
+
+fn contains_var_function(value: &str) -> bool {
+    value
+        .as_bytes()
+        .windows(4)
+        .any(|window| window.eq_ignore_ascii_case(b"var("))
+}
+
+fn split_important(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    if let Some(index) = last_unquoted_bang(trimmed)
+        && trimmed[index + 1..]
+            .trim()
+            .eq_ignore_ascii_case("important")
+    {
+        return (trimmed[..index].trim_end().to_owned(), true);
+    }
+    (trimmed.to_owned(), false)
+}
+
+/// Returns the index of the last `!` that is not inside a string literal.
+fn last_unquoted_bang(value: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut found = None;
+    let mut index = 0;
+    let bytes = value.as_bytes();
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index += 1;
+            } else if byte == active {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'!' => found = Some(index),
+                b'\\' => index += 1,
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    found
 }
 
 fn parse_declaration(

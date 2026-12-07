@@ -461,3 +461,91 @@ fn does_not_style_foreign_elements() {
 
     assert_eq!(style(&tree, rect).display, Display::Inline);
 }
+
+#[test]
+fn resolves_custom_properties_and_fallbacks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let span = element(&mut document, body, "span", &[]);
+    let sheets = [StyleSheet::parse(
+        "html { --brand: #123456; --space: 12px; } \
+         p { color: var(--brand); margin-top: var(--space); } \
+         span { color: var(--missing, rgb(0, 128, 0)); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::rgb(0x12, 0x34, 0x56));
+    assert_eq!(style(&tree, paragraph).margin.top, 12.0);
+    assert_eq!(style(&tree, span).color, Color::rgb(0, 128, 0));
+}
+
+#[test]
+fn custom_properties_are_inherited_and_resolved_out_of_order() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let section = element(&mut document, body, "section", &[]);
+    let paragraph = element(&mut document, section, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "section { color: var(--text); --text: #abcdef; } \
+         p { --nested: var(--text); color: var(--nested, black); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::rgb(0xab, 0xcd, 0xef));
+}
+
+#[test]
+fn unresolved_custom_property_keeps_the_inherited_value() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "body { color: red; } p { color: var(--missing); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn custom_property_values_may_be_invalid_for_the_using_property() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "body { --bad: not-a-color; color: red; } p { color: var(--bad); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn important_var_references_beat_inline_styles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "color: rgb(9, 9, 9)")],
+    );
+    let sheets = [StyleSheet::parse(
+        "body { --brand: #010203; } p { color: var(--brand) !important; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::rgb(0x01, 0x02, 0x03));
+}

@@ -161,6 +161,9 @@ Responsabilité actuelle :
 - propriétés `display`, `color`, `background-color`, `font-size`,
   `font-weight`, `width`, `height`, `margin`, `padding`, `border`,
   `overflow`, `text-align`, `box-sizing` et `white-space` ;
+- propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
+  paresseusement au calcul des styles, avec échec propre si une référence est
+  introuvable ;
 - valeurs en pixels, pourcentages pour `width`, et couleurs nommées,
   hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
@@ -174,8 +177,9 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de combinateurs autres que descendant, pas de
 pseudo-classes, pas d'attributs avec opérateurs autres que `=`, pas de `@media`,
-pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, et
-pas de chargement des feuilles distantes, de `@import` ou des URL encodées.
+pas de `calc()`, pas de `em`/`rem`, pas de pourcentages autres que `width`, pas
+de `@property`, et pas de chargement des feuilles distantes, de `@import` ou
+des URL encodées.
 Les déclarations et règles non reconnues sont ignorées.
 
 ### `nav-cli`
