@@ -14,7 +14,7 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::Selector;
 use crate::style::{
     BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontWeight, Overflow,
-    TextAlign,
+    TextAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -349,6 +349,8 @@ fn parse_declaration(
         vec![Declaration::TextAlign(parse_text_align(input)?)]
     } else if name.eq_ignore_ascii_case("box-sizing") {
         vec![Declaration::BoxSizing(parse_box_sizing(input)?)]
+    } else if name.eq_ignore_ascii_case("white-space") {
+        vec![Declaration::WhiteSpace(parse_white_space(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -647,6 +649,15 @@ fn parse_box_sizing(input: &mut Parser<'_>) -> Result<BoxSizing, ParseError<()>>
     match name.as_str() {
         "content-box" => Ok(BoxSizing::ContentBox),
         "border-box" => Ok(BoxSizing::BorderBox),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_white_space(input: &mut Parser<'_>) -> Result<WhiteSpace, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "normal" => Ok(WhiteSpace::Normal),
+        "nowrap" => Ok(WhiteSpace::Nowrap),
         _ => Err(ParseError::unexpected_token()),
     }
 }

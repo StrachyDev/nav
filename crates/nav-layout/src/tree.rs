@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use nav_css::{BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign};
+use nav_css::{BoxSizing, ComputedStyle, Dimension, Display, StyleTree, TextAlign, WhiteSpace};
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 
 use crate::geometry::{Edges, Rect};
@@ -651,7 +651,8 @@ impl LayoutTree {
         let font_size = style.font_size;
         let char_width = font_size * 0.6;
         let line_h = font_size * 1.2;
-        let limit = inline.limit();
+        let wraps = style.white_space != WhiteSpace::Nowrap;
+        let limit = if wraps { inline.limit() } else { f32::INFINITY };
 
         let mut current = String::new();
         let mut current_width = 0.0f32;
@@ -705,7 +706,7 @@ impl LayoutTree {
                 0.0
             };
 
-            if inline.x > inline.start_x && inline.x + space_width + token_width > limit {
+            if wraps && inline.x > inline.start_x && inline.x + space_width + token_width > limit {
                 flush!();
                 inline.wrap();
             } else if space_width > 0.0 {
@@ -721,12 +722,13 @@ impl LayoutTree {
             }
             inline.pending_space = false;
 
-            if inline.x > inline.start_x && inline.x + token_width > limit {
+            if wraps && inline.x > inline.start_x && inline.x + token_width > limit {
                 flush!();
                 inline.wrap();
             }
 
-            if inline.max_width > 0.0
+            if wraps
+                && inline.max_width > 0.0
                 && token_width > inline.max_width
                 && inline.x <= inline.start_x
             {

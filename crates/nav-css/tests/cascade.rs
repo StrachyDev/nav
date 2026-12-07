@@ -4,7 +4,7 @@
 
 use nav_css::{
     BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, Overflow,
-    StyleSheet, StyleTree, TextAlign, stylesheets_from_document,
+    StyleSheet, StyleTree, TextAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -290,6 +290,25 @@ fn parses_overflow() {
 
     assert_eq!(style(&tree, hidden).overflow, Overflow::Hidden);
     assert_eq!(style(&tree, visible).overflow, Overflow::Visible);
+}
+
+#[test]
+fn parses_and_inherits_white_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let nowrap = element(&mut document, body, "div", &[]);
+    let span = element(&mut document, nowrap, "span", &[]);
+    let normal = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { white-space: nowrap; } p { white-space: normal; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, nowrap).white_space, WhiteSpace::Nowrap);
+    assert_eq!(style(&tree, span).white_space, WhiteSpace::Nowrap);
+    assert_eq!(style(&tree, normal).white_space, WhiteSpace::Normal);
 }
 
 #[test]

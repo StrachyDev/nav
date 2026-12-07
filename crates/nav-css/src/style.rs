@@ -88,6 +88,14 @@ pub enum TextAlign {
     Right,
 }
 
+/// Whether inline content may wrap at line boundaries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhiteSpace {
+    #[default]
+    Normal,
+    Nowrap,
+}
+
 /// Whether `width` refers to the content box or the border box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoxSizing {
@@ -164,6 +172,7 @@ pub struct ComputedStyle {
     pub overflow: Overflow,
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
+    pub white_space: WhiteSpace,
 }
 
 impl ComputedStyle {
@@ -185,6 +194,7 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
+            white_space: WhiteSpace::Normal,
         }
     }
 
@@ -206,6 +216,7 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
+            white_space: parent.white_space,
         }
     }
 
@@ -252,6 +263,7 @@ impl ComputedStyle {
             Declaration::Overflow(value) => self.overflow = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
+            Declaration::WhiteSpace(value) => self.white_space = *value,
         }
     }
 }
@@ -292,4 +304,5 @@ pub(crate) enum Declaration {
     Overflow(Overflow),
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
+    WhiteSpace(WhiteSpace),
 }

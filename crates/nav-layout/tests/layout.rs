@@ -235,6 +235,42 @@ fn applies_box_sizing_to_width() {
 }
 
 #[test]
+fn nowrap_keeps_text_on_a_single_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let normal = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:60px")],
+    );
+    text(&mut document, normal, "Hello world this wraps");
+    let nowrap = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:60px;white-space:nowrap")],
+    );
+    text(&mut document, nowrap, "Hello world this wraps");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let normal_box = find_box_for_node(&layout, normal).expect("normal");
+    let nowrap_box = find_box_for_node(&layout, nowrap).expect("nowrap");
+
+    assert!(
+        normal_box.content().height > nowrap_box.content().height,
+        "nowrap must not wrap"
+    );
+    assert_eq!(nowrap_box.children().len(), 1);
+    let single = layout.get(nowrap_box.children()[0]).expect("text");
+    assert!(single.content().width > 60.0);
+}
+
+#[test]
 fn resolves_percentage_width_against_containing_block() {
     let mut document = Document::new();
     let root = document.root();

@@ -10,7 +10,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/width/height/margin/padding/border/overflow/text-align/box-sizing/white-space`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, effondrement des espaces, wrapping texte et `<br>`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Rendu headless (`nav-paint`) : display list, fonds, texte bitmap 5x7 ASCII, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -94,14 +94,14 @@ ne produit plus de boîte dépassant la largeur du viewport après le correctif
 bloc-dans-inline ; les éléments `hidden` sont absents de l'arbre de layout.
 
 Reste hors périmètre pour l'instant : fonds inline répétés sur chaque ligne,
-`white-space`, largeur des glyphes réelle.
+largeur des glyphes réelle, valeurs `white-space` autres que `normal`/`nowrap`.
 
 ### 3. Étendre CSS/layout (petits incréments)
 
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `white-space` et `vertical-align` simples.
+- `vertical-align` simple.
 
 Fait :
 - couleurs `rgb()`/`rgba()` (syntaxe virgule et moderne, canaux numériques ou
@@ -118,7 +118,9 @@ Fait :
 - `box-sizing: content-box | border-box` : `width` désigne la content box ou la
   border box, les largeurs restant bornées à l'espace disponible ;
 - feuilles `<link rel="stylesheet">` locales : sources collectées dans l'ordre
-  du document et chemins résolus relativement au fichier HTML.
+  du document et chemins résolus relativement au fichier HTML ;
+- `white-space: normal | nowrap` : `nowrap` empêche le retour à la ligne du
+  texte, hérité comme en CSS.
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 
