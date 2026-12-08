@@ -1203,7 +1203,8 @@ fn parses_flex_container_properties_without_inheriting_them() {
         &[(
             "style",
             "display:flex;flex-direction:row-reverse;flex-wrap:wrap-reverse;\
-             justify-content:space-between;align-items:center",
+             flex-grow:2;flex-shrink:3;justify-content:space-between;\
+             align-items:center",
         )],
     );
     let child = element(&mut document, flex, "span", &[]);
@@ -1213,6 +1214,8 @@ fn parses_flex_container_properties_without_inheriting_them() {
     assert_eq!(style(&tree, flex).display, Display::Flex);
     assert_eq!(style(&tree, flex).flex_direction, FlexDirection::RowReverse);
     assert_eq!(style(&tree, flex).flex_wrap, FlexWrap::WrapReverse);
+    assert_eq!(style(&tree, flex).flex_grow, 2.0);
+    assert_eq!(style(&tree, flex).flex_shrink, 3.0);
     assert_eq!(
         style(&tree, flex).justify_content,
         JustifyContent::SpaceBetween
@@ -1221,11 +1224,31 @@ fn parses_flex_container_properties_without_inheriting_them() {
 
     assert_eq!(style(&tree, child).flex_direction, FlexDirection::Row);
     assert_eq!(style(&tree, child).flex_wrap, FlexWrap::NoWrap);
+    assert_eq!(style(&tree, child).flex_grow, 0.0);
+    assert_eq!(style(&tree, child).flex_shrink, 1.0);
     assert_eq!(
         style(&tree, child).justify_content,
         JustifyContent::FlexStart
     );
     assert_eq!(style(&tree, child).align_items, AlignItems::Stretch);
+}
+
+#[test]
+fn ignores_invalid_flex_factors() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "flex-grow:-1;flex-shrink:-2")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, flex).flex_grow, 0.0);
+    assert_eq!(style(&tree, flex).flex_shrink, 1.0);
 }
 
 #[test]

@@ -723,6 +723,10 @@ fn parse_declaration(
         vec![Declaration::FlexDirection(parse_flex_direction(input)?)]
     } else if name.eq_ignore_ascii_case("flex-wrap") {
         vec![Declaration::FlexWrap(parse_flex_wrap(input)?)]
+    } else if name.eq_ignore_ascii_case("flex-grow") {
+        vec![Declaration::FlexGrow(parse_flex_factor(input)?)]
+    } else if name.eq_ignore_ascii_case("flex-shrink") {
+        vec![Declaration::FlexShrink(parse_flex_factor(input)?)]
     } else if name.eq_ignore_ascii_case("justify-content") {
         vec![Declaration::JustifyContent(parse_justify_content(input)?)]
     } else if name.eq_ignore_ascii_case("align-items") {
@@ -1170,6 +1174,15 @@ fn parse_flex_wrap(input: &mut Parser<'_>) -> Result<FlexWrap, ParseError<()>> {
         "wrap" => Ok(FlexWrap::Wrap),
         "wrap-reverse" => Ok(FlexWrap::WrapReverse),
         _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    let value = input.expect_number()?;
+    if value.is_finite() && value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(ParseError::unexpected_token())
     }
 }
 

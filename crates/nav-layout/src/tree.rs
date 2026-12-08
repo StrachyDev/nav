@@ -236,6 +236,10 @@ impl UsedEdges {
     fn horizontal(self) -> f32 {
         self.horizontal_extra() + self.margin.horizontal()
     }
+
+    fn vertical(self) -> f32 {
+        self.vertical_extra() + self.margin.vertical()
+    }
 }
 
 /// One laid-out flex item, in the coordinates used for main-axis placement.
@@ -246,6 +250,8 @@ struct FlexItem {
     has_auto_height: bool,
     replaced: bool,
     text: bool,
+    grow: f32,
+    shrink: f32,
 }
 
 /// Partitions flex items into lines along the main axis.
@@ -961,8 +967,9 @@ impl LayoutTree {
 
     /// Lays out a block-level flex container.
     ///
-    /// Items keep their intrinsic main size: there is no `flex-grow` or
-    /// `flex-shrink` yet. `flex-wrap` partitions items into lines when the main
+    /// Items start from their intrinsic main size. `flex-grow` distributes the
+    /// free space of each line and `flex-shrink` reduces overflowing items
+    /// before placement. `flex-wrap` partitions items into lines when the main
     /// size is definite, `justify-content` distributes the remaining space in
     /// each line, and `align-items` positions items on the cross axis. Both the
     /// row and column directions are supported. Flex lines are stretched to
@@ -993,7 +1000,7 @@ impl LayoutTree {
 
         let mut items = Vec::with_capacity(children.len());
         for &child in &children {
-            items.push(self.layout_flex_item(child, content, stretch_width));
+            items.push(self.layout_flex_item(child, content, stretch_width, None, is_row));
         }
 
         let total_main: f32 = if is_row {
@@ -1021,6 +1028,14 @@ impl LayoutTree {
             is_row,
             main_size,
             main_size_definite,
+        );
+        self.apply_flex_main_sizes(
+            &mut items,
+            &lines,
+            main_size,
+            is_row,
+            content,
+            stretch_width,
         );
 
         let mut line_cross: Vec<f32> = lines
@@ -1174,11 +1189,76 @@ impl LayoutTree {
         self.layout_out_of_flow_children(box_id, out_of_flow);
     }
 
+    /// Grows or shrinks the items of each flex line along the main axis.
+    ///
+    /// Free space is distributed according to `flex-grow`; overflow is removed
+    /// according to `flex-shrink` weighted by the base main size. Items are
+    /// laid out again with their target main size so their contents reflow.
+    fn apply_flex_main_sizes(
+        &mut self,
+        items: &mut [FlexItem],
+        lines: &[Vec<usize>],
+        main_size: f32,
+        is_row: bool,
+        container: Rect,
+        stretch_width: bool,
+    ) {
+        let main_of = |item: &FlexItem| {
+            if is_row {
+                item.outer_width
+            } else {
+                item.outer_height
+            }
+        };
+        for line in lines {
+            let base_total: f32 = line.iter().map(|&index| main_of(&items[index])).sum();
+            let free = main_size - base_total;
+            if free.abs() <= 0.01 {
+                continue;
+            }
+            let weights: Vec<f32> = line
+                .iter()
+                .map(|&index| {
+                    let item = &items[index];
+                    if free > 0.0 {
+                        item.grow
+                    } else {
+                        main_of(item) * item.shrink
+                    }
+                })
+                .collect();
+            let total_weight: f32 = weights.iter().sum();
+            if total_weight <= 0.0 {
+                continue;
+            }
+            let targets: Vec<(usize, f32)> = line
+                .iter()
+                .zip(&weights)
+                .filter_map(|(&index, &weight)| {
+                    let base = main_of(&items[index]);
+                    let target = (base + free * weight / total_weight).max(0.0);
+                    ((target - base).abs() > 0.01).then_some((index, target))
+                })
+                .collect();
+            for (index, target) in targets {
+                items[index] = self.layout_flex_item(
+                    items[index].id,
+                    container,
+                    stretch_width,
+                    Some(target),
+                    is_row,
+                );
+            }
+        }
+    }
+
     fn layout_flex_item(
         &mut self,
         box_id: BoxId,
         container: Rect,
         stretch_width: bool,
+        forced_main: Option<f32>,
+        is_row: bool,
     ) -> FlexItem {
         let (style, kind, children) = {
             let b = &self.boxes[box_id.index()];
@@ -1187,20 +1267,67 @@ impl LayoutTree {
         let edges = UsedEdges::from_style(&style);
         let text = matches!(kind, BoxKind::Text(_));
         let replaced = matches!(kind, BoxKind::Image(_));
+        let forced_content = forced_main.map(|outer| {
+            let extra = if is_row {
+                edges.horizontal()
+            } else {
+                edges.vertical()
+            };
+            (outer - extra).max(0.0)
+        });
 
         if replaced {
             self.layout_replaced(box_id, container, container.y, false);
+            if let Some(main) = forced_content {
+                let b = &mut self.boxes[box_id.index()];
+                let (intrinsic_w, intrinsic_h) = match &b.kind {
+                    BoxKind::Image(image) => (image.width as f32, image.height as f32),
+                    _ => (1.0, 1.0),
+                };
+                if is_row {
+                    let width =
+                        clamp_width(&style, main, container.width, edges.horizontal_extra());
+                    let height = if style.height == Dimension::Auto {
+                        intrinsic_h * width / intrinsic_w
+                    } else {
+                        b.content.height
+                    };
+                    b.content.width = width;
+                    b.content.height = height.max(0.0);
+                } else {
+                    let height = main.max(0.0);
+                    let width = if style.width == Dimension::Auto {
+                        intrinsic_w * height / intrinsic_h
+                    } else {
+                        b.content.width
+                    };
+                    b.content.width = width.max(0.0);
+                    b.content.height = height;
+                }
+            }
         } else if text {
             let preferred = self.preferred_content_width(box_id);
             let available = (container.width - edges.horizontal()).max(0.0);
-            let width = resolve_content_width(&style, container.width, available, preferred);
+            let width = if is_row {
+                forced_content.map_or_else(
+                    || resolve_content_width(&style, container.width, available, preferred),
+                    |main| clamp_width(&style, main, container.width, edges.horizontal_extra()),
+                )
+            } else {
+                resolve_content_width(&style, container.width, available, preferred)
+            };
             let line_height = style.line_height.used(style.font_size);
+            let height = if is_row {
+                line_height
+            } else {
+                forced_content.unwrap_or(line_height)
+            };
             let b = &mut self.boxes[box_id.index()];
             b.content = Rect {
                 x: container.x + edges.margin.left + edges.border.left + edges.padding.left,
                 y: container.y + edges.margin.top + edges.border.top + edges.padding.top,
                 width,
-                height: line_height,
+                height,
             };
             b.padding = edges.padding;
             b.border = edges.border;
@@ -1208,8 +1335,18 @@ impl LayoutTree {
         } else {
             let preferred = self.max_content_width(&children);
             let available = (container.width - edges.horizontal()).max(0.0);
-            let auto_width = if stretch_width { available } else { preferred };
-            let width = resolve_content_width(&style, container.width, available, auto_width);
+            let width = if is_row {
+                forced_content.map_or_else(
+                    || {
+                        let auto_width = if stretch_width { available } else { preferred };
+                        resolve_content_width(&style, container.width, available, auto_width)
+                    },
+                    |main| clamp_width(&style, main, container.width, edges.horizontal_extra()),
+                )
+            } else {
+                let auto_width = if stretch_width { available } else { preferred };
+                resolve_content_width(&style, container.width, available, auto_width)
+            };
             {
                 let b = &mut self.boxes[box_id.index()];
                 b.content.x =
@@ -1225,6 +1362,9 @@ impl LayoutTree {
             } else {
                 self.layout_block_children(box_id);
             }
+            if !is_row && let Some(main) = forced_content {
+                self.boxes[box_id.index()].content.height = main;
+            }
         }
 
         let margin_box = self.boxes[box_id.index()].margin_box();
@@ -1235,6 +1375,8 @@ impl LayoutTree {
             has_auto_height: style.height == Dimension::Auto,
             replaced,
             text,
+            grow: style.flex_grow,
+            shrink: style.flex_shrink,
         }
     }
 

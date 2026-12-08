@@ -1977,3 +1977,209 @@ fn column_flex_uses_its_widest_child_for_shrink_to_fit() {
     // "abcdefgh" is 8 * 16 * 0.6 = 76.8 px; a row would sum both children.
     assert!((inline_box.content().width - 76.8).abs() < 0.01);
 }
+
+#[test]
+fn flex_row_grows_items_from_free_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;flex-grow:1")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(container_box.content().height, 10.0);
+    assert_eq!(first_box.content().width, 250.0);
+    assert_eq!(second_box.content().width, 50.0);
+    assert_eq!(second_box.content().x, 250.0);
+}
+
+#[test]
+fn flex_row_grows_items_proportionally() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;flex-grow:1")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;flex-grow:2")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert!((first_box.content().width - 116.666_67).abs() < 0.01);
+    assert!((second_box.content().width - 183.333_33).abs() < 0.01);
+    assert!((second_box.content().x - 116.666_67).abs() < 0.01);
+}
+
+#[test]
+fn flex_row_shrinks_items_to_fit() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:100px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:80px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:80px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().width, 50.0);
+    assert_eq!(second_box.content().width, 50.0);
+    assert_eq!(second_box.content().x, 50.0);
+}
+
+#[test]
+fn flex_shrink_zero_keeps_the_item_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:100px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:80px;height:10px;flex-shrink:0")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:80px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().width, 80.0);
+    assert_eq!(second_box.content().width, 20.0);
+    assert_eq!(second_box.content().x, 80.0);
+}
+
+#[test]
+fn flex_column_grows_items_to_fill_the_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;width:100px;height:100px",
+        )],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "height:20px;flex-grow:1")],
+    );
+    let second = element(&mut document, container, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().height, 80.0);
+    assert_eq!(second_box.content().height, 20.0);
+    assert_eq!(second_box.content().y, 80.0);
+}
+
+#[test]
+fn flex_column_does_not_grow_with_an_auto_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column;width:100px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "height:20px;flex-grow:1")],
+    );
+    let second = element(&mut document, container, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(container_box.content().height, 40.0);
+    assert_eq!(first_box.content().height, 20.0);
+    assert_eq!(second_box.content().height, 20.0);
+}

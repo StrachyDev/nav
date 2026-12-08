@@ -129,6 +129,22 @@
         height: auto;
     }
 
+    .narrow {
+        width: 240px;
+    }
+
+    .grow-1 {
+        flex-grow: 1;
+    }
+
+    .grow-2 {
+        flex-grow: 2;
+    }
+
+    .shrink-0 {
+        flex-shrink: 0;
+    }
+
     .position-box {
         position: relative;
         width: 300px;
@@ -152,7 +168,7 @@
 </head>
 <body>
 <h1>Nav flexbox smoke test</h1>
-<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b> et positionnement absolu de base, sans grow ni shrink.</p>
+<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b>, <b>flex-grow</b>/<b>flex-shrink</b> et positionnement absolu de base.</p>
 
 <div class="section">
     <h2>row / flex-start</h2>
@@ -234,6 +250,33 @@
         <div class="box">4</div>
         <div class="box">5</div>
         <div class="box">6</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / flex-grow</h2>
+    <div class="row">
+        <div class="box grow-1">1</div>
+        <div class="box grow-2">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / flex-shrink</h2>
+    <div class="row narrow">
+        <div class="box shrink-0">fixe</div>
+        <div class="box">2</div>
+        <div class="box">3</div>
+        <div class="box">4</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>column / flex-grow</h2>
+    <div class="column stack" style="height: 180px">
+        <div class="box grow-1">grandit</div>
+        <div class="box">fixe</div>
     </div>
 </div>
 

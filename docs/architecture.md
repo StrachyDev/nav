@@ -276,12 +276,13 @@ Responsabilité actuelle :
 - conteneurs `display: flex` :
   `flex-direction: row | row-reverse | column | column-reverse`,
   `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,
-  `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`) et
-  `align-items` (`flex-start`, `flex-end`, `center`, `stretch`) ; les items
-  conservent leur taille explicite ou max-content, `stretch` étire la dimension
-  transversale automatique, les espaces blancs isolés ne deviennent pas des
-  items, et les lignes sont étirées transversalement comme avec
-  `align-content: stretch` ;
+  `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`),
+  `align-items` (`flex-start`, `flex-end`, `center`, `stretch`),
+  `flex-grow` et `flex-shrink` ; les items partent de leur taille explicite ou
+  max-content, l'espace libre est réparti selon `flex-grow`, le débordement est
+  réduit selon `flex-shrink`, `stretch` étire la dimension transversale
+  automatique, les espaces blancs isolés ne deviennent pas des items, et les
+  lignes sont étirées transversalement comme avec `align-content: stretch` ;
 - positionnement basique : les boîtes `absolute` et `fixed` sortent du flux et
   ne contribuent plus à la taille de leur parent ; une boîte absolue se résout
   contre la boîte de contenu du parent direct, une boîte fixe contre le
@@ -304,7 +305,7 @@ de bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Le positionnement ne choisit pas encore l'ancêtre positionné le plus
 proche comme bloc conteneur et ignore les décalages de `position: relative`.
-Flexbox ne gère pas `flex-grow`/`flex-shrink`, `gap`, `order` ni `align-self`.
+Flexbox ne gère pas encore `gap`, `order` ni `align-self`.
 
 ### `nav-paint`
 
