@@ -235,6 +235,23 @@ fn parses_automatic_margins() {
 }
 
 #[test]
+fn parses_inline_block_display() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let inline_block = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:inline-block")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, inline_block).display, Display::InlineBlock);
+}
+
+#[test]
 fn parses_hex_and_named_colors() {
     let mut document = Document::new();
     let root = document.root();

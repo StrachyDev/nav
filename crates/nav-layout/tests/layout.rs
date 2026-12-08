@@ -1229,3 +1229,142 @@ fn vertical_auto_margins_resolve_to_zero() {
     assert_eq!(b.content().x, 75.0);
     assert_eq!(b.content().y, 0.0);
 }
+
+#[test]
+fn inline_blocks_flow_inline_and_wrap() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;width:40px;height:20px")],
+    );
+    let second = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;width:40px;height:20px")],
+    );
+    let third = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;width:40px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let rect = |node| {
+        let b = find_box_for_node(&layout, node).expect("box");
+        (
+            b.content().x,
+            b.content().y,
+            b.content().width,
+            b.content().height,
+        )
+    };
+
+    assert_eq!(rect(first), (0.0, 0.0, 40.0, 20.0));
+    assert_eq!(rect(second), (40.0, 0.0, 40.0, 20.0));
+    // The third box does not fit on the first line.
+    assert_eq!(rect(third), (0.0, 20.0, 40.0, 20.0));
+}
+
+#[test]
+fn inline_block_auto_width_shrinks_to_fit_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let badge = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;font-size:16px")],
+    );
+    text(&mut document, badge, "Hello");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let expected = layout
+        .text_engine()
+        .text_width("Hello", nav_text::TextStyle::new(16.0));
+    let b = find_box_for_node(&layout, badge).expect("box");
+
+    assert!((b.content().width - expected).abs() < 0.01);
+    assert!(b.content().height > 0.0);
+}
+
+#[test]
+fn inline_block_advances_by_its_margin_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let padded = element(
+        &mut document,
+        body,
+        "span",
+        &[(
+            "style",
+            "display:inline-block;width:30px;height:20px;padding:5px;border:2px solid #000",
+        )],
+    );
+    let next = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;width:20px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let padded_box = find_box_for_node(&layout, padded).expect("box");
+    let next_box = find_box_for_node(&layout, next).expect("box");
+
+    assert_eq!(padded_box.border_box().width, 44.0);
+    assert_eq!(padded_box.content().x, 7.0);
+    assert_eq!(next_box.content().x, 44.0);
+}
+
+#[test]
+fn inline_block_lays_out_block_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "span",
+        &[("style", "display:inline-block;width:80px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "margin:0;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "margin:0;height:12px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let outer = find_box_for_node(&layout, container).expect("outer");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(outer.content().width, 80.0);
+    assert_eq!(outer.content().height, 22.0);
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(first_box.content().width, 80.0);
+    assert_eq!(second_box.content().y, 10.0);
+}

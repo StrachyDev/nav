@@ -11,7 +11,7 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -102,11 +102,13 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `inline-block`.
 - Combinateurs (`>`, `+`, `~`) et media queries.
 - Flexbox de base, puis positionnement, puis grid minimal.
 
 Fait :
+- `display: inline-block` : conteneur bloc au niveau inline, largeur explicite
+  ou shrink-to-fit approximée par la largeur max-content du contenu et bornée
+  à l'espace disponible ;
 - `margin: auto` horizontal : répartition de l'espace libre entre marges
   automatiques, centrage d'une boîte de largeur définie ou limitée par
   `max-width`, marges verticales automatiques ramenées à zéro ;
@@ -229,6 +231,8 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, flex, grid, positionnement.
+- `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
+  son contenu interne est exclu de la mesure de ligne et reste à sa place.
 - Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Pas de media queries ni de feuilles distantes ; `@import`, `@media` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size` et `line-height` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.

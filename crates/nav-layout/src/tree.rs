@@ -41,6 +41,8 @@ enum BoxKind {
     Block,
     AnonymousBlock,
     Inline,
+    /// An inline-level block container (`display: inline-block`).
+    InlineBlock,
     Text(String),
     /// An explicit line break, from `<br>`.
     LineBreak,
@@ -91,6 +93,11 @@ impl LayoutBox {
 
     pub fn is_block(&self) -> bool {
         matches!(self.kind, BoxKind::Block | BoxKind::AnonymousBlock)
+    }
+
+    /// Returns whether the box is an atomic inline-level block container.
+    pub fn is_inline_block(&self) -> bool {
+        matches!(self.kind, BoxKind::InlineBlock)
     }
 
     pub fn is_text(&self) -> bool {
@@ -313,6 +320,7 @@ impl LayoutTree {
 
         let kind = match style.display {
             Display::Block => BoxKind::Block,
+            Display::InlineBlock => BoxKind::InlineBlock,
             Display::Inline | Display::None => {
                 if is_line_break(document, node) {
                     BoxKind::LineBreak
@@ -677,6 +685,7 @@ impl LayoutTree {
         if b.is_block() {
             return;
         }
+        let atomic = b.is_inline_block();
         let margin_top = b.content.y - b.padding.top - b.border.top - b.margin.top;
         let margin_bottom =
             b.content.y + b.content.height + b.padding.bottom + b.border.bottom + b.margin.bottom;
@@ -694,6 +703,11 @@ impl LayoutTree {
         let children = b.children.clone();
         if delta != 0.0 {
             self.translate_subtree(id, delta);
+        }
+        // An inline-block is atomic on the line: its own lines were already
+        // aligned while laying out its contents.
+        if atomic {
+            return;
         }
         for child in children {
             self.align_box_vertically(child, line_top, line_bottom);
@@ -766,7 +780,7 @@ impl LayoutTree {
             out.push(id);
             return;
         }
-        if !is_root && layout_box.is_block() {
+        if !is_root && (layout_box.is_block() || layout_box.is_inline_block()) {
             return;
         }
         for &child in &layout_box.children {
@@ -999,6 +1013,9 @@ impl LayoutTree {
             BoxKind::Inline | BoxKind::AnonymousBlock => {
                 self.layout_inline_box(box_id, inline, out);
             }
+            BoxKind::InlineBlock => {
+                self.layout_inline_block(box_id, inline, out);
+            }
             BoxKind::Image(_) => {
                 let containing = Rect {
                     x: inline.start_x,
@@ -1118,6 +1135,124 @@ impl LayoutTree {
 
         inline.x += padding.right + border.right + margin.right;
         out.push(box_id);
+    }
+
+    /// Lays out an inline-level block container (`display: inline-block`).
+    ///
+    /// The box participates in the surrounding inline formatting context but
+    /// its children are laid out as a block container at the box's own width.
+    /// An automatic width uses a shrink-to-fit approximation based on the
+    /// max-content width of the contents, capped by the available width.
+    fn layout_inline_block(
+        &mut self,
+        box_id: BoxId,
+        inline: &mut InlineLayout,
+        out: &mut Vec<BoxId>,
+    ) {
+        let (style, children) = {
+            let b = &self.boxes[box_id.index()];
+            (b.style.clone(), b.children.clone())
+        };
+        let padding = Edges {
+            top: style.padding.top,
+            right: style.padding.right,
+            bottom: style.padding.bottom,
+            left: style.padding.left,
+        };
+        let margin: Edges = style.margin.px().into();
+        let border_edges = style.border_edges();
+        let border = Edges {
+            top: border_edges.top,
+            right: border_edges.right,
+            bottom: border_edges.bottom,
+            left: border_edges.left,
+        };
+        let extra_h = border.horizontal() + padding.horizontal();
+        let containing_width = inline.max_width.max(0.0);
+        let content_available = (containing_width - extra_h).max(0.0);
+        let preferred = self.max_content_width(&children);
+
+        let width = match style.width.resolve(containing_width) {
+            Some(value) => {
+                let content = match style.box_sizing {
+                    BoxSizing::ContentBox => value.max(0.0),
+                    BoxSizing::BorderBox => (value - extra_h).max(0.0),
+                };
+                content.min(content_available)
+            }
+            None => preferred.min(content_available).max(0.0),
+        };
+        let width = clamp_width(&style, width, containing_width, extra_h);
+
+        let outer = width + extra_h + margin.horizontal();
+        if inline.x > inline.start_x && inline.x + outer > inline.limit() {
+            inline.wrap();
+        }
+
+        {
+            let b = &mut self.boxes[box_id.index()];
+            b.content = Rect {
+                x: inline.x + margin.left + border.left + padding.left,
+                y: inline.y + margin.top + border.top + padding.top,
+                width,
+                height: 0.0,
+            };
+            b.padding = padding;
+            b.border = border;
+            b.margin = margin;
+            b.children = children;
+        }
+
+        self.layout_block_children(box_id);
+
+        let margin_box = self.boxes[box_id.index()].margin_box();
+        inline.x = margin_box.x + margin_box.width;
+        inline.line_height = inline.line_height.max(margin_box.height);
+        inline.pending_space = false;
+        out.push(box_id);
+    }
+
+    /// Estimates the max-content width of a list of boxes without mutating the
+    /// layout tree. Used by `inline-block` shrink-to-fit sizing.
+    fn max_content_width(&self, children: &[BoxId]) -> f32 {
+        let mut max_line = 0.0f32;
+        let mut line = 0.0f32;
+        for &child in children {
+            let b = &self.boxes[child.index()];
+            let padding: Edges = b.style.padding.into();
+            let border: Edges = b.style.border_edges().into();
+            let margin: Edges = b.style.margin.px().into();
+            let extras = padding.horizontal() + border.horizontal() + margin.horizontal();
+            match &b.kind {
+                BoxKind::Text(text) => {
+                    let text_style = TextStyle::new(b.style.font_size);
+                    line += self.text.text_width(text, text_style);
+                }
+                BoxKind::LineBreak => {
+                    max_line = max_line.max(line);
+                    line = 0.0;
+                }
+                BoxKind::Image(image) => {
+                    let intrinsic = image.width as f32;
+                    let width = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => intrinsic,
+                    };
+                    line += width + extras;
+                }
+                BoxKind::Block => {
+                    max_line = max_line.max(self.max_content_width(&b.children) + extras);
+                }
+                BoxKind::Inline | BoxKind::AnonymousBlock | BoxKind::InlineBlock => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => self.max_content_width(&b.children),
+                    };
+                    line += inner + extras;
+                }
+            }
+        }
+        max_line.max(line)
     }
 
     fn calculate_block_height(&mut self, box_id: BoxId) {

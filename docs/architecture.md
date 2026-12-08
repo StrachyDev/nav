@@ -247,7 +247,9 @@ Bibliothèque de disposition. Elle dépend de `nav-dom`, `nav-css` et `nav-text`
 Responsabilité actuelle :
 
 - construction d'un arbre de boîtes à partir du DOM et du `StyleTree` ;
-- boîtes bloc, inline, texte et blocs anonymes pour les mélanges inline/bloc ;
+- boîtes bloc, inline, texte, blocs anonymes pour les mélanges inline/bloc et
+  boîtes `inline-block` (conteneur bloc au niveau inline, largeur
+  shrink-to-fit quand elle est automatique) ;
 - calcul de la largeur disponible, des marges, des bordures et des remplissages ;
 - empilement vertical des blocs ;
 - mise en ligne du texte avec les avances et métriques fournies par
@@ -260,6 +262,9 @@ Responsabilité actuelle :
 - modèle `content-box` par défaut et `border-box` via `box-sizing` ;
 - contraintes `min-width`/`max-width` en px ou pourcentage, appliquées après
   `box-sizing`, avec priorité à `min-width` en cas de conflit ;
+- `display: inline-block` : boîte atomique au niveau inline, contenu disposé
+  comme un conteneur bloc, largeur explicite ou approximation shrink-to-fit
+  bornée à l'espace disponible ;
 - marges automatiques horizontales : l'espace libre est réparti entre les côtés
   `auto` (centrage quand les deux le sont), y compris après une limitation par
   `max-width` ; les marges automatiques verticales valent zéro dans le flux
@@ -274,7 +279,9 @@ Responsabilité actuelle :
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
 flottants, pas de flex/grid, pas de shaping/bidi du texte, pas de fond inline
-répété par ligne, pas de style de bordure autre que `solid`.
+répété par ligne, pas de style de bordure autre que `solid`, et `text-align` ne
+déplace pas encore une boîte `inline-block` comme un tout (son contenu interne
+n'est pas ré-aligné avec elle).
 
 ### `nav-paint`
 

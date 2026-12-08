@@ -533,6 +533,8 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::Block)
     } else if value.eq_ignore_ascii_case("inline") {
         Ok(Display::Inline)
+    } else if value.eq_ignore_ascii_case("inline-block") {
+        Ok(Display::InlineBlock)
     } else {
         Err(ParseError::unexpected_token())
     }

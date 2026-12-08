@@ -57,6 +57,9 @@ pub enum Display {
     Block,
     /// The element generates an inline-level box.
     Inline,
+    /// The element generates an inline-level block container whose contents
+    /// are laid out in a block formatting context.
+    InlineBlock,
 }
 
 /// The weight of a font.
