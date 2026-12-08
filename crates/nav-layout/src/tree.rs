@@ -264,6 +264,7 @@ fn partition_flex_lines(
     is_row: bool,
     main_size: f32,
     main_size_definite: bool,
+    main_gap: f32,
 ) -> Vec<Vec<usize>> {
     if items.is_empty() {
         return Vec::new();
@@ -281,12 +282,14 @@ fn partition_flex_lines(
         } else {
             item.outer_height
         };
-        if !line.is_empty() && used + main > main_size + 0.01 {
+        let gap = if line.is_empty() { 0.0 } else { main_gap };
+        if !line.is_empty() && used + gap + main > main_size + 0.01 {
             lines.push(std::mem::take(&mut line));
             used = 0.0;
         }
+        let gap = if line.is_empty() { 0.0 } else { main_gap };
         line.push(index);
-        used += main;
+        used += gap + main;
     }
     if !line.is_empty() {
         lines.push(line);
@@ -970,10 +973,11 @@ impl LayoutTree {
     /// Items start from their intrinsic main size. `flex-grow` distributes the
     /// free space of each line and `flex-shrink` reduces overflowing items
     /// before placement. `flex-wrap` partitions items into lines when the main
-    /// size is definite, `justify-content` distributes the remaining space in
-    /// each line, and `align-items` positions items on the cross axis. Both the
-    /// row and column directions are supported. Flex lines are stretched to
-    /// fill the container's cross size, approximating `align-content: stretch`.
+    /// size is definite, `gap` spaces items and lines, `justify-content`
+    /// distributes the remaining space in each line, and `align-items` positions
+    /// items on the cross axis. Both the row and column directions are supported.
+    /// Flex lines are stretched to fill the container's cross size,
+    /// approximating `align-content: stretch`.
     fn layout_flex_children(&mut self, box_id: BoxId) {
         let (style, mut children, content) = {
             let b = &self.boxes[box_id.index()];
@@ -997,6 +1001,16 @@ impl LayoutTree {
         );
         let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
         let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
+        let main_gap = if is_row {
+            style.column_gap
+        } else {
+            style.row_gap
+        };
+        let cross_gap = if is_row {
+            style.row_gap
+        } else {
+            style.column_gap
+        };
 
         let mut items = Vec::with_capacity(children.len());
         for &child in &children {
@@ -1013,7 +1027,8 @@ impl LayoutTree {
             // after the flex lines have been measured below.
             0.0
         } else {
-            flex_container_height(&style, total_main)
+            let gaps = main_gap * items.len().saturating_sub(1) as f32;
+            flex_container_height(&style, total_main + gaps)
         };
         let main_size = if is_row {
             container_width
@@ -1028,15 +1043,9 @@ impl LayoutTree {
             is_row,
             main_size,
             main_size_definite,
+            main_gap,
         );
-        self.apply_flex_main_sizes(
-            &mut items,
-            &lines,
-            main_size,
-            is_row,
-            content,
-            stretch_width,
-        );
+        self.apply_flex_main_sizes(box_id, &mut items, &lines, main_size, is_row);
 
         let mut line_cross: Vec<f32> = lines
             .iter()
@@ -1053,7 +1062,8 @@ impl LayoutTree {
             })
             .collect();
         let container_height = if is_row {
-            flex_container_height(&style, line_cross.iter().sum())
+            let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
+            flex_container_height(&style, line_cross.iter().sum::<f32>() + gaps)
         } else {
             container_height
         };
@@ -1067,7 +1077,8 @@ impl LayoutTree {
         } else {
             container_width
         };
-        let total_cross: f32 = line_cross.iter().sum();
+        let total_cross: f32 =
+            line_cross.iter().sum::<f32>() + cross_gap * line_cross.len().saturating_sub(1) as f32;
         let extra_cross = (cross_available - total_cross).max(0.0);
         if extra_cross > 0.0 && !line_cross.is_empty() {
             let share = extra_cross / line_cross.len() as f32;
@@ -1109,6 +1120,13 @@ impl LayoutTree {
         };
         for line_index in 0..lines.len() {
             let cross_size = line_cross[line_index];
+            if line_index > 0 {
+                if wrap_reverse {
+                    cross_cursor -= cross_gap;
+                } else {
+                    cross_cursor += cross_gap;
+                }
+            }
             if wrap_reverse {
                 cross_cursor -= cross_size;
             }
@@ -1123,9 +1141,10 @@ impl LayoutTree {
                         items[index].outer_height
                     }
                 })
-                .sum();
+                .sum::<f32>()
+                + main_gap * line.len().saturating_sub(1) as f32;
             let free = (main_size - line_main).max(0.0);
-            let (start, gap) = justify_offsets(style.justify_content, free, line.len());
+            let (start, spacing) = justify_offsets(style.justify_content, free, line.len());
 
             if is_row {
                 let mut cursor = content.x + start;
@@ -1147,9 +1166,9 @@ impl LayoutTree {
                     let dy = cross_start + cross_offset - margin_box.y;
                     self.translate_subtree_by(item.id, dx, dy);
                     if reverse {
-                        reverse_cursor -= item.outer_width + gap;
+                        reverse_cursor -= item.outer_width + main_gap + spacing;
                     } else {
-                        cursor += item.outer_width + gap;
+                        cursor += item.outer_width + main_gap + spacing;
                     }
                 }
             } else {
@@ -1172,9 +1191,9 @@ impl LayoutTree {
                     let dy = main_y - margin_box.y;
                     self.translate_subtree_by(item.id, dx, dy);
                     if reverse {
-                        reverse_cursor -= item.outer_height + gap;
+                        reverse_cursor -= item.outer_height + main_gap + spacing;
                     } else {
-                        cursor += item.outer_height + gap;
+                        cursor += item.outer_height + main_gap + spacing;
                     }
                 }
             }
@@ -1196,13 +1215,22 @@ impl LayoutTree {
     /// laid out again with their target main size so their contents reflow.
     fn apply_flex_main_sizes(
         &mut self,
+        box_id: BoxId,
         items: &mut [FlexItem],
         lines: &[Vec<usize>],
         main_size: f32,
         is_row: bool,
-        container: Rect,
-        stretch_width: bool,
     ) {
+        let (style, container) = {
+            let b = &self.boxes[box_id.index()];
+            (b.style.clone(), b.content)
+        };
+        let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
+        let main_gap = if is_row {
+            style.column_gap
+        } else {
+            style.row_gap
+        };
         let main_of = |item: &FlexItem| {
             if is_row {
                 item.outer_width
@@ -1211,7 +1239,11 @@ impl LayoutTree {
             }
         };
         for line in lines {
-            let base_total: f32 = line.iter().map(|&index| main_of(&items[index])).sum();
+            let base_total: f32 = line
+                .iter()
+                .map(|&index| main_of(&items[index]))
+                .sum::<f32>()
+                + main_gap * line.len().saturating_sub(1) as f32;
             let free = main_size - base_total;
             if free.abs() <= 0.01 {
                 continue;
@@ -1896,6 +1928,7 @@ impl LayoutTree {
                         FlexDirection::Row | FlexDirection::RowReverse
                     );
                     let mut inner = 0.0;
+                    let mut count = 0;
                     for &child in &b.children {
                         if self.is_collapsible_space(child) {
                             continue;
@@ -1904,10 +1937,14 @@ impl LayoutTree {
                         let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
                         let child_width = self.preferred_content_width(child) + child_extras;
                         if is_row {
+                            if count > 0 {
+                                inner += b.style.column_gap;
+                            }
                             inner += child_width;
                         } else {
                             inner = inner.max(child_width);
                         }
+                        count += 1;
                     }
                     max_line = max_line.max(inner + extras);
                 }

@@ -1203,8 +1203,8 @@ fn parses_flex_container_properties_without_inheriting_them() {
         &[(
             "style",
             "display:flex;flex-direction:row-reverse;flex-wrap:wrap-reverse;\
-             flex-grow:2;flex-shrink:3;justify-content:space-between;\
-             align-items:center",
+             flex-grow:2;flex-shrink:3;gap:10px 20px;\
+             justify-content:space-between;align-items:center",
         )],
     );
     let child = element(&mut document, flex, "span", &[]);
@@ -1216,6 +1216,8 @@ fn parses_flex_container_properties_without_inheriting_them() {
     assert_eq!(style(&tree, flex).flex_wrap, FlexWrap::WrapReverse);
     assert_eq!(style(&tree, flex).flex_grow, 2.0);
     assert_eq!(style(&tree, flex).flex_shrink, 3.0);
+    assert_eq!(style(&tree, flex).row_gap, 10.0);
+    assert_eq!(style(&tree, flex).column_gap, 20.0);
     assert_eq!(
         style(&tree, flex).justify_content,
         JustifyContent::SpaceBetween
@@ -1226,11 +1228,37 @@ fn parses_flex_container_properties_without_inheriting_them() {
     assert_eq!(style(&tree, child).flex_wrap, FlexWrap::NoWrap);
     assert_eq!(style(&tree, child).flex_grow, 0.0);
     assert_eq!(style(&tree, child).flex_shrink, 1.0);
+    assert_eq!(style(&tree, child).row_gap, 0.0);
+    assert_eq!(style(&tree, child).column_gap, 0.0);
     assert_eq!(
         style(&tree, child).justify_content,
         JustifyContent::FlexStart
     );
     assert_eq!(style(&tree, child).align_items, AlignItems::Stretch);
+}
+
+#[test]
+fn parses_single_and_longhand_gaps() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let both = element(&mut document, body, "div", &[("style", "gap:12px")]);
+    let longhand = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "row-gap:4px;column-gap:6px")],
+    );
+    let normal = element(&mut document, body, "div", &[("style", "gap:normal")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, both).row_gap, 12.0);
+    assert_eq!(style(&tree, both).column_gap, 12.0);
+    assert_eq!(style(&tree, longhand).row_gap, 4.0);
+    assert_eq!(style(&tree, longhand).column_gap, 6.0);
+    assert_eq!(style(&tree, normal).row_gap, 0.0);
+    assert_eq!(style(&tree, normal).column_gap, 0.0);
 }
 
 #[test]

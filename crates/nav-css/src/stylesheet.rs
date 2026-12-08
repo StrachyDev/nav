@@ -727,6 +727,13 @@ fn parse_declaration(
         vec![Declaration::FlexGrow(parse_flex_factor(input)?)]
     } else if name.eq_ignore_ascii_case("flex-shrink") {
         vec![Declaration::FlexShrink(parse_flex_factor(input)?)]
+    } else if name.eq_ignore_ascii_case("gap") {
+        let (row, column) = parse_gap(input)?;
+        vec![Declaration::RowGap(row), Declaration::ColumnGap(column)]
+    } else if name.eq_ignore_ascii_case("row-gap") {
+        vec![Declaration::RowGap(parse_gap_length(input)?)]
+    } else if name.eq_ignore_ascii_case("column-gap") {
+        vec![Declaration::ColumnGap(parse_gap_length(input)?)]
     } else if name.eq_ignore_ascii_case("justify-content") {
         vec![Declaration::JustifyContent(parse_justify_content(input)?)]
     } else if name.eq_ignore_ascii_case("align-items") {
@@ -1184,6 +1191,23 @@ fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     } else {
         Err(ParseError::unexpected_token())
     }
+}
+
+fn parse_gap(input: &mut Parser<'_>) -> Result<(f32, f32), ParseError<()>> {
+    let row = parse_gap_length(input)?;
+    let column = input.try_parse(parse_gap_length).unwrap_or(row);
+    input.expect_exhausted()?;
+    Ok((row, column))
+}
+
+fn parse_gap_length(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(0.0);
+    }
+    parse_non_negative_length(input)
 }
 
 fn parse_justify_content(input: &mut Parser<'_>) -> Result<JustifyContent, ParseError<()>> {

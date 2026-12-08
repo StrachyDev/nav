@@ -2183,3 +2183,175 @@ fn flex_column_does_not_grow_with_an_auto_height() {
     assert_eq!(first_box.content().height, 20.0);
     assert_eq!(second_box.content().height, 20.0);
 }
+
+#[test]
+fn flex_row_applies_a_column_gap() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px;gap:10px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 60.0);
+    assert_eq!(first_box.content().width, 50.0);
+}
+
+#[test]
+fn flex_gap_leaves_free_space_for_justify_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;width:300px;gap:20px;justify-content:space-between",
+        )],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 250.0);
+}
+
+#[test]
+fn flex_grow_accounts_for_the_gap_in_the_free_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px;gap:10px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;flex-grow:1")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().width, 240.0);
+    assert_eq!(second_box.content().x, 250.0);
+}
+
+#[test]
+fn flex_wrap_applies_the_cross_axis_gap_between_lines() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-wrap:wrap;width:100px;gap:10px 5px",
+        )],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(second_box.content().y, 20.0);
+    assert_eq!(container_box.content().height, 30.0);
+}
+
+#[test]
+fn flex_column_applies_a_row_gap() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;width:100px;gap:5px",
+        )],
+    );
+    let first = element(&mut document, container, "div", &[("style", "height:10px")]);
+    let second = element(&mut document, container, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(second_box.content().y, 15.0);
+}
