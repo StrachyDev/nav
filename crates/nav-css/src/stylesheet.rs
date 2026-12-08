@@ -740,6 +740,8 @@ fn parse_declaration(
         vec![Declaration::AlignItems(parse_align_items(input)?)]
     } else if name.eq_ignore_ascii_case("align-self") {
         vec![Declaration::AlignSelf(parse_align_self(input)?)]
+    } else if name.eq_ignore_ascii_case("order") {
+        vec![Declaration::Order(parse_integer(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -1193,6 +1195,10 @@ fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     } else {
         Err(ParseError::unexpected_token())
     }
+}
+
+fn parse_integer(input: &mut Parser<'_>) -> Result<i32, ParseError<()>> {
+    input.expect_integer().map_err(Into::into)
 }
 
 fn parse_gap(input: &mut Parser<'_>) -> Result<(f32, f32), ParseError<()>> {

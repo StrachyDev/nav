@@ -180,7 +180,7 @@
 </head>
 <body>
 <h1>Nav flexbox smoke test</h1>
-<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b>, <b>flex-grow</b>/<b>flex-shrink</b>, <b>gap</b>, <b>align-self</b> et positionnement absolu de base.</p>
+<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b>, <b>flex-grow</b>/<b>flex-shrink</b>, <b>gap</b>, <b>align-self</b>, <b>order</b> et positionnement absolu de base.</p>
 
 <div class="section">
     <h2>row / flex-start</h2>
@@ -259,6 +259,15 @@
         <div class="box">premier</div>
         <div class="box">deuxième</div>
         <div class="box">troisième</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / order</h2>
+    <div class="row start">
+        <div class="box" style="order: 2">1</div>
+        <div class="box" style="order: 0">2</div>
+        <div class="box" style="order: 1">3</div>
     </div>
 </div>
 

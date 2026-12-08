@@ -279,13 +279,13 @@ Responsabilité actuelle :
   `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`),
   `align-items` (`flex-start`, `flex-end`, `center`, `stretch`),
   `align-self` (mêmes valeurs plus `auto`), `flex-grow`, `flex-shrink`,
-  `gap`/`row-gap`/`column-gap` ; les items partent de leur taille explicite ou
-  max-content, l'espace libre est réparti selon `flex-grow`, le débordement est
-  réduit selon `flex-shrink`, les gaps espacent les items et les lignes,
-  `align-self` surcharge l'alignement transversal du conteneur, `stretch` étire
-  la dimension transversale automatique, les espaces blancs isolés ne deviennent
-  pas des items, et les lignes sont étirées transversalement comme avec
-  `align-content: stretch` ;
+  `gap`/`row-gap`/`column-gap` et `order` ; les items partent de leur taille
+  explicite ou max-content, `order` les réordonne, l'espace libre est réparti
+  selon `flex-grow`, le débordement est réduit selon `flex-shrink`, les gaps
+  espacent les items et les lignes, `align-self` surcharge l'alignement
+  transversal du conteneur, `stretch` étire la dimension transversale
+  automatique, les espaces blancs isolés ne deviennent pas des items, et les
+  lignes sont étirées transversalement comme avec `align-content: stretch` ;
 - positionnement basique : les boîtes `absolute` et `fixed` sortent du flux et
   ne contribuent plus à la taille de leur parent ; une boîte absolue se résout
   contre la boîte de contenu du parent direct, une boîte fixe contre le
@@ -308,7 +308,7 @@ de bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Le positionnement ne choisit pas encore l'ancêtre positionné le plus
 proche comme bloc conteneur et ignore les décalages de `position: relative`.
-Flexbox ne gère pas encore `order`.
+Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`, `gap` et `order`, mais pas le raccourci `flex`, `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
 
 ### `nav-paint`
 

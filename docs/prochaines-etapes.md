@@ -102,7 +102,7 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- Flexbox : `order`, puis grid minimal.
+- Grid minimal.
 
 Fait :
 - flexbox : conteneurs `display: flex`,
@@ -111,13 +111,14 @@ Fait :
   `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`),
   `align-items` (`flex-start`, `flex-end`, `center`, `stretch`),
   `align-self` (`auto` et les mêmes valeurs), `flex-grow`, `flex-shrink`,
-  `gap`/`row-gap`/`column-gap` ; les items utilisent leur taille explicite ou
-  max-content, l'espace libre est réparti selon `flex-grow`, le débordement est
-  réduit selon `flex-shrink`, les gaps espacent les items et les lignes,
-  `align-self` surcharge l'alignement transversal, `stretch` étire la dimension
-  transversale automatique, les lignes sont étirées transversalement comme avec
-  `align-content: stretch`, les marges automatiques sont ramenées à zéro et les
-  nœuds texte blancs isolés sont ignorés ;
+  `gap`/`row-gap`/`column-gap` et `order` ; les items utilisent leur taille
+  explicite ou max-content, `order` les réordonne, l'espace libre est réparti
+  selon `flex-grow`, le débordement est réduit selon `flex-shrink`, les gaps
+  espacent les items et les lignes, `align-self` surcharge l'alignement
+  transversal, `stretch` étire la dimension transversale automatique, les lignes
+  sont étirées transversalement comme avec `align-content: stretch`, les marges
+  automatiques sont ramenées à zéro et les nœuds texte blancs isolés sont
+  ignorés ;
 - positionnement basique : `position: absolute | fixed` sort du flux et ne
   contribue plus à la taille du parent, avec `top`/`right`/`bottom`/`left` ;
   les boîtes absolues se résolvent contre le parent direct, les boîtes fixes
@@ -260,10 +261,12 @@ représenterait qu'environ 5 % de la frame actuelle.
   conteneur = parent direct pour `absolute` (pas l'ancêtre positionné le plus
   proche), viewport pour `fixed`, décalages de `relative` ignorés, pas de
   `z-index` ni de taille shrink-to-fit pour une boîte positionnée.
-- Flexbox : pas de `order` ; `flex-grow` distribue l'espace libre, `flex-shrink`
-  réduit les items qui débordent, sans prise en compte des tailles min-content,
-  `gap` ajoute un espacement fixe en pixels et `align-self` surcharge
-  `align-items` par item.
+- Flexbox : sous-ensemble volontairement partiel (pas de raccourci `flex`, ni
+  `align-content`, ni alignement sur la ligne de base) ; `flex-grow` distribue
+  l'espace libre, `flex-shrink` réduit les items qui débordent sans prise en
+  compte des tailles min-content, `gap` ajoute un espacement fixe en pixels,
+  `align-self` surcharge `align-items` par item et `order` modifie l'ordre de
+  disposition.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.
 - Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels, évalués à 800 px par `Page` (le viewer ne recalcule pas les styles lors d’un redimensionnement) ; pas de feuilles distantes ; `@import` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size` et `line-height` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).

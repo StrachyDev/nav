@@ -2488,3 +2488,113 @@ fn flex_column_align_self_end_avoids_stretching() {
     assert_eq!(child_box.content().width, 40.0);
     assert_eq!(child_box.content().x, 80.0);
 }
+
+#[test]
+fn flex_row_honors_order() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;order:2")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;order:0")],
+    );
+    let third = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;order:1")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+    let third_box = find_box_for_node(&layout, third).expect("third");
+
+    assert_eq!(second_box.content().x, 0.0);
+    assert_eq!(third_box.content().x, 50.0);
+    assert_eq!(first_box.content().x, 100.0);
+}
+
+#[test]
+fn flex_row_keeps_document_order_for_equal_order_values() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 50.0);
+}
+
+#[test]
+fn flex_row_negative_order_moves_the_item_first() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;order:1")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:50px;height:10px;order:-1")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(second_box.content().x, 0.0);
+    assert_eq!(first_box.content().x, 50.0);
+}

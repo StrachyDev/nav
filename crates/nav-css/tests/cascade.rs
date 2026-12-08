@@ -1365,3 +1365,23 @@ fn parses_align_self_without_inheriting_it() {
     assert_eq!(style(&tree, grandchild).align_self, AlignSelf::Auto);
     assert_eq!(style(&tree, automatic).align_self, AlignSelf::Auto);
 }
+
+#[test]
+fn parses_order_without_inheriting_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let container = element(&mut document, body, "div", &[("style", "display:flex")]);
+    let first = element(&mut document, container, "div", &[("style", "order:-1")]);
+    let second = element(&mut document, container, "div", &[]);
+    let grandchild = element(&mut document, first, "span", &[]);
+    let invalid = element(&mut document, container, "div", &[("style", "order:1.5")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, first).order, -1);
+    assert_eq!(style(&tree, container).order, 0);
+    assert_eq!(style(&tree, second).order, 0);
+    assert_eq!(style(&tree, grandchild).order, 0);
+    assert_eq!(style(&tree, invalid).order, 0);
+}

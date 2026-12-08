@@ -437,6 +437,7 @@ pub struct ComputedStyle {
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
+    pub order: i32,
     pub(crate) custom_properties: Arc<HashMap<String, String>>,
 }
 
@@ -478,6 +479,7 @@ impl ComputedStyle {
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
+            order: 0,
             custom_properties: Arc::new(HashMap::new()),
         }
     }
@@ -519,6 +521,7 @@ impl ComputedStyle {
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
+            order: 0,
             custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
@@ -593,6 +596,7 @@ impl ComputedStyle {
             Declaration::JustifyContent(value) => self.justify_content = *value,
             Declaration::AlignItems(value) => self.align_items = *value,
             Declaration::AlignSelf(value) => self.align_self = *value,
+            Declaration::Order(value) => self.order = *value,
             Declaration::Custom { name, value } => {
                 Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
             }
@@ -663,6 +667,7 @@ pub(crate) enum Declaration {
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
     AlignSelf(AlignSelf),
+    Order(i32),
     Custom {
         name: String,
         value: String,

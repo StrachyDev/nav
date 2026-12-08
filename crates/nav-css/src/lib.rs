@@ -15,9 +15,10 @@
 //! `border`s, `overflow`, `text-align`, `box-sizing`, `white-space`,
 //! `vertical-align`, and the flex container properties `flex-direction`,
 //! `flex-wrap`, `justify-content`, `align-items`, `align-self`, `flex-grow`,
-//! `flex-shrink`, `gap` and its `row-gap`/`column-gap` longhands. Lengths are
-//! expressed in pixels, with percentages supported for `width`, `min-width` and
-//! `max-width`; relative units are supported for `font-size` and `line-height`.
+//! `flex-shrink`, `gap`, its `row-gap`/`column-gap` longhands, and `order`.
+//! Lengths are expressed in pixels, with percentages supported for `width`,
+//! `min-width` and `max-width`; relative units are supported for `font-size` and
+//! `line-height`.
 
 mod selector;
 mod style;

@@ -253,6 +253,7 @@ struct FlexItem {
     grow: f32,
     shrink: f32,
     align_self: AlignSelf,
+    order: i32,
 }
 
 /// Partitions flex items into lines along the main axis.
@@ -974,10 +975,10 @@ impl LayoutTree {
     /// Items start from their intrinsic main size. `flex-grow` distributes the
     /// free space of each line and `flex-shrink` reduces overflowing items
     /// before placement. `flex-wrap` partitions items into lines when the main
-    /// size is definite, `gap` spaces items and lines, `justify-content`
-    /// distributes the remaining space in each line, and `align-items` or
-    /// `align-self` positions items on the cross axis. Both the row and column
-    /// directions are supported.
+    /// size is definite, `gap` spaces items and lines, `order` reorders items,
+    /// `justify-content` distributes the remaining space in each line, and
+    /// `align-items` or `align-self` positions items on the cross axis. Both the
+    /// row and column directions are supported.
     /// Flex lines are stretched to fill the container's cross size,
     /// approximating `align-content: stretch`.
     fn layout_flex_children(&mut self, box_id: BoxId) {
@@ -1022,6 +1023,9 @@ impl LayoutTree {
             let stretch = !is_row && align == AlignItems::Stretch;
             items.push(self.layout_flex_item(child, content, stretch, None, is_row));
         }
+        // `order` reorders flex items; the sort is stable so items with the
+        // same order keep their document order.
+        items.sort_by_key(|item| item.order);
 
         let total_main: f32 = if is_row {
             items.iter().map(|item| item.outer_width).sum()
@@ -1423,6 +1427,7 @@ impl LayoutTree {
             grow: style.flex_grow,
             shrink: style.flex_shrink,
             align_self: style.align_self,
+            order: style.order,
         }
     }
 
