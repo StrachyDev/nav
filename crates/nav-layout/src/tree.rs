@@ -1153,12 +1153,15 @@ impl LayoutTree {
 
         let mut items = Vec::with_capacity(children.len());
         for &child in &children {
-            let align = self.boxes[child.index()]
-                .style
-                .align_self
-                .resolve(style.align_items);
+            let (align, basis) = {
+                let style = &self.boxes[child.index()].style;
+                (
+                    style.align_self.resolve(style.align_items),
+                    self.initial_flex_basis(style, content, is_row),
+                )
+            };
             let stretch = !is_row && align == AlignItems::Stretch;
-            items.push(self.layout_flex_item(child, content, stretch, None, is_row));
+            items.push(self.layout_flex_item(child, content, stretch, basis, None, is_row));
         }
         // `order` reorders flex items; the sort is stable so items with the
         // same order keep their document order.
@@ -1431,6 +1434,7 @@ impl LayoutTree {
                     items[index].id,
                     container,
                     stretch,
+                    None,
                     Some(target),
                     is_row,
                 );
@@ -1438,11 +1442,47 @@ impl LayoutTree {
         }
     }
 
+    /// Returns the outer main size prescribed by `flex-basis`, if definite.
+    ///
+    /// Percentage bases only resolve against a definite main size, which is the
+    /// container width for rows. Columns usually have an automatic height, so
+    /// their percentage basis falls back to the item's content size.
+    fn initial_flex_basis(
+        &self,
+        style: &ComputedStyle,
+        container: Rect,
+        is_row: bool,
+    ) -> Option<f32> {
+        let edges = UsedEdges::from_style(style);
+        let extra = if is_row {
+            edges.horizontal()
+        } else {
+            edges.vertical()
+        };
+        let basis = match style.flex_basis {
+            Dimension::Px(value) => value.max(0.0),
+            Dimension::Percent(percent) => {
+                if !is_row {
+                    return None;
+                }
+                (container.width * percent / 100.0).max(0.0)
+            }
+            Dimension::Auto => return None,
+        };
+        let content = if style.box_sizing == BoxSizing::BorderBox {
+            (basis - extra).max(0.0)
+        } else {
+            basis
+        };
+        Some(content + extra)
+    }
+
     fn layout_flex_item(
         &mut self,
         box_id: BoxId,
         container: Rect,
         stretch_width: bool,
+        initial_main: Option<f32>,
         forced_main: Option<f32>,
         is_row: bool,
     ) -> FlexItem {
@@ -1453,7 +1493,8 @@ impl LayoutTree {
         let edges = UsedEdges::from_style(&style);
         let text = matches!(kind, BoxKind::Text(_));
         let replaced = matches!(kind, BoxKind::Image(_));
-        let forced_content = forced_main.map(|outer| {
+        let main_override = forced_main.or(initial_main);
+        let forced_content = main_override.map(|outer| {
             let extra = if is_row {
                 edges.horizontal()
             } else {

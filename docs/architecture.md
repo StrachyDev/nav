@@ -279,8 +279,9 @@ Responsabilité actuelle :
   `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`),
   `align-items` (`flex-start`, `flex-end`, `center`, `stretch`),
   `align-self` (mêmes valeurs plus `auto`), `flex-grow`, `flex-shrink`,
-  `gap`/`row-gap`/`column-gap` et `order` ; les items partent de leur taille
-  explicite ou max-content, `order` les réordonne, l'espace libre est réparti
+  `flex-basis`, le raccourci `flex`, `gap`/`row-gap`/`column-gap` et `order` ;
+  les items partent de leur `flex-basis` défini, sinon de leur taille explicite
+  ou max-content, `order` les réordonne, l'espace libre est réparti
   selon `flex-grow`, le débordement est réduit selon `flex-shrink`, les gaps
   espacent les items et les lignes, `align-self` surcharge l'alignement
   transversal du conteneur, `stretch` étire la dimension transversale
@@ -314,7 +315,7 @@ elle). Le positionnement résout les boîtes absolues contre l'ancêtre position
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
 gère pas encore `z-index`.
-Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`, `gap` et `order`, mais pas le raccourci `flex`, `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
+Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`/`flex-basis`, le raccourci `flex`, `gap` et `order`, mais pas `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
 
 ### `nav-paint`
 

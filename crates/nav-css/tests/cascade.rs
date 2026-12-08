@@ -1280,6 +1280,74 @@ fn ignores_invalid_flex_factors() {
 }
 
 #[test]
+fn parses_flex_basis_and_the_flex_shorthand() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let longhand = element(&mut document, body, "div", &[("style", "flex-basis:120px")]);
+    let grow = element(&mut document, body, "div", &[("style", "flex:1")]);
+    let none = element(&mut document, body, "div", &[("style", "flex:none")]);
+    let auto = element(&mut document, body, "div", &[("style", "flex:auto")]);
+    let initial = element(&mut document, body, "div", &[("style", "flex:initial")]);
+    let triple = element(&mut document, body, "div", &[("style", "flex:2 0 30px")]);
+    let percent = element(&mut document, body, "div", &[("style", "flex:1 50%")]);
+    let zero = element(&mut document, body, "div", &[("style", "flex:1 1 0")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, longhand).flex_basis, Dimension::Px(120.0));
+    assert_eq!(style(&tree, longhand).flex_grow, 0.0);
+    assert_eq!(style(&tree, longhand).flex_shrink, 1.0);
+
+    assert_eq!(style(&tree, grow).flex_grow, 1.0);
+    assert_eq!(style(&tree, grow).flex_shrink, 1.0);
+    assert_eq!(style(&tree, grow).flex_basis, Dimension::Percent(0.0));
+
+    assert_eq!(style(&tree, none).flex_grow, 0.0);
+    assert_eq!(style(&tree, none).flex_shrink, 0.0);
+    assert_eq!(style(&tree, none).flex_basis, Dimension::Auto);
+
+    assert_eq!(style(&tree, auto).flex_grow, 1.0);
+    assert_eq!(style(&tree, auto).flex_shrink, 1.0);
+    assert_eq!(style(&tree, auto).flex_basis, Dimension::Auto);
+
+    assert_eq!(style(&tree, initial).flex_grow, 0.0);
+    assert_eq!(style(&tree, initial).flex_shrink, 1.0);
+    assert_eq!(style(&tree, initial).flex_basis, Dimension::Auto);
+
+    assert_eq!(style(&tree, triple).flex_grow, 2.0);
+    assert_eq!(style(&tree, triple).flex_shrink, 0.0);
+    assert_eq!(style(&tree, triple).flex_basis, Dimension::Px(30.0));
+
+    assert_eq!(style(&tree, percent).flex_grow, 1.0);
+    assert_eq!(style(&tree, percent).flex_shrink, 1.0);
+    assert_eq!(style(&tree, percent).flex_basis, Dimension::Percent(50.0));
+
+    assert_eq!(style(&tree, zero).flex_grow, 1.0);
+    assert_eq!(style(&tree, zero).flex_shrink, 1.0);
+    assert_eq!(style(&tree, zero).flex_basis, Dimension::Px(0.0));
+}
+
+#[test]
+fn ignores_invalid_flex_shorthands() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let negative = element(&mut document, body, "div", &[("style", "flex:1 -2")]);
+    let negative_basis = element(&mut document, body, "div", &[("style", "flex-basis:-10px")]);
+    let too_many = element(&mut document, body, "div", &[("style", "flex:1 2 3 4")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, negative).flex_grow, 0.0);
+    assert_eq!(style(&tree, negative).flex_shrink, 1.0);
+    assert_eq!(style(&tree, negative).flex_basis, Dimension::Auto);
+    assert_eq!(style(&tree, negative_basis).flex_basis, Dimension::Auto);
+    assert_eq!(style(&tree, too_many).flex_grow, 0.0);
+    assert_eq!(style(&tree, too_many).flex_basis, Dimension::Auto);
+}
+
+#[test]
 fn parses_position_and_insets_without_inheriting_them() {
     let mut document = Document::new();
     let root = document.root();

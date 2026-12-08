@@ -727,6 +727,15 @@ fn parse_declaration(
         vec![Declaration::FlexGrow(parse_flex_factor(input)?)]
     } else if name.eq_ignore_ascii_case("flex-shrink") {
         vec![Declaration::FlexShrink(parse_flex_factor(input)?)]
+    } else if name.eq_ignore_ascii_case("flex-basis") {
+        vec![Declaration::FlexBasis(parse_flex_basis(input)?)]
+    } else if name.eq_ignore_ascii_case("flex") {
+        let (grow, shrink, basis) = parse_flex(input)?;
+        vec![
+            Declaration::FlexGrow(grow),
+            Declaration::FlexShrink(shrink),
+            Declaration::FlexBasis(basis),
+        ]
     } else if name.eq_ignore_ascii_case("gap") {
         let (row, column) = parse_gap(input)?;
         vec![Declaration::RowGap(row), Declaration::ColumnGap(column)]
@@ -1195,6 +1204,69 @@ fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     } else {
         Err(ParseError::unexpected_token())
     }
+}
+
+fn parse_flex_basis(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    let basis = parse_dimension(input)?;
+    let valid = match basis {
+        Dimension::Px(value) | Dimension::Percent(value) => value >= 0.0,
+        Dimension::Auto => true,
+    };
+    if valid {
+        Ok(basis)
+    } else {
+        Err(ParseError::unexpected_token())
+    }
+}
+
+/// Parses the `flex` shorthand into grow, shrink and basis.
+///
+/// The shorthand accepts the `none`, `auto` and `initial` keywords, one or two
+/// non-negative numbers, and an optional basis. As in CSS, a number with no
+/// explicit basis uses `0%`.
+fn parse_flex(input: &mut Parser<'_>) -> Result<(f32, f32, Dimension), ParseError<()>> {
+    if let Ok(ident) =
+        input.try_parse(|input| input.expect_ident().map(|ident| ident.to_ascii_lowercase()))
+    {
+        return match ident.as_str() {
+            "none" => Ok((0.0, 0.0, Dimension::Auto)),
+            "auto" => Ok((1.0, 1.0, Dimension::Auto)),
+            "initial" => Ok((0.0, 1.0, Dimension::Auto)),
+            _ => Err(ParseError::unexpected_token()),
+        };
+    }
+
+    let mut grow = None;
+    let mut shrink = None;
+    let mut basis = None;
+    while !input.is_exhausted() {
+        if grow.is_none()
+            && let Ok(value) = input.try_parse(parse_flex_factor)
+        {
+            grow = Some(value);
+            continue;
+        }
+        if shrink.is_none()
+            && let Ok(value) = input.try_parse(parse_flex_factor)
+        {
+            shrink = Some(value);
+            continue;
+        }
+        if basis.is_none() {
+            basis = Some(parse_flex_basis(input)?);
+            continue;
+        }
+        return Err(ParseError::unexpected_token());
+    }
+
+    if grow.is_none() && basis.is_none() {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok((
+        grow.unwrap_or(1.0),
+        shrink.unwrap_or(1.0),
+        basis.unwrap_or(Dimension::Percent(0.0)),
+    ))
 }
 
 fn parse_integer(input: &mut Parser<'_>) -> Result<i32, ParseError<()>> {

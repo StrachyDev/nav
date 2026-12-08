@@ -2770,3 +2770,142 @@ fn absolute_boxes_keep_an_explicit_width() {
 
     assert_eq!(absolute_box.content().width, 40.0);
 }
+
+#[test]
+fn flex_basis_sets_the_item_main_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let item = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex-basis:120px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let item_box = find_box_for_node(&layout, item).expect("item");
+
+    assert_eq!(item_box.content().width, 120.0);
+}
+
+#[test]
+fn flex_shorthand_uses_a_zero_basis_and_shares_the_free_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex:1;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex:1;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().width, 150.0);
+    assert_eq!(second_box.content().x, 150.0);
+    assert_eq!(second_box.content().width, 150.0);
+}
+
+#[test]
+fn flex_none_keeps_the_content_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let item = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex:none;width:40px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let item_box = find_box_for_node(&layout, item).expect("item");
+
+    assert_eq!(item_box.content().width, 40.0);
+}
+
+#[test]
+fn flex_basis_percentage_resolves_against_the_container_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let item = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex:0 1 50%;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let item_box = find_box_for_node(&layout, item).expect("item");
+
+    assert_eq!(item_box.content().width, 150.0);
+}
+
+#[test]
+fn flex_basis_sets_the_main_size_in_a_column() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column;width:300px")],
+    );
+    let item = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "flex-basis:40px;width:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let item_box = find_box_for_node(&layout, item).expect("item");
+
+    assert_eq!(item_box.content().height, 40.0);
+}
