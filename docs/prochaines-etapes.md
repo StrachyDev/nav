@@ -15,7 +15,7 @@ Fonctionnel :
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
-- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
+- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
@@ -152,7 +152,7 @@ Fait :
 - bordures `solid` simples (`border`, `border-width`, `border-style`,
   `border-color`), prises en compte dans les boîtes de layout et peintes par
   `nav-paint` ;
-- `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto`/`scroll` découpent également, mais le défilement horizontal par conteneur reste à implémenter ;
+- `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto`/`scroll` découpent également, le viewer applique un offset horizontal par conteneur au geste horizontal ou avec Maj + molette ;
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
   hérité et appliqué au layout ;
 - `box-sizing: content-box | border-box` : `width` désigne la content box ou la
@@ -257,7 +257,7 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Police unique DejaVu Sans embarquée ; pas de sélection par famille, pas de `font-weight` réel ni d'italique. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
-- Clipping du viewport et `overflow: hidden` ; pas encore de défilement par conteneur (`scroll`/`auto` découpent comme `hidden`).
+- Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette ; pas de barres de défilement visibles ni de scroll-snap.
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats ni grid. Positionnement limité : les boîtes
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes

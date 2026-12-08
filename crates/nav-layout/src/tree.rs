@@ -413,6 +413,14 @@ pub struct LayoutTree {
     pending: Vec<PendingPositioned>,
 }
 
+/// A horizontally scrollable box and its current scroll range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollableArea {
+    pub node: NodeId,
+    pub rect: Rect,
+    pub max_scroll_x: f32,
+}
+
 /// A positioned box collected during normal flow.
 #[derive(Clone, Copy, Debug)]
 struct PendingPositioned {
@@ -533,6 +541,42 @@ impl LayoutTree {
                 (rect.y + rect.height).max(0.0)
             })
             .unwrap_or(0.0)
+    }
+
+    /// Returns boxes whose horizontal overflow can be scrolled, with their
+    /// viewport rectangles and maximum horizontal offsets.
+    pub fn scrollable_areas(&self) -> Vec<ScrollableArea> {
+        fn subtree_right(tree: &LayoutTree, id: BoxId) -> f32 {
+            let Some(box_) = tree.get(id) else {
+                return 0.0;
+            };
+            box_.children().iter().fold(
+                box_.border_box().x + box_.border_box().width,
+                |right, child| right.max(subtree_right(tree, *child)),
+            )
+        }
+
+        self.boxes
+            .iter()
+            .filter_map(|box_| {
+                if box_.overflow_x() == nav_css::Overflow::Visible {
+                    return None;
+                }
+                let node = box_.node()?;
+                let rect = box_.padding_box();
+                let right = box_
+                    .children()
+                    .iter()
+                    .fold(rect.x + rect.width, |r, child| {
+                        r.max(subtree_right(self, *child))
+                    });
+                Some(ScrollableArea {
+                    node,
+                    rect,
+                    max_scroll_x: (right - rect.x - rect.width).max(0.0),
+                })
+            })
+            .collect()
     }
 
     fn push(&mut self, layout_box: LayoutBox) -> BoxId {

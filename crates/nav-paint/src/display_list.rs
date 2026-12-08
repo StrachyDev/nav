@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nav_css::Color;
@@ -88,9 +89,17 @@ impl DisplayList {
 
 /// Builds a display list from a laid-out tree.
 pub fn build_display_list(layout: &LayoutTree) -> DisplayList {
+    build_display_list_with_scroll(layout, &HashMap::new())
+}
+
+/// Builds a display list with horizontal scroll offsets keyed by element node.
+pub fn build_display_list_with_scroll(
+    layout: &LayoutTree,
+    scroll_x: &HashMap<nav_dom::NodeId, f32>,
+) -> DisplayList {
     let mut list = DisplayList::with_text_engine(Arc::clone(layout.text_engine()));
     if let Some(root) = layout.root() {
-        paint_box(layout, root, &mut list, None);
+        paint_box(layout, root, &mut list, None, 0.0, scroll_x);
     }
     list
 }
@@ -100,26 +109,46 @@ fn paint_box(
     id: nav_layout::BoxId,
     list: &mut DisplayList,
     clip: Option<Rect>,
+    x_offset: f32,
+    scroll_x: &HashMap<nav_dom::NodeId, f32>,
 ) {
     let Some(layout_box) = layout.get(id) else {
         return;
     };
 
-    paint_background(layout_box, list, clip);
-    paint_border(layout_box, list, clip);
+    paint_background(layout_box, list, clip, x_offset);
+    paint_border(layout_box, list, clip, x_offset);
 
-    let clip_x = layout_box.overflow_x() != nav_css::Overflow::Visible;
-    let clip_y = layout_box.overflow_y() != nav_css::Overflow::Visible;
+    let clip_x = !layout_box.is_text() && layout_box.overflow_x() != nav_css::Overflow::Visible;
+    let clip_y = !layout_box.is_text() && layout_box.overflow_y() != nav_css::Overflow::Visible;
     let content_clip = if clip_x || clip_y {
-        intersect_overflow_clip(clip, layout_box.padding_box(), clip_x, clip_y)
+        intersect_overflow_clip(
+            clip,
+            translate_x(layout_box.padding_box(), x_offset),
+            clip_x,
+            clip_y,
+        )
     } else {
         clip
     };
-    paint_text(layout_box, list, content_clip);
-    paint_image(layout_box, list, content_clip);
+    paint_text(layout_box, list, content_clip, x_offset);
+    paint_image(layout_box, list, content_clip, x_offset);
+
+    let child_offset = x_offset
+        - layout_box
+            .node()
+            .and_then(|node| scroll_x.get(&node))
+            .map_or(0.0, |offset| *offset);
 
     for &child in layout_box.children() {
-        paint_box(layout, child, list, content_clip);
+        paint_box(layout, child, list, content_clip, child_offset, scroll_x);
+    }
+}
+
+fn translate_x(rect: Rect, offset: f32) -> Rect {
+    Rect {
+        x: rect.x + offset,
+        ..rect
     }
 }
 
@@ -156,13 +185,18 @@ fn intersect_clip(parent: Option<Rect>, rect: Rect) -> Option<Rect> {
     })
 }
 
-fn paint_background(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
+fn paint_background(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+) {
     let color = layout_box_background(layout_box);
     if color.alpha == 0 {
         return;
     }
     // Paint background over the border box (content + padding + borders).
-    let rect = layout_box.border_box();
+    let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
@@ -180,7 +214,7 @@ fn layout_box_background(layout_box: &LayoutBox) -> Color {
     layout_box.background_color()
 }
 
-fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
+fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
     let border = layout_box.border();
     if border.top <= 0.0 && border.right <= 0.0 && border.bottom <= 0.0 && border.left <= 0.0 {
         return;
@@ -189,7 +223,7 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rec
     if color.alpha == 0 {
         return;
     }
-    let rect = layout_box.border_box();
+    let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
@@ -251,11 +285,11 @@ fn push_rect(
     });
 }
 
-fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
+fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
     let Some(image) = layout_box.image() else {
         return;
     };
-    let rect = layout_box.content();
+    let rect = translate_x(layout_box.content(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 || image.width == 0 || image.height == 0 {
         return;
     }
@@ -267,14 +301,14 @@ fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect
     });
 }
 
-fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>) {
+fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
     let Some(text) = layout_box.text() else {
         return;
     };
     let color = layout_box.color();
     let rect = layout_box.content();
     list.push(DisplayItem::Text {
-        x: rect.x,
+        x: rect.x + x_offset,
         y: rect.y,
         text: text.to_owned(),
         color,

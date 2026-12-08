@@ -10,8 +10,8 @@ use std::sync::Arc;
 use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_from_document};
 use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
-use nav_layout::{ImageData, LayoutTree};
-use nav_paint::{Canvas, build_display_list, render_to_canvas_scrolled};
+use nav_layout::{ImageData, LayoutTree, ScrollableArea};
+use nav_paint::{Canvas, build_display_list_with_scroll, render_to_canvas_scrolled};
 use nav_text::TextEngine;
 
 use crate::{Source, SourceError};
@@ -120,8 +120,20 @@ impl Page {
         viewport_height: u32,
         scroll_y: f32,
     ) -> Canvas {
+        self.render_with_scroll_offsets(viewport_width, viewport_height, scroll_y, &HashMap::new())
+    }
+
+    /// Renders the page with vertical document scrolling and horizontal
+    /// offsets for scroll containers, keyed by their element node IDs.
+    pub fn render_with_scroll_offsets(
+        &self,
+        viewport_width: u32,
+        viewport_height: u32,
+        scroll_y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+    ) -> Canvas {
         let layout = self.layout_with_viewport(viewport_width as f32, viewport_height as f32);
-        let list = build_display_list(&layout);
+        let list = build_display_list_with_scroll(&layout, scroll_x);
         render_to_canvas_scrolled(
             &list,
             viewport_width,
@@ -129,6 +141,16 @@ impl Page {
             canvas_background(self.document(), &self.styles),
             scroll_y,
         )
+    }
+
+    /// Returns horizontal scroll containers for this viewport.
+    pub fn scrollable_areas(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Vec<ScrollableArea> {
+        self.layout_with_viewport(viewport_width, viewport_height)
+            .scrollable_areas()
     }
 
     /// Returns the laid-out content height for a viewport width.

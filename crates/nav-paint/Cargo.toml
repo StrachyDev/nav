@@ -9,6 +9,7 @@ description = "Display list and software rasterizer for the Nav browser engine."
 
 [dependencies]
 nav-css = { path = "../nav-css" }
+nav-dom = { path = "../nav-dom" }
 nav-layout = { path = "../nav-layout" }
 nav-text = { path = "../nav-text" }
 

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::env;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str =
@@ -65,6 +66,9 @@ struct ViewerApp {
     context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     scroll_y: f32,
+    scroll_x: HashMap<nav_dom::NodeId, f32>,
+    cursor: (f32, f32),
+    modifiers: ModifiersState,
 }
 
 impl ViewerApp {
@@ -75,6 +79,9 @@ impl ViewerApp {
             context: None,
             surface: None,
             scroll_y: 0.0,
+            scroll_x: HashMap::new(),
+            cursor: (0.0, 0.0),
+            modifiers: ModifiersState::empty(),
         }
     }
 
@@ -103,9 +110,20 @@ impl ViewerApp {
             (self.page.content_height(size.width as f32) - size.height as f32).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
 
-        let canvas = self
+        let areas = self
             .page
-            .render_scrolled(size.width, size.height, self.scroll_y);
+            .scrollable_areas(size.width as f32, size.height as f32);
+        for area in &areas {
+            let offset = self.scroll_x.entry(area.node).or_default();
+            *offset = offset.clamp(0.0, area.max_scroll_x);
+        }
+
+        let canvas = self.page.render_with_scroll_offsets(
+            size.width,
+            size.height,
+            self.scroll_y,
+            &self.scroll_x,
+        );
         let pixels = canvas.pixels();
         let (chunks, _) = pixels.as_chunks::<4>();
         for (index, [r, g, b, _a]) in chunks.iter().enumerate() {
@@ -175,11 +193,46 @@ impl ApplicationHandler for ViewerApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let delta_x = match delta {
+                    MouseScrollDelta::LineDelta(x, _) => x * 40.0,
+                    MouseScrollDelta::PixelDelta(pos) => pos.x as f32,
+                };
                 let delta_y = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
                     MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
                 };
-                self.scroll_y = (self.scroll_y + delta_y).max(0.0);
+                let horizontal_delta = if self.modifiers.shift_key() {
+                    delta_y
+                } else {
+                    delta_x
+                };
+                if horizontal_delta.abs() > 0.0 {
+                    if let Some(window) = &self.window {
+                        let size = window.inner_size();
+                        let point_y = self.cursor.1 + self.scroll_y;
+                        let area = self
+                            .page
+                            .scrollable_areas(size.width as f32, size.height as f32)
+                            .into_iter()
+                            .filter(|area| {
+                                self.cursor.0 >= area.rect.x
+                                    && self.cursor.0 < area.rect.x + area.rect.width
+                                    && point_y >= area.rect.y
+                                    && point_y < area.rect.y + area.rect.height
+                                    && area.max_scroll_x > 0.0
+                            })
+                            .min_by(|a, b| {
+                                (a.rect.width * a.rect.height)
+                                    .total_cmp(&(b.rect.width * b.rect.height))
+                            });
+                        if let Some(area) = area {
+                            let offset = self.scroll_x.entry(area.node).or_default();
+                            *offset = (*offset + horizontal_delta).clamp(0.0, area.max_scroll_x);
+                        }
+                    }
+                } else {
+                    self.scroll_y = (self.scroll_y + delta_y).max(0.0);
+                }
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -215,6 +268,12 @@ impl ApplicationHandler for ViewerApp {
                         window.request_redraw();
                     }
                 }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32, position.y as f32);
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
             }
             _ => {}
         }

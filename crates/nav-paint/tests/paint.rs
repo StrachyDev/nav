@@ -8,7 +8,9 @@ use std::sync::Arc;
 use nav_css::{Color, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{ImageData, LayoutTree};
-use nav_paint::{DisplayItem, build_display_list, render_to_canvas};
+use nav_paint::{
+    DisplayItem, build_display_list, build_display_list_with_scroll, render_to_canvas,
+};
 use nav_text::TextEngine;
 
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
@@ -210,6 +212,43 @@ fn clips_only_the_requested_overflow_axis() {
     assert_eq!(pixel(10, 10), [255, 0, 0, 255]);
     assert_eq!(pixel(25, 10), [255, 255, 255, 255]);
     assert_eq!(pixel(10, 25), [255, 0, 0, 255]);
+}
+
+#[test]
+fn horizontal_scroll_offset_reveals_overflowing_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let scroller = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:20px;height:20px;overflow-x:auto;white-space:nowrap;color:#ff0000",
+        )],
+    );
+    text(&mut document, scroller, "xxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let area = layout
+        .scrollable_areas()
+        .into_iter()
+        .find(|area| area.node == scroller)
+        .expect("scroll area");
+
+    assert!(area.max_scroll_x > 0.0);
+    let offsets = HashMap::from([(scroller, area.max_scroll_x)]);
+    let list = build_display_list_with_scroll(&layout, &offsets);
+    let canvas = render_to_canvas(&list, 100, 30, Color::WHITE);
+    assert!(
+        canvas
+            .pixels()
+            .chunks_exact(4)
+            .any(|pixel| pixel != [255, 255, 255, 255])
+    );
 }
 
 #[test]

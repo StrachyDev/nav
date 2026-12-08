@@ -8,4 +8,4 @@ mod geometry;
 mod tree;
 
 pub use geometry::{Edges, Rect};
-pub use tree::{BoxId, ImageData, LayoutBox, LayoutTree};
+pub use tree::{BoxId, ImageData, LayoutBox, LayoutTree, ScrollableArea};

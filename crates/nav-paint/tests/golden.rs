@@ -33,7 +33,9 @@ fn dump(list: &DisplayList) -> String {
     let mut output = String::new();
     for item in list.items() {
         match item {
-            DisplayItem::FillRect { rect, color, clip } => {
+            DisplayItem::FillRect {
+                rect, color, clip, ..
+            } => {
                 output.push_str(&format!(
                     "fill rect={} color={} clip={}\n",
                     format_rect(*rect),
@@ -60,7 +62,9 @@ fn dump(list: &DisplayList) -> String {
                     format_clip(*clip)
                 ));
             }
-            DisplayItem::Image { rect, image, clip } => {
+            DisplayItem::Image {
+                rect, image, clip, ..
+            } => {
                 output.push_str(&format!(
                     "image rect={} intrinsic={}x{} clip={}\n",
                     format_rect(*rect),
