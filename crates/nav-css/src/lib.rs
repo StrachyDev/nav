@@ -5,7 +5,9 @@
 //! Minimal CSS engine for the Nav browser engine.
 //!
 //! The current subset supports type, universal, id, class, attribute and
-//! descendant selectors, the cascade, inline `style` attributes, `!important`,
+//! descendant selectors plus the child and sibling combinators, `@media`
+//! blocks filtered by media type and viewport width, the cascade, inline
+//! `style` attributes, `!important`,
 //! and the properties needed by the first block layout: `display`, `color`,
 //! `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
 //! `height`, `min-width`, `max-width`, `margin`, `padding`, simple solid
@@ -26,4 +28,4 @@ pub use style::{
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
 };
-pub use tree::StyleTree;
+pub use tree::{DEFAULT_VIEWPORT_WIDTH, StyleTree};

@@ -607,6 +607,121 @@ fn sibling_combinators_ignore_non_element_nodes() {
 }
 
 #[test]
+fn applies_matching_media_queries() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media (min-width: 600px) { p { color: red; } }",
+    )];
+
+    let narrow = StyleTree::compute_with_viewport(&document, &sheets, 500.0);
+    let wide = StyleTree::compute_with_viewport(&document, &sheets, 800.0);
+
+    assert_eq!(style(&narrow, paragraph).color, Color::BLACK);
+    assert_eq!(style(&wide, paragraph).color, Color::RED);
+}
+
+#[test]
+fn default_viewport_applies_matching_media_queries() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media (min-width: 600px) { p { color: red; } }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn applies_screen_media_and_ignores_print_media() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { color: blue; } @media print { p { color: red; } } @media screen { p { color: green; } }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::GREEN);
+}
+
+#[test]
+fn combines_media_type_and_width_features() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media screen and (max-width: 700px) { p { color: red; } }",
+    )];
+
+    let narrow = StyleTree::compute_with_viewport(&document, &sheets, 600.0);
+    let wide = StyleTree::compute_with_viewport(&document, &sheets, 800.0);
+
+    assert_eq!(style(&narrow, paragraph).color, Color::RED);
+    assert_eq!(style(&wide, paragraph).color, Color::BLACK);
+}
+
+#[test]
+fn supports_media_query_lists() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media (max-width: 500px), (min-width: 900px) { p { color: red; } }",
+    )];
+
+    let narrow = StyleTree::compute_with_viewport(&document, &sheets, 400.0);
+    let middle = StyleTree::compute_with_viewport(&document, &sheets, 700.0);
+    let wide = StyleTree::compute_with_viewport(&document, &sheets, 1000.0);
+
+    assert_eq!(style(&narrow, paragraph).color, Color::RED);
+    assert_eq!(style(&middle, paragraph).color, Color::BLACK);
+    assert_eq!(style(&wide, paragraph).color, Color::RED);
+}
+
+#[test]
+fn nested_media_queries_require_all_conditions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media screen { @media (min-width: 600px) { p { color: red; } } }",
+    )];
+
+    let narrow = StyleTree::compute_with_viewport(&document, &sheets, 500.0);
+    let wide = StyleTree::compute_with_viewport(&document, &sheets, 800.0);
+
+    assert_eq!(style(&narrow, paragraph).color, Color::BLACK);
+    assert_eq!(style(&wide, paragraph).color, Color::RED);
+}
+
+#[test]
+fn unsupported_media_queries_are_ignored() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "p { color: blue; } @media (hover: hover) { p { color: red; } }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::BLUE);
+}
+
+#[test]
 fn inherits_inherited_properties_from_parent() {
     let mut document = Document::new();
     let root = document.root();

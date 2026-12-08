@@ -166,6 +166,9 @@ Responsabilité actuelle :
 - collecte ordonnée des sources de style : éléments `<style>` et
   `<link rel="stylesheet">` locaux du document ;
 - analyse d'un attribut `style` ;
+- blocs `@media` avec types `screen`/`all`/`print` et conditions
+  `min-width`/`max-width` en pixels, évalués contre la largeur de viewport
+  fournie au calcul des styles ;
 - sélecteurs de type, universel, id, classe, attribut, descendant et
   combinateurs enfant, adjacent et général (`>`, `+`, `~`) ;
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
@@ -197,7 +200,8 @@ Responsabilité actuelle :
 les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de pseudo-classes au-delà de la liste ci-dessus, pas
-d'attributs avec opérateurs autres que `=`, pas de `@media`,
+d'attributs avec opérateurs autres que `=`, pas de conditions `@media` autres
+que `min-width`/`max-width` en pixels,
 pas de `calc()`, pas de `em`/`rem` en dehors de `font-size` et `line-height`,
 pas de pourcentages en dehors de `width`, `min-width`, `max-width`,
 `font-size` et `line-height`, pas
@@ -664,6 +668,8 @@ Tests présents :
 - extraction des feuilles `<style>` et des attributs `style` ;
 - sélecteurs de type, universel, id, classe, attribut, descendant et
   combinateurs `>`, `+` et `~` ;
+- blocs `@media` filtrés par type et largeur de viewport au moment de la
+  cascade ;
 - cascade par spécificité, ordre de source, `!important` et style inline ;
 - styles par défaut du navigateur et héritage ;
 - valeurs de couleurs, longueurs, marges et remplissages ;

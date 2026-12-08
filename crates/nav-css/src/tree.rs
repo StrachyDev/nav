@@ -10,6 +10,9 @@ use crate::selector::INLINE_SPECIFICITY;
 use crate::style::{ComputedStyle, Declaration, Display, LineHeightSpec};
 use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute, user_agent_stylesheet};
 
+/// Default viewport width used to evaluate media queries.
+pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
+
 /// Computed styles indexed by node.
 #[derive(Debug)]
 pub struct StyleTree {
@@ -19,16 +22,28 @@ pub struct StyleTree {
 impl StyleTree {
     /// Computes styles for `document`, using the user-agent stylesheet and
     /// `sheets` as author stylesheets.
+    ///
+    /// Media queries are evaluated against [`DEFAULT_VIEWPORT_WIDTH`]. Use
+    /// [`StyleTree::compute_with_viewport`] for another width.
     pub fn compute(document: &Document, sheets: &[StyleSheet]) -> Self {
+        Self::compute_with_viewport(document, sheets, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Computes styles, evaluating media queries against `viewport_width`.
+    pub fn compute_with_viewport(
+        document: &Document,
+        sheets: &[StyleSheet],
+        viewport_width: f32,
+    ) -> Self {
         let user_agent = user_agent_stylesheet();
         let mut all_sheets = Vec::with_capacity(sheets.len() + 1);
         all_sheets.push(user_agent);
         all_sheets.extend(sheets.iter());
 
-        Self::compute_with(document, &all_sheets)
+        Self::compute_with(document, &all_sheets, viewport_width)
     }
 
-    fn compute_with(document: &Document, sheets: &[&StyleSheet]) -> Self {
+    fn compute_with(document: &Document, sheets: &[&StyleSheet], viewport_width: f32) -> Self {
         let initial = ComputedStyle::initial();
         let mut styles = HashMap::new();
         styles.insert(document.root(), initial.clone());
@@ -45,33 +60,34 @@ impl StyleTree {
         // reference for every descendant and for its own other properties.
         let mut root_font_size = initial.font_size;
         if let Some(root_element) = root_element {
-            let style = compute_style(
-                document,
-                root_element,
-                &initial,
+            let context = ComputeContext {
                 sheets,
+                viewport_width,
                 root_font_size,
-                true,
-            );
+            };
+            let style = compute_style(document, root_element, &initial, &context, true);
             root_font_size = style.font_size;
             styles.insert(root_element, style.clone());
+            let context = ComputeContext {
+                sheets,
+                viewport_width,
+                root_font_size,
+            };
             for child in document.children(root_element) {
-                compute_node(document, child, &style, sheets, root_font_size, &mut styles);
+                compute_node(document, child, &style, &context, &mut styles);
             }
         }
 
+        let context = ComputeContext {
+            sheets,
+            viewport_width,
+            root_font_size,
+        };
         for child in document.children(document.root()) {
             if Some(child) == root_element {
                 continue;
             }
-            compute_node(
-                document,
-                child,
-                &initial,
-                sheets,
-                root_font_size,
-                &mut styles,
-            );
+            compute_node(document, child, &initial, &context, &mut styles);
         }
 
         Self { styles }
@@ -91,19 +107,25 @@ struct Priority {
     order: usize,
 }
 
+/// Values shared by every node during one style computation.
+struct ComputeContext<'a> {
+    sheets: &'a [&'a StyleSheet],
+    viewport_width: f32,
+    root_font_size: f32,
+}
+
 fn compute_node(
     document: &Document,
     node: NodeId,
     parent_style: &ComputedStyle,
-    sheets: &[&StyleSheet],
-    root_font_size: f32,
+    context: &ComputeContext<'_>,
     styles: &mut HashMap<NodeId, ComputedStyle>,
 ) {
-    let style = compute_style(document, node, parent_style, sheets, root_font_size, false);
+    let style = compute_style(document, node, parent_style, context, false);
     styles.insert(node, style.clone());
 
     for child in document.children(node) {
-        compute_node(document, child, &style, sheets, root_font_size, styles);
+        compute_node(document, child, &style, context, styles);
     }
 }
 
@@ -111,8 +133,7 @@ fn compute_style(
     document: &Document,
     node: NodeId,
     parent_style: &ComputedStyle,
-    sheets: &[&StyleSheet],
-    root_font_size: f32,
+    context: &ComputeContext<'_>,
     is_root: bool,
 ) -> ComputedStyle {
     let Some(data) = document.node(node).map(Node::data) else {
@@ -120,15 +141,9 @@ fn compute_style(
     };
 
     match data {
-        NodeData::Element(element) => compute_element(
-            document,
-            node,
-            element,
-            parent_style,
-            sheets,
-            root_font_size,
-            is_root,
-        ),
+        NodeData::Element(element) => {
+            compute_element(document, node, element, parent_style, context, is_root)
+        }
         NodeData::Text(_) => {
             let mut style = parent_style.clone();
             style.display = Display::Inline;
@@ -147,18 +162,20 @@ fn compute_element(
     node: NodeId,
     element: &Element,
     parent_style: &ComputedStyle,
-    sheets: &[&StyleSheet],
-    root_font_size: f32,
+    context: &ComputeContext<'_>,
     is_root: bool,
 ) -> ComputedStyle {
     let mut matched = Vec::new();
     let mut order = 0;
     let mut candidates = Vec::new();
 
-    for sheet in sheets {
+    for sheet in context.sheets {
         sheet.candidates(element, &mut candidates);
         for &rule_index in &candidates {
             let rule = &sheet.rules[rule_index];
+            if !rule.media_matches(context.viewport_width) {
+                continue;
+            }
             let specificity = rule
                 .selectors
                 .iter()
@@ -212,7 +229,7 @@ fn compute_element(
             style.apply(
                 &declaration.declaration,
                 parent_font_size,
-                root_font_size,
+                context.root_font_size,
                 &mut pending_line_height,
             );
         }
@@ -224,7 +241,7 @@ fn compute_element(
         style.apply(
             &declaration.declaration,
             parent_font_size,
-            root_font_size,
+            context.root_font_size,
             &mut pending_line_height,
         );
     }
@@ -237,7 +254,7 @@ fn compute_element(
         let rem_reference = if is_root {
             style.font_size
         } else {
-            root_font_size
+            context.root_font_size
         };
         style.line_height = spec.resolve(style.font_size, rem_reference);
     }

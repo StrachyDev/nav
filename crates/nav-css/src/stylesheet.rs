@@ -52,6 +52,69 @@ pub(crate) enum Origin {
     Author,
 }
 
+/// A media type understood by the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaType {
+    All,
+    Screen,
+    Print,
+    Unsupported,
+}
+
+/// A width feature inside a media query.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MediaFeature {
+    MinWidth(f32),
+    MaxWidth(f32),
+}
+
+impl MediaFeature {
+    fn matches(self, viewport_width: f32) -> bool {
+        match self {
+            Self::MinWidth(min) => viewport_width >= min,
+            Self::MaxWidth(max) => viewport_width <= max,
+        }
+    }
+}
+
+/// One media query, such as `screen and (min-width: 600px)`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MediaQuery {
+    /// `None` means the query does not restrict the media type.
+    media_type: Option<MediaType>,
+    features: Vec<MediaFeature>,
+}
+
+impl MediaQuery {
+    fn matches(&self, viewport_width: f32) -> bool {
+        let type_matches = match self.media_type.unwrap_or(MediaType::All) {
+            MediaType::All | MediaType::Screen => true,
+            MediaType::Print | MediaType::Unsupported => false,
+        };
+        type_matches
+            && self
+                .features
+                .iter()
+                .all(|feature| feature.matches(viewport_width))
+    }
+}
+
+/// A comma-separated media query list. An empty list is unconditional.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MediaCondition {
+    queries: Vec<MediaQuery>,
+}
+
+impl MediaCondition {
+    fn matches(&self, viewport_width: f32) -> bool {
+        self.queries.is_empty()
+            || self
+                .queries
+                .iter()
+                .any(|query| query.matches(viewport_width))
+    }
+}
+
 /// A parsed CSS stylesheet.
 #[derive(Debug)]
 pub struct StyleSheet {
@@ -127,17 +190,16 @@ impl StyleSheet {
 
     fn parse_with_origin(css: &str, origin: Origin) -> Self {
         let mut parser = Parser::new(css);
-        let mut rule_parser = RuleParser;
+        let mut rule_parser = RuleParser::default();
         let mut rules = Vec::new();
 
         for result in StyleSheetParser::new(&mut parser, &mut rule_parser) {
-            let Ok(rule) = result else {
+            let Ok(mut found) = result else {
                 continue;
             };
-            if !rule.declarations.is_empty() {
-                rules.push(rule);
-            }
+            rules.append(&mut found);
         }
+        rules.retain(|rule| !rule.declarations.is_empty());
 
         let index = RuleIndex::build(&rules);
         Self {
@@ -262,6 +324,16 @@ fn collect_text(document: &Document, node: NodeId, output: &mut String) {
 pub(crate) struct StyleRule {
     pub(crate) selectors: Vec<Selector>,
     pub(crate) declarations: Vec<ParsedDeclaration>,
+    /// Conditions from enclosing `@media` rules; all must match.
+    media: Vec<MediaCondition>,
+}
+
+impl StyleRule {
+    pub(crate) fn media_matches(&self, viewport_width: f32) -> bool {
+        self.media
+            .iter()
+            .all(|condition| condition.matches(viewport_width))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -290,11 +362,15 @@ fn parse_declaration_block(input: &mut Parser<'_>) -> Vec<ParsedDeclaration> {
     declarations
 }
 
-struct RuleParser;
+#[derive(Default)]
+struct RuleParser {
+    /// Media conditions inherited from enclosing `@media` blocks.
+    media: Vec<MediaCondition>,
+}
 
 impl<'i> QualifiedRuleParser<'i> for RuleParser {
     type Prelude = Vec<Selector>;
-    type QualifiedRule = StyleRule;
+    type QualifiedRule = Vec<StyleRule>;
     type Error = ();
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, ParseError<()>> {
@@ -307,17 +383,133 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser {
         _start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::QualifiedRule, ParseError<()>> {
-        Ok(StyleRule {
+        Ok(vec![StyleRule {
             selectors,
             declarations: parse_declaration_block(input),
-        })
+            media: self.media.clone(),
+        }])
     }
 }
 
 impl<'i> AtRuleParser<'i> for RuleParser {
-    type Prelude = ();
-    type AtRule = StyleRule;
+    type Prelude = MediaCondition;
+    type AtRule = Vec<StyleRule>;
     type Error = ();
+
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::Prelude, ParseError<()>> {
+        if name.eq_ignore_ascii_case("media") {
+            parse_media_condition(input)
+        } else {
+            Err(ParseError::unexpected_token())
+        }
+    }
+
+    fn parse_block(
+        &mut self,
+        condition: Self::Prelude,
+        _start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Self::AtRule, ParseError<()>> {
+        let mut nested = RuleParser {
+            media: self.media.clone(),
+        };
+        nested.media.push(condition);
+
+        let mut parser = StyleSheetParser::new(input, &mut nested);
+        let mut rules = Vec::new();
+        for result in &mut parser {
+            let Ok(mut found) = result else {
+                continue;
+            };
+            rules.append(&mut found);
+        }
+        Ok(rules)
+    }
+}
+
+fn parse_media_condition(input: &mut Parser<'_>) -> Result<MediaCondition, ParseError<()>> {
+    let queries = input.parse_comma_separated(parse_media_query)?;
+    Ok(MediaCondition { queries })
+}
+
+fn parse_media_query(input: &mut Parser<'_>) -> Result<MediaQuery, ParseError<()>> {
+    input.skip_whitespace();
+    let mut media_type = None;
+    let mut features = Vec::new();
+
+    if let Ok(name) = input.try_parse(|input| input.expect_ident_cloned()) {
+        input.skip_whitespace();
+        let name = if name.eq_ignore_ascii_case("only") {
+            input.expect_ident_cloned()?
+        } else {
+            name
+        };
+        media_type = Some(parse_media_type(&name));
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            return Ok(MediaQuery {
+                media_type,
+                features,
+            });
+        }
+        input.expect_ident_matching("and")?;
+        input.skip_whitespace();
+    }
+
+    loop {
+        features.push(parse_media_feature_block(input)?);
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            break;
+        }
+        input.expect_ident_matching("and")?;
+        input.skip_whitespace();
+    }
+
+    Ok(MediaQuery {
+        media_type,
+        features,
+    })
+}
+
+fn parse_media_type(name: &str) -> MediaType {
+    if name.eq_ignore_ascii_case("all") {
+        MediaType::All
+    } else if name.eq_ignore_ascii_case("screen") {
+        MediaType::Screen
+    } else if name.eq_ignore_ascii_case("print") {
+        MediaType::Print
+    } else {
+        MediaType::Unsupported
+    }
+}
+
+fn parse_media_feature_block(input: &mut Parser<'_>) -> Result<MediaFeature, ParseError<()>> {
+    match input.next()? {
+        Token::ParenthesisBlock => input.parse_nested_block(parse_media_feature),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_media_feature(input: &mut Parser<'_>) -> Result<MediaFeature, ParseError<()>> {
+    let name = input.expect_ident_cloned()?;
+    input.expect_colon()?;
+    input.skip_whitespace();
+    let value = parse_non_negative_length(input)?;
+    input.skip_whitespace();
+    input.expect_exhausted()?;
+
+    if name.eq_ignore_ascii_case("min-width") {
+        Ok(MediaFeature::MinWidth(value))
+    } else if name.eq_ignore_ascii_case("max-width") {
+        Ok(MediaFeature::MaxWidth(value))
+    } else {
+        Err(ParseError::unexpected_token())
+    }
 }
 
 struct DeclarationBlockParser;
