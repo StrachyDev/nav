@@ -415,6 +415,22 @@ fn parses_solid_background_shorthand() {
 }
 
 #[test]
+fn parses_border_radius_values() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let rounded = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse("div { border-radius: 0 8px 8px 0; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, rounded).border_radius.top_left, 0.0);
+    assert_eq!(style(&tree, rounded).border_radius.top_right, 8.0);
+    assert_eq!(style(&tree, rounded).border_radius.bottom_right, 8.0);
+    assert_eq!(style(&tree, rounded).border_radius.bottom_left, 0.0);
+}
+
+#[test]
 fn parses_and_inherits_white_space() {
     let mut document = Document::new();
     let root = document.root();

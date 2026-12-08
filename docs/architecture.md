@@ -180,7 +180,8 @@ Responsabilité actuelle :
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
   `background-color` et le raccourci `background` limité aux couleurs unies,
-  `font-size`, `font-weight`, `line-height`, `width`,
+  `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
+  `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
   les propriétés de conteneur flex `flex-direction`, `flex-wrap`,
@@ -329,7 +330,7 @@ Responsabilité actuelle :
 - transport du moteur de texte utilisé par la disposition, pour que paint
   rasterise les mêmes glyphes avec les mêmes avances ;
 - peinture des fonds (`background-color` et `background` couleur unie) sur la
-  border box ;
+  border box, avec coins arrondis simples sur fonds et images ;
 - couleur d'effacement du canvas issue du fond calculé de `html`, ou de `body`
   si celui de `html` est transparent ;
 - peinture des bordures `solid` sur les quatre côtés ;

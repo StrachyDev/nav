@@ -134,6 +134,10 @@ impl LayoutBox {
         self.style.background_color
     }
 
+    pub fn border_radius(&self) -> nav_css::BorderRadius {
+        self.style.border_radius
+    }
+
     pub fn color(&self) -> nav_css::Color {
         self.style.color
     }

@@ -303,6 +303,15 @@ pub struct Edges {
     pub left: f32,
 }
 
+/// Corner radii for the four corners, in CSS order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BorderRadius {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
 impl Edges {
     pub const ZERO: Self = Self {
         top: 0.0,
@@ -429,6 +438,7 @@ pub struct ComputedStyle {
     pub border_width: Edges,
     pub border_style: BorderStyle,
     pub border_color: Color,
+    pub border_radius: BorderRadius,
     pub overflow: Overflow,
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
@@ -472,6 +482,7 @@ impl ComputedStyle {
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
+            border_radius: BorderRadius::default(),
             overflow: Overflow::Visible,
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
@@ -515,6 +526,7 @@ impl ComputedStyle {
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
+            border_radius: BorderRadius::default(),
             overflow: Overflow::Visible,
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
@@ -591,6 +603,7 @@ impl ComputedStyle {
             Declaration::BorderWidth(value) => self.border_width = *value,
             Declaration::BorderStyle(value) => self.border_style = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
+            Declaration::BorderRadius(value) => self.border_radius = *value,
             Declaration::Overflow(value) => self.overflow = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
@@ -663,6 +676,7 @@ pub(crate) enum Declaration {
     BorderWidth(Edges),
     BorderStyle(BorderStyle),
     BorderColor(Color),
+    BorderRadius(BorderRadius),
     Overflow(Overflow),
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),

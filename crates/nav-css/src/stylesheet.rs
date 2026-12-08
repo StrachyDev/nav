@@ -13,9 +13,9 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges,
-    FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent, LineHeightSpec, MarginValue,
-    Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, Color, Declaration, Dimension,
+    Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent,
+    LineHeightSpec, MarginValue, Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -713,6 +713,8 @@ fn parse_declaration(
         vec![Declaration::BorderStyle(parse_border_style(input)?)]
     } else if name.eq_ignore_ascii_case("border-color") {
         vec![Declaration::BorderColor(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("border-radius") {
+        vec![Declaration::BorderRadius(parse_border_radius(input)?)]
     } else if name.eq_ignore_ascii_case("overflow") {
         vec![Declaration::Overflow(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("text-align") {
@@ -1068,6 +1070,41 @@ fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
         width: width.unwrap_or(3.0),
         style: style.unwrap_or(BorderStyle::None),
         color: color.unwrap_or(Color::BLACK),
+    })
+}
+
+fn parse_border_radius(input: &mut Parser<'_>) -> Result<BorderRadius, ParseError<()>> {
+    let mut values = Vec::new();
+    while !input.is_exhausted() {
+        values.push(match input.next()? {
+            Token::Dimension { value, unit, .. }
+                if unit.eq_ignore_ascii_case("px") && *value >= 0.0 =>
+            {
+                *value
+            }
+            Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => -*unit_value,
+            Token::Number { value, .. } if *value == 0.0 => 0.0,
+            _ => return Err(ParseError::unexpected_token()),
+        });
+        if values.len() > 4 {
+            return Err(ParseError::unexpected_token());
+        }
+    }
+    if values.is_empty() {
+        return Err(ParseError::unexpected_token());
+    }
+    let values = match values.as_slice() {
+        [a] => [*a, *a, *a, *a],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => unreachable!(),
+    };
+    Ok(BorderRadius {
+        top_left: values[0],
+        top_right: values[1],
+        bottom_right: values[2],
+        bottom_left: values[3],
     })
 }
 

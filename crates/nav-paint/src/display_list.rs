@@ -15,6 +15,7 @@ pub enum DisplayItem {
     FillRect {
         rect: Rect,
         color: Color,
+        radius: nav_css::BorderRadius,
         clip: Option<Rect>,
     },
     /// Draw text at a position.
@@ -31,6 +32,7 @@ pub enum DisplayItem {
     Image {
         rect: Rect,
         image: nav_layout::ImageData,
+        radius: nav_css::BorderRadius,
         clip: Option<Rect>,
     },
 }
@@ -145,7 +147,12 @@ fn paint_background(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    list.push(DisplayItem::FillRect { rect, color, clip });
+    list.push(DisplayItem::FillRect {
+        rect,
+        color,
+        radius: layout_box.border_radius(),
+        clip,
+    });
 }
 
 fn layout_box_background(layout_box: &LayoutBox) -> Color {
@@ -220,6 +227,7 @@ fn push_rect(
             height,
         },
         color,
+        radius: nav_css::BorderRadius::default(),
         clip,
     });
 }
@@ -235,6 +243,7 @@ fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect
     list.push(DisplayItem::Image {
         rect,
         image: image.clone(),
+        radius: layout_box.border_radius(),
         clip,
     });
 }

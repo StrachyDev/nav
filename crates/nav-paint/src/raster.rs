@@ -7,6 +7,60 @@ use nav_text::{TextEngine, TextStyle};
 
 use crate::display_list::{DisplayItem, DisplayList};
 
+fn inside_rounded_rect(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: nav_css::BorderRadius,
+) -> bool {
+    let resolve = |value: f32| {
+        if value < 0.0 {
+            -value * width.min(height)
+        } else {
+            value
+        }
+    };
+    let corners = [
+        (
+            resolve(radius.top_left).min(width / 2.0).min(height / 2.0),
+            x < width / 2.0 && y < height / 2.0,
+            x,
+            y,
+        ),
+        (
+            resolve(radius.top_right).min(width / 2.0).min(height / 2.0),
+            x >= width / 2.0 && y < height / 2.0,
+            width - x,
+            y,
+        ),
+        (
+            resolve(radius.bottom_right)
+                .min(width / 2.0)
+                .min(height / 2.0),
+            x >= width / 2.0 && y >= height / 2.0,
+            width - x,
+            height - y,
+        ),
+        (
+            resolve(radius.bottom_left)
+                .min(width / 2.0)
+                .min(height / 2.0),
+            x < width / 2.0 && y >= height / 2.0,
+            x,
+            height - y,
+        ),
+    ];
+    for (r, in_corner, dx, dy) in corners {
+        if in_corner && r > 0.0 && dx < r && dy < r {
+            let ox = r - dx;
+            let oy = r - dy;
+            return ox * ox + oy * oy <= r * r;
+        }
+    }
+    true
+}
+
 /// An RGBA pixel buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Canvas {
@@ -47,7 +101,15 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
-        self.fill_rect_clipped(x, y, width, height, color, None);
+        self.fill_rect_clipped(
+            x,
+            y,
+            width,
+            height,
+            color,
+            nav_css::BorderRadius::default(),
+            None,
+        );
     }
 
     fn fill_rect_clipped(
@@ -57,6 +119,7 @@ impl Canvas {
         width: i32,
         height: i32,
         color: Color,
+        radius: nav_css::BorderRadius,
         clip: Option<nav_layout::Rect>,
     ) {
         if color.alpha == 0 || width <= 0 || height <= 0 {
@@ -81,6 +144,11 @@ impl Canvas {
         let y1 = (y1.max(0) as u32).min(self.height);
         for py in y0..y1 {
             for px in x0..x1 {
+                let local_x = px as f32 + 0.5 - x as f32;
+                let local_y = py as f32 + 0.5 - y as f32;
+                if !inside_rounded_rect(local_x, local_y, width as f32, height as f32, radius) {
+                    continue;
+                }
                 self.blend_pixel(px, py, color);
             }
         }
@@ -128,6 +196,7 @@ impl Canvas {
                             1,
                             1,
                             Color { alpha, ..color },
+                            nav_css::BorderRadius::default(),
                             clip,
                         );
                     }
@@ -143,6 +212,7 @@ impl Canvas {
         &mut self,
         rect: nav_layout::Rect,
         image: &nav_layout::ImageData,
+        radius: nav_css::BorderRadius,
         clip: Option<nav_layout::Rect>,
     ) {
         if image.width == 0 || image.height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
@@ -170,6 +240,11 @@ impl Canvas {
         for py in y0..y1 {
             let sy = (((py as f32 + 0.5 - rect.y) * scale_y) as u32).min(image.height - 1);
             for px in x0..x1 {
+                let local_x = px as f32 + 0.5 - rect.x;
+                let local_y = py as f32 + 0.5 - rect.y;
+                if !inside_rounded_rect(local_x, local_y, rect.width, rect.height, radius) {
+                    continue;
+                }
                 let sx = (((px as f32 + 0.5 - rect.x) * scale_x) as u32).min(image.width - 1);
                 let idx = ((sy * image.width + sx) as usize) * 4;
                 let color = Color {
@@ -246,7 +321,12 @@ pub fn render_to_canvas_scrolled(
     let scroll_y = scroll_y.round() as i32;
     for item in list.items() {
         match item {
-            DisplayItem::FillRect { rect, color, clip } => {
+            DisplayItem::FillRect {
+                rect,
+                color,
+                radius,
+                clip,
+            } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
                 canvas.fill_rect_clipped(
                     rect.x.floor() as i32,
@@ -254,6 +334,7 @@ pub fn render_to_canvas_scrolled(
                     rect.width.ceil() as i32,
                     rect.height.ceil() as i32,
                     *color,
+                    *radius,
                     clip,
                 );
             }
@@ -277,7 +358,12 @@ pub fn render_to_canvas_scrolled(
                     clip,
                 );
             }
-            DisplayItem::Image { rect, image, clip } => {
+            DisplayItem::Image {
+                rect,
+                image,
+                radius,
+                clip,
+            } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
                 canvas.draw_image(
                     nav_layout::Rect {
@@ -285,6 +371,7 @@ pub fn render_to_canvas_scrolled(
                         ..*rect
                     },
                     image,
+                    *radius,
                     clip,
                 );
             }
