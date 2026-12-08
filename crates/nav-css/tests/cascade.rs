@@ -511,19 +511,99 @@ fn ignores_invalid_declarations_and_unknown_properties() {
 }
 
 #[test]
-fn ignores_unsupported_combinators() {
+fn matches_child_combinator() {
     let mut document = Document::new();
     let root = document.root();
     let body = element(&mut document, root, "body", &[]);
-    let paragraph = element(&mut document, body, "p", &[]);
-    let sheets = [StyleSheet::parse(
-        "div > p { color: red; } p { display: block; }",
-    )];
+    let div = element(&mut document, body, "div", &[]);
+    let child = element(&mut document, div, "p", &[]);
+    let section = element(&mut document, div, "section", &[]);
+    let grandchild = element(&mut document, section, "p", &[]);
+    let sheets = [StyleSheet::parse("div > p { color: red; }")];
 
     let tree = StyleTree::compute(&document, &sheets);
 
-    assert_eq!(style(&tree, paragraph).color, Color::BLACK);
-    assert_eq!(style(&tree, paragraph).display, Display::Block);
+    assert_eq!(style(&tree, child).color, Color::RED);
+    assert_eq!(style(&tree, grandchild).color, Color::BLACK);
+}
+
+#[test]
+fn matches_child_combinator_without_whitespace() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let paragraph = element(&mut document, div, "p", &[]);
+    let sheets = [StyleSheet::parse("div>p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+}
+
+#[test]
+fn matches_chained_child_combinators() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let section = element(&mut document, div, "section", &[]);
+    let paragraph = element(&mut document, section, "p", &[]);
+    let wrapper = element(&mut document, section, "div", &[]);
+    let nested = element(&mut document, wrapper, "p", &[]);
+    let sheets = [StyleSheet::parse("div > section > p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+    assert_eq!(style(&tree, nested).color, Color::BLACK);
+}
+
+#[test]
+fn matches_adjacent_sibling_combinator() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let _heading = element(&mut document, body, "h1", &[]);
+    let first = element(&mut document, body, "p", &[]);
+    let second = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("h1 + p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, first).color, Color::RED);
+    assert_eq!(style(&tree, second).color, Color::BLACK);
+}
+
+#[test]
+fn matches_subsequent_sibling_combinator() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let _heading = element(&mut document, body, "h1", &[]);
+    let first = element(&mut document, body, "p", &[]);
+    let second = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("h1 ~ p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, first).color, Color::RED);
+    assert_eq!(style(&tree, second).color, Color::RED);
+}
+
+#[test]
+fn sibling_combinators_ignore_non_element_nodes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let _heading = element(&mut document, body, "h1", &[]);
+    text(&mut document, body, "between");
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse("h1 + p { color: red; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
 }
 
 #[test]

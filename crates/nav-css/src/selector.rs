@@ -12,11 +12,47 @@ const TYPE_SPECIFICITY: u32 = 1;
 /// Specificity given to declarations in a `style` attribute.
 pub(crate) const INLINE_SPECIFICITY: u32 = u32::MAX;
 
-/// A selector composed only of descendant combinators.
+/// A selector composed of compound selectors joined by combinators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selector {
     compounds: Vec<CompoundSelector>,
+    /// `combinators[i]` joins `compounds[i]` (left) to `compounds[i + 1]`.
+    combinators: Vec<Combinator>,
     specificity: u32,
+}
+
+/// How a compound selector relates to the compound on its right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Combinator {
+    Descendant,
+    Child,
+    NextSibling,
+    SubsequentSibling,
+}
+
+/// Looks at the next token without consuming it.
+fn peek_token<'i>(input: &mut Parser<'i>) -> Option<Token<'i>> {
+    let mut token = None;
+    let _ = input.try_parse(|input| -> Result<(), ()> {
+        token = input.next_including_whitespace().ok().cloned();
+        Err(())
+    });
+    token
+}
+
+/// Returns the closest previous sibling that is an element.
+fn previous_element_sibling(document: &Document, node: NodeId) -> Option<NodeId> {
+    let mut current = document.node(node).and_then(Node::previous_sibling);
+    while let Some(sibling) = current {
+        if matches!(
+            document.node(sibling).map(Node::data),
+            Some(NodeData::Element(_))
+        ) {
+            return Some(sibling);
+        }
+        current = document.node(sibling).and_then(Node::previous_sibling);
+    }
+    None
 }
 
 /// A quick lookup key derived from a selector's rightmost compound.
@@ -35,18 +71,32 @@ impl Selector {
     }
 
     fn parse(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
-        let mut compounds = Vec::new();
+        input.skip_whitespace();
+        let mut compounds = vec![CompoundSelector::parse(input)?];
+        let mut combinators = Vec::new();
 
         loop {
+            let had_whitespace = matches!(peek_token(input), Some(Token::WhiteSpace(_)));
             input.skip_whitespace();
             if input.is_exhausted() {
                 break;
             }
+            let combinator = match peek_token(input) {
+                Some(Token::Delim('>')) => Combinator::Child,
+                Some(Token::Delim('+')) => Combinator::NextSibling,
+                Some(Token::Delim('~')) => Combinator::SubsequentSibling,
+                _ if had_whitespace => Combinator::Descendant,
+                _ => return Err(ParseError::unexpected_token()),
+            };
+            if combinator != Combinator::Descendant {
+                let _ = input.next_including_whitespace();
+            }
+            input.skip_whitespace();
+            if input.is_exhausted() {
+                return Err(ParseError::unexpected_token());
+            }
+            combinators.push(combinator);
             compounds.push(CompoundSelector::parse(input)?);
-        }
-
-        if compounds.is_empty() {
-            return Err(ParseError::unexpected_token());
         }
 
         let specificity = compounds.iter().fold(0u32, |total, compound| {
@@ -55,6 +105,7 @@ impl Selector {
 
         Ok(Self {
             compounds,
+            combinators,
             specificity,
         })
     }
@@ -84,27 +135,49 @@ impl Selector {
 
     /// Returns whether this selector matches `node`.
     pub(crate) fn matches(&self, document: &Document, node: NodeId) -> bool {
-        let Some((last, ancestors)) = self.compounds.split_last() else {
+        let Some(last) = self.compounds.len().checked_sub(1) else {
             return false;
         };
-        if !last.matches(document, node) {
+        self.matches_from(document, last, node)
+    }
+
+    /// Matches the compound at `index` and everything to its left.
+    fn matches_from(&self, document: &Document, index: usize, node: NodeId) -> bool {
+        if !self.compounds[index].matches(document, node) {
             return false;
         }
-
-        let mut current = node;
-        for compound in ancestors.iter().rev() {
-            loop {
-                let Some(parent) = document.node(current).and_then(Node::parent) else {
-                    return false;
-                };
-                current = parent;
-                if compound.matches(document, current) {
-                    break;
-                }
-            }
+        if index == 0 {
+            return true;
         }
 
-        true
+        match self.combinators[index - 1] {
+            Combinator::Child => document
+                .node(node)
+                .and_then(Node::parent)
+                .is_some_and(|parent| self.matches_from(document, index - 1, parent)),
+            Combinator::NextSibling => previous_element_sibling(document, node)
+                .is_some_and(|sibling| self.matches_from(document, index - 1, sibling)),
+            Combinator::SubsequentSibling => {
+                let mut current = node;
+                while let Some(sibling) = previous_element_sibling(document, current) {
+                    if self.matches_from(document, index - 1, sibling) {
+                        return true;
+                    }
+                    current = sibling;
+                }
+                false
+            }
+            Combinator::Descendant => {
+                let mut current = node;
+                while let Some(parent) = document.node(current).and_then(Node::parent) {
+                    if self.matches_from(document, index - 1, parent) {
+                        return true;
+                    }
+                    current = parent;
+                }
+                false
+            }
+        }
     }
 }
 
@@ -361,8 +434,11 @@ impl CompoundSelector {
         let mut seen = false;
 
         loop {
+            match peek_token(input) {
+                Some(Token::WhiteSpace(_)) | Some(Token::Delim('>' | '+' | '~')) | None => break,
+                _ => {}
+            }
             match input.next_including_whitespace() {
-                Ok(Token::WhiteSpace(_)) => break,
                 Ok(Token::Ident(name)) if !seen => {
                     compound.tag = Some(name.as_ref().into());
                     seen = true;
@@ -409,6 +485,7 @@ impl CompoundSelector {
             Token::Function(name) if name.eq_ignore_ascii_case("not") => {
                 let inner = input.parse_nested_block(|input| {
                     let compound = CompoundSelector::parse(input)?;
+                    input.skip_whitespace();
                     input.expect_exhausted()?;
                     Ok(compound)
                 })?;
