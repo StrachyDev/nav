@@ -196,6 +196,74 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
     width
 }
 
+/// The used padding, border and margin of a box.
+#[derive(Clone, Copy, Debug, Default)]
+struct UsedEdges {
+    padding: Edges,
+    border: Edges,
+    margin: Edges,
+}
+
+impl UsedEdges {
+    fn from_style(style: &ComputedStyle) -> Self {
+        Self {
+            padding: style.padding.into(),
+            border: style.border_edges().into(),
+            margin: style.margin.px().into(),
+        }
+    }
+
+    /// Border and padding, excluding margins.
+    fn horizontal_extra(self) -> f32 {
+        self.padding.horizontal() + self.border.horizontal()
+    }
+
+    fn vertical_extra(self) -> f32 {
+        self.padding.vertical() + self.border.vertical()
+    }
+
+    fn horizontal(self) -> f32 {
+        self.horizontal_extra() + self.margin.horizontal()
+    }
+}
+
+/// Resolves the content-box width of a non-replaced box.
+///
+/// `containing_width` is the percentage reference and the width used by
+/// `min-width`/`max-width`; `available_width` is the space left after margins,
+/// borders and padding; `auto_width` is the preferred width for `width: auto`.
+fn resolve_content_width(
+    style: &ComputedStyle,
+    containing_width: f32,
+    available_width: f32,
+    auto_width: f32,
+) -> f32 {
+    let extra = {
+        let edges = UsedEdges::from_style(style);
+        edges.horizontal_extra()
+    };
+    let width = match style.width.resolve(containing_width) {
+        Some(value) => {
+            let content = match style.box_sizing {
+                BoxSizing::ContentBox => value.max(0.0),
+                BoxSizing::BorderBox => (value - extra).max(0.0),
+            };
+            content.min(available_width)
+        }
+        None => auto_width.min(available_width).max(0.0),
+    };
+    clamp_width(style, width, containing_width, extra)
+}
+
+/// Resolves the used content height once children have been laid out.
+fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
+    let height = match style.height {
+        Dimension::Px(value) => value,
+        Dimension::Percent(_) | Dimension::Auto => auto_height,
+    };
+    height.max(0.0)
+}
+
 /// A tree of laid-out boxes.
 #[derive(Debug)]
 pub struct LayoutTree {
@@ -478,43 +546,24 @@ impl LayoutTree {
             self.layout_replaced(box_id, containing, y, false);
             return;
         }
+        self.layout_block_box(box_id, containing, y);
+    }
+
+    /// Lays out a block-level box in normal flow.
+    fn layout_block_box(&mut self, box_id: BoxId, containing: Rect, y: f32) {
         self.calculate_block_width(box_id, containing);
         self.calculate_block_position(box_id, containing, y);
         self.layout_block_children(box_id);
-        self.calculate_block_height(box_id);
     }
 
     fn calculate_block_width(&mut self, box_id: BoxId, containing: Rect) {
         let style = self.boxes[box_id.index()].style.clone();
-        let mut margin: Edges = style.margin.px().into();
-        let padding = Edges {
-            top: style.padding.top,
-            right: style.padding.right,
-            bottom: style.padding.bottom,
-            left: style.padding.left,
-        };
-        let border = style.border_edges();
-        let border = Edges {
-            top: border.top,
-            right: border.right,
-            bottom: border.bottom,
-            left: border.left,
-        };
+        let edges = UsedEdges::from_style(&style);
+        let mut margin = edges.margin;
+        let extra = edges.horizontal_extra();
 
-        let available = (containing.width - margin.horizontal()).max(0.0);
-        let extra = border.horizontal() + padding.horizontal();
-        let content_available = (available - extra).max(0.0);
-        let width = match style.width.resolve(containing.width) {
-            Some(value) => {
-                let content = match style.box_sizing {
-                    BoxSizing::ContentBox => value.max(0.0),
-                    BoxSizing::BorderBox => (value - extra).max(0.0),
-                };
-                content.min(content_available)
-            }
-            None => content_available,
-        };
-        let width = clamp_width(&style, width, containing.width, extra);
+        let available = (containing.width - margin.horizontal() - extra).max(0.0);
+        let width = resolve_content_width(&style, containing.width, available, available);
 
         // Automatic horizontal margins absorb the free space left in the
         // containing block. If both are automatic they share it equally, which
@@ -534,8 +583,8 @@ impl LayoutTree {
 
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width;
-        b.padding = padding;
-        b.border = border;
+        b.padding = edges.padding;
+        b.border = edges.border;
         b.margin = margin;
     }
 
@@ -606,21 +655,15 @@ impl LayoutTree {
             let b = &mut self.boxes[box_id.index()];
             b.children = new_children;
             let auto_height = (end_y - b.content.y).max(0.0);
-            let height = match b.style.height {
-                Dimension::Px(value) => value,
-                Dimension::Percent(_) | Dimension::Auto => auto_height,
-            };
-            b.content.height = height.max(0.0);
+            let height = resolve_block_height(&b.style, auto_height);
+            b.content.height = height;
             return;
         }
 
         let b = &mut self.boxes[box_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
-        let height = match b.style.height {
-            Dimension::Px(value) => value,
-            Dimension::Percent(_) | Dimension::Auto => auto_height,
-        };
-        b.content.height = height.max(0.0);
+        let height = resolve_block_height(&b.style, auto_height);
+        b.content.height = height;
     }
 
     fn layout_inline_children(
@@ -1081,22 +1124,9 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone())
         };
-        let padding = Edges {
-            top: style.padding.top,
-            right: style.padding.right,
-            bottom: style.padding.bottom,
-            left: style.padding.left,
-        };
-        let margin: Edges = style.margin.px().into();
-        let border = style.border_edges();
-        let border = Edges {
-            top: border.top,
-            right: border.right,
-            bottom: border.bottom,
-            left: border.left,
-        };
+        let edges = UsedEdges::from_style(&style);
 
-        let left = margin.left + border.left + padding.left;
+        let left = edges.margin.left + edges.border.left + edges.padding.left;
         if inline.x > inline.start_x && inline.x + left > inline.limit() {
             inline.wrap();
         }
@@ -1129,11 +1159,11 @@ impl LayoutTree {
             width: (right - content_x).max(0.0),
             height: (bottom - content_y).max(min_height),
         };
-        b.padding = padding;
-        b.border = border;
-        b.margin = margin;
+        b.padding = edges.padding;
+        b.border = edges.border;
+        b.margin = edges.margin;
 
-        inline.x += padding.right + border.right + margin.right;
+        inline.x += edges.padding.right + edges.border.right + edges.margin.right;
         out.push(box_id);
     }
 
@@ -1153,38 +1183,14 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone())
         };
-        let padding = Edges {
-            top: style.padding.top,
-            right: style.padding.right,
-            bottom: style.padding.bottom,
-            left: style.padding.left,
-        };
-        let margin: Edges = style.margin.px().into();
-        let border_edges = style.border_edges();
-        let border = Edges {
-            top: border_edges.top,
-            right: border_edges.right,
-            bottom: border_edges.bottom,
-            left: border_edges.left,
-        };
-        let extra_h = border.horizontal() + padding.horizontal();
+        let edges = UsedEdges::from_style(&style);
         let containing_width = inline.max_width.max(0.0);
-        let content_available = (containing_width - extra_h).max(0.0);
+        let content_available = (containing_width - edges.horizontal_extra()).max(0.0);
         let preferred = self.max_content_width(&children);
 
-        let width = match style.width.resolve(containing_width) {
-            Some(value) => {
-                let content = match style.box_sizing {
-                    BoxSizing::ContentBox => value.max(0.0),
-                    BoxSizing::BorderBox => (value - extra_h).max(0.0),
-                };
-                content.min(content_available)
-            }
-            None => preferred.min(content_available).max(0.0),
-        };
-        let width = clamp_width(&style, width, containing_width, extra_h);
+        let width = resolve_content_width(&style, containing_width, content_available, preferred);
 
-        let outer = width + extra_h + margin.horizontal();
+        let outer = width + edges.horizontal();
         if inline.x > inline.start_x && inline.x + outer > inline.limit() {
             inline.wrap();
         }
@@ -1192,14 +1198,14 @@ impl LayoutTree {
         {
             let b = &mut self.boxes[box_id.index()];
             b.content = Rect {
-                x: inline.x + margin.left + border.left + padding.left,
-                y: inline.y + margin.top + border.top + padding.top,
+                x: inline.x + edges.margin.left + edges.border.left + edges.padding.left,
+                y: inline.y + edges.margin.top + edges.border.top + edges.padding.top,
                 width,
                 height: 0.0,
             };
-            b.padding = padding;
-            b.border = border;
-            b.margin = margin;
+            b.padding = edges.padding;
+            b.border = edges.border;
+            b.margin = edges.margin;
             b.children = children;
         }
 
@@ -1219,10 +1225,7 @@ impl LayoutTree {
         let mut line = 0.0f32;
         for &child in children {
             let b = &self.boxes[child.index()];
-            let padding: Edges = b.style.padding.into();
-            let border: Edges = b.style.border_edges().into();
-            let margin: Edges = b.style.margin.px().into();
-            let extras = padding.horizontal() + border.horizontal() + margin.horizontal();
+            let extras = UsedEdges::from_style(&b.style).horizontal();
             match &b.kind {
                 BoxKind::Text(text) => {
                     let text_style = TextStyle::new(b.style.font_size);
@@ -1255,12 +1258,6 @@ impl LayoutTree {
         max_line.max(line)
     }
 
-    fn calculate_block_height(&mut self, box_id: BoxId) {
-        // Height was already computed from children in layout_block_children.
-        // If there were no children, height stays 0.
-        let _ = box_id;
-    }
-
     fn layout_replaced(&mut self, box_id: BoxId, containing: Rect, y: f32, inline: bool) {
         let (style, intrinsic_w, intrinsic_h) = {
             let b = &self.boxes[box_id.index()];
@@ -1270,23 +1267,10 @@ impl LayoutTree {
             };
             (b.style.clone(), w.max(1.0), h.max(1.0))
         };
-        let margin: Edges = style.margin.px().into();
-        let padding = Edges {
-            top: style.padding.top,
-            right: style.padding.right,
-            bottom: style.padding.bottom,
-            left: style.padding.left,
-        };
-        let border_edges = style.border_edges();
-        let border = Edges {
-            top: border_edges.top,
-            right: border_edges.right,
-            bottom: border_edges.bottom,
-            left: border_edges.left,
-        };
-        let extra_h = border.horizontal() + padding.horizontal();
-        let extra_v = border.vertical() + padding.vertical();
-        let available = (containing.width - margin.horizontal()).max(0.0);
+        let edges = UsedEdges::from_style(&style);
+        let extra_h = edges.horizontal_extra();
+        let extra_v = edges.vertical_extra();
+        let available = (containing.width - edges.margin.horizontal()).max(0.0);
         let content_available = (available - extra_h).max(0.0);
         let specified_w = style.width.resolve(containing.width);
         // Percentage heights are resolved against an indefinite containing
@@ -1332,11 +1316,11 @@ impl LayoutTree {
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width.max(0.0);
         b.content.height = height.max(0.0);
-        b.padding = padding;
-        b.border = border;
-        b.margin = margin;
-        b.content.x = containing.x + margin.left + border.left + padding.left;
-        b.content.y = y + margin.top + border.top + padding.top;
+        b.padding = edges.padding;
+        b.border = edges.border;
+        b.margin = edges.margin;
+        b.content.x = containing.x + edges.margin.left + edges.border.left + edges.padding.left;
+        b.content.y = y + edges.margin.top + edges.border.top + edges.padding.top;
     }
 }
 
