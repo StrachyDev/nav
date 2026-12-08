@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    JustifyContent, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    JustifyContent, MaxHeight, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -396,6 +396,7 @@ pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
     viewport_width: f32,
+    viewport_height: f32,
     text: Arc<TextEngine>,
     /// Parent of each box, used to find the containing block of positioned
     /// boxes.
@@ -450,10 +451,30 @@ impl LayoutTree {
         images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
         text: Arc<TextEngine>,
     ) -> Self {
+        Self::build_with_viewport_and_images_and_text(
+            document,
+            styles,
+            viewport_width,
+            600.0,
+            images,
+            text,
+        )
+    }
+
+    /// Builds and lays out a tree with explicit viewport dimensions.
+    pub fn build_with_viewport_and_images_and_text(
+        document: &Document,
+        styles: &StyleTree,
+        viewport_width: f32,
+        viewport_height: f32,
+        images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
+        text: Arc<TextEngine>,
+    ) -> Self {
         let mut tree = Self {
             boxes: Vec::new(),
             root: None,
             viewport_width,
+            viewport_height,
             text,
             parents: Vec::new(),
             pending: Vec::new(),
@@ -2207,6 +2228,16 @@ impl LayoutTree {
         width = clamp_width(&style, width, containing.width, extra_h);
         if specified_h.is_none() {
             height = intrinsic_h * (width / intrinsic_w);
+        }
+        let max_height = match style.max_height {
+            MaxHeight::None => None,
+            MaxHeight::Px(value) => Some(value),
+            MaxHeight::Vh(percent) => Some(self.viewport_height * percent / 100.0),
+        };
+        if let Some(max_height) = max_height.filter(|limit| height > *limit && height > 0.0) {
+            let scale = max_height / height;
+            width *= scale;
+            height = max_height;
         }
 
         let b = &mut self.boxes[box_id.index()];

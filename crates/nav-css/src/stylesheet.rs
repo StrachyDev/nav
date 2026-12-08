@@ -15,7 +15,8 @@ use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, Color, Declaration, Dimension,
     Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent,
-    LineHeightSpec, MarginValue, Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
+    LineHeightSpec, MarginValue, Margins, MaxHeight, Overflow, Position, TextAlign, VerticalAlign,
+    WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -683,6 +684,8 @@ fn parse_declaration(
         vec![Declaration::MinWidth(parse_non_negative_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("max-width") {
         vec![Declaration::MaxWidth(parse_max_width(input)?)]
+    } else if name.eq_ignore_ascii_case("max-height") {
+        vec![Declaration::MaxHeight(parse_max_height(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -1037,6 +1040,29 @@ fn parse_max_width(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
         return Err(ParseError::unexpected_token());
     }
     Ok(dimension)
+}
+
+fn parse_max_height(input: &mut Parser<'_>) -> Result<MaxHeight, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(MaxHeight::None);
+    }
+    match input.next()? {
+        Token::Dimension { value, unit, .. }
+            if *value >= 0.0 && unit.eq_ignore_ascii_case("px") =>
+        {
+            Ok(MaxHeight::Px(*value))
+        }
+        Token::Dimension { value, unit, .. }
+            if *value >= 0.0 && unit.eq_ignore_ascii_case("vh") =>
+        {
+            Ok(MaxHeight::Vh(*value))
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(MaxHeight::Px(0.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }
 
 fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {

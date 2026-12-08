@@ -29,7 +29,7 @@ mod tree;
 pub use style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension,
     Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue,
-    Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
+    Margins, MaxHeight, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

@@ -841,6 +841,35 @@ fn images_participate_in_line_height() {
 }
 
 #[test]
+fn max_height_vh_scales_replaced_images_to_the_viewport() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let image_node = element(&mut document, body, "img", &[]);
+    let image = Arc::new(ImageData {
+        width: 100,
+        height: 800,
+        pixels: Arc::from(vec![0u8; 100 * 800 * 4]),
+    });
+    let images = HashMap::from([(image_node, image)]);
+    let sheets = [StyleSheet::parse("img { max-height: 75vh; }")];
+    let styles = StyleTree::compute(&document, &sheets);
+    let layout = LayoutTree::build_with_viewport_and_images_and_text(
+        &document,
+        &styles,
+        500.0,
+        400.0,
+        &images,
+        Arc::new(TextEngine::bitmap()),
+    );
+
+    let box_ = find_box_for_node(&layout, image_node).expect("image box");
+    assert_eq!(box_.content().height, 300.0);
+    assert_eq!(box_.content().width, 37.5);
+}
+
+#[test]
 fn percent_sized_images_keep_their_intrinsic_ratio() {
     let mut document = Document::new();
     let root = document.root();

@@ -93,10 +93,16 @@ impl Page {
 
     /// Builds a layout tree for the current page using `viewport_width`.
     pub fn layout(&self, viewport_width: f32) -> LayoutTree {
-        LayoutTree::build_with_images_and_text(
+        self.layout_with_viewport(viewport_width, 600.0)
+    }
+
+    /// Builds a layout tree using both viewport dimensions.
+    pub fn layout_with_viewport(&self, viewport_width: f32, viewport_height: f32) -> LayoutTree {
+        LayoutTree::build_with_viewport_and_images_and_text(
             self.document(),
             &self.styles,
             viewport_width,
+            viewport_height,
             &self.images,
             Arc::clone(&self.text),
         )
@@ -114,7 +120,7 @@ impl Page {
         viewport_height: u32,
         scroll_y: f32,
     ) -> Canvas {
-        let layout = self.layout(viewport_width as f32);
+        let layout = self.layout_with_viewport(viewport_width as f32, viewport_height as f32);
         let list = build_display_list(&layout);
         render_to_canvas_scrolled(
             &list,

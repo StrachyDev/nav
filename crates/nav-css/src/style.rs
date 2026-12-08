@@ -402,6 +402,15 @@ pub enum Dimension {
     Percent(f32),
 }
 
+/// A maximum height, optionally relative to the viewport height.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MaxHeight {
+    #[default]
+    None,
+    Px(f32),
+    Vh(f32),
+}
+
 impl Dimension {
     /// Resolves the dimension against a reference length, if it is definite.
     ///
@@ -433,6 +442,7 @@ pub struct ComputedStyle {
     pub height: Dimension,
     pub min_width: Dimension,
     pub max_width: Dimension,
+    pub max_height: MaxHeight,
     pub margin: Margins,
     pub padding: Edges,
     pub border_width: Edges,
@@ -477,6 +487,7 @@ impl ComputedStyle {
             height: Dimension::Auto,
             min_width: Dimension::Auto,
             max_width: Dimension::Auto,
+            max_height: MaxHeight::None,
             margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
@@ -521,6 +532,7 @@ impl ComputedStyle {
             height: Dimension::Auto,
             min_width: Dimension::Auto,
             max_width: Dimension::Auto,
+            max_height: MaxHeight::None,
             margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
@@ -581,6 +593,7 @@ impl ComputedStyle {
             Declaration::Height(value) => self.height = *value,
             Declaration::MinWidth(value) => self.min_width = *value,
             Declaration::MaxWidth(value) => self.max_width = *value,
+            Declaration::MaxHeight(value) => self.max_height = *value,
             Declaration::Margin(value) => self.margin = *value,
             Declaration::MarginTop(value) => self.margin.top = *value,
             Declaration::MarginRight(value) => self.margin.right = *value,
@@ -658,6 +671,7 @@ pub(crate) enum Declaration {
     Height(Dimension),
     MinWidth(Dimension),
     MaxWidth(Dimension),
+    MaxHeight(MaxHeight),
     Margin(Margins),
     MarginTop(MarginValue),
     MarginRight(MarginValue),

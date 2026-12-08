@@ -181,7 +181,7 @@ Responsabilité actuelle :
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
   `background-color` et le raccourci `background` limité aux couleurs unies,
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
-  `line-height`, `width`,
+  `max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
   les propriétés de conteneur flex `flex-direction`, `flex-wrap`,

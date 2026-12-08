@@ -5,7 +5,7 @@
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
     FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue, Margins,
-    Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
     stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
@@ -428,6 +428,19 @@ fn parses_border_radius_values() {
     assert_eq!(style(&tree, rounded).border_radius.top_right, 8.0);
     assert_eq!(style(&tree, rounded).border_radius.bottom_right, 8.0);
     assert_eq!(style(&tree, rounded).border_radius.bottom_left, 0.0);
+}
+
+#[test]
+fn parses_max_height_viewport_units() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let image = element(&mut document, body, "img", &[]);
+    let sheets = [StyleSheet::parse("img { max-height: 75vh; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, image).max_height, MaxHeight::Vh(75.0));
 }
 
 #[test]
