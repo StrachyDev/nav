@@ -48,6 +48,23 @@ impl Color {
     }
 }
 
+/// How a box is positioned in the layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+impl Position {
+    /// Returns whether boxes with this position do not participate in flow.
+    pub fn is_out_of_flow(self) -> bool {
+        matches!(self, Self::Absolute | Self::Fixed)
+    }
+}
+
 /// The outer display type of an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -71,6 +88,15 @@ pub enum FlexDirection {
     RowReverse,
     Column,
     ColumnReverse,
+}
+
+/// Whether flex items are forced onto a single line or may wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlexWrap {
+    #[default]
+    NoWrap,
+    Wrap,
+    WrapReverse,
 }
 
 /// How a flex container distributes free space along its main axis.
@@ -353,6 +379,11 @@ impl Dimension {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
+    pub position: Position,
+    pub top: Dimension,
+    pub right: Dimension,
+    pub bottom: Dimension,
+    pub left: Dimension,
     pub color: Color,
     pub background_color: Color,
     pub font_size: f32,
@@ -373,6 +404,7 @@ pub struct ComputedStyle {
     pub white_space: WhiteSpace,
     pub vertical_align: VerticalAlign,
     pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub(crate) custom_properties: Arc<HashMap<String, String>>,
@@ -383,6 +415,11 @@ impl ComputedStyle {
     pub fn initial() -> Self {
         Self {
             display: Display::Inline,
+            position: Position::Static,
+            top: Dimension::Auto,
+            right: Dimension::Auto,
+            bottom: Dimension::Auto,
+            left: Dimension::Auto,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             font_size: 16.0,
@@ -403,6 +440,7 @@ impl ComputedStyle {
             white_space: WhiteSpace::Normal,
             vertical_align: VerticalAlign::Baseline,
             flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             custom_properties: Arc::new(HashMap::new()),
@@ -413,6 +451,11 @@ impl ComputedStyle {
     pub(crate) fn inherited_from(parent: &Self) -> Self {
         Self {
             display: Display::Inline,
+            position: Position::Static,
+            top: Dimension::Auto,
+            right: Dimension::Auto,
+            bottom: Dimension::Auto,
+            left: Dimension::Auto,
             color: parent.color,
             background_color: Color::TRANSPARENT,
             font_size: parent.font_size,
@@ -433,6 +476,7 @@ impl ComputedStyle {
             white_space: parent.white_space,
             vertical_align: VerticalAlign::Baseline,
             flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             custom_properties: Arc::clone(&parent.custom_properties),
@@ -457,6 +501,11 @@ impl ComputedStyle {
     ) {
         match declaration {
             Declaration::Display(value) => self.display = *value,
+            Declaration::Position(value) => self.position = *value,
+            Declaration::Top(value) => self.top = *value,
+            Declaration::Right(value) => self.right = *value,
+            Declaration::Bottom(value) => self.bottom = *value,
+            Declaration::Left(value) => self.left = *value,
             Declaration::Color(value) => self.color = *value,
             Declaration::BackgroundColor(value) => self.background_color = *value,
             Declaration::FontSize(value) => {
@@ -496,6 +545,7 @@ impl ComputedStyle {
             Declaration::WhiteSpace(value) => self.white_space = *value,
             Declaration::VerticalAlign(value) => self.vertical_align = *value,
             Declaration::FlexDirection(value) => self.flex_direction = *value,
+            Declaration::FlexWrap(value) => self.flex_wrap = *value,
             Declaration::JustifyContent(value) => self.justify_content = *value,
             Declaration::AlignItems(value) => self.align_items = *value,
             Declaration::Custom { name, value } => {
@@ -522,6 +572,11 @@ impl Default for ComputedStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Declaration {
     Display(Display),
+    Position(Position),
+    Top(Dimension),
+    Right(Dimension),
+    Bottom(Dimension),
+    Left(Dimension),
     Color(Color),
     BackgroundColor(Color),
     FontSize(FontSizeSpec),
@@ -555,6 +610,7 @@ pub(crate) enum Declaration {
     WhiteSpace(WhiteSpace),
     VerticalAlign(VerticalAlign),
     FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
     Custom {

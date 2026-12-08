@@ -4,8 +4,9 @@
 
 use nav_css::{
     AlignItems, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
-    FlexDirection, FontWeight, JustifyContent, LineHeight, MarginValue, Margins, Overflow,
-    StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue, Margins,
+    Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1201,7 +1202,7 @@ fn parses_flex_container_properties_without_inheriting_them() {
         "div",
         &[(
             "style",
-            "display:flex;flex-direction:row-reverse;\
+            "display:flex;flex-direction:row-reverse;flex-wrap:wrap-reverse;\
              justify-content:space-between;align-items:center",
         )],
     );
@@ -1211,6 +1212,7 @@ fn parses_flex_container_properties_without_inheriting_them() {
 
     assert_eq!(style(&tree, flex).display, Display::Flex);
     assert_eq!(style(&tree, flex).flex_direction, FlexDirection::RowReverse);
+    assert_eq!(style(&tree, flex).flex_wrap, FlexWrap::WrapReverse);
     assert_eq!(
         style(&tree, flex).justify_content,
         JustifyContent::SpaceBetween
@@ -1218,11 +1220,37 @@ fn parses_flex_container_properties_without_inheriting_them() {
     assert_eq!(style(&tree, flex).align_items, AlignItems::Center);
 
     assert_eq!(style(&tree, child).flex_direction, FlexDirection::Row);
+    assert_eq!(style(&tree, child).flex_wrap, FlexWrap::NoWrap);
     assert_eq!(
         style(&tree, child).justify_content,
         JustifyContent::FlexStart
     );
     assert_eq!(style(&tree, child).align_items, AlignItems::Stretch);
+}
+
+#[test]
+fn parses_position_and_insets_without_inheriting_them() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let absolute = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:absolute;top:5px;left:10%;right:auto")],
+    );
+    let child = element(&mut document, absolute, "span", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, absolute).position, Position::Absolute);
+    assert_eq!(style(&tree, absolute).top, Dimension::Px(5.0));
+    assert_eq!(style(&tree, absolute).left, Dimension::Percent(10.0));
+    assert_eq!(style(&tree, absolute).right, Dimension::Auto);
+
+    assert_eq!(style(&tree, child).position, Position::Static);
+    assert_eq!(style(&tree, child).top, Dimension::Auto);
+    assert_eq!(style(&tree, child).left, Dimension::Auto);
 }
 
 #[test]

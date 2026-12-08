@@ -122,11 +122,37 @@
         flex-direction: column-reverse;
         justify-content: flex-start;
     }
+
+    .wrap {
+        flex-wrap: wrap;
+        width: 300px;
+        height: auto;
+    }
+
+    .position-box {
+        position: relative;
+        width: 300px;
+        height: 60px;
+        background-color: #ffffff;
+        border: 1px solid #cccccc;
+    }
+
+    .badge {
+        position: absolute;
+        top: 8px;
+        left: 160px;
+        width: 100px;
+        height: 24px;
+        padding: 4px;
+        background-color: #ffe2a8;
+        border: 1px solid #d2a24c;
+        text-align: center;
+    }
 </style>
 </head>
 <body>
 <h1>Nav flexbox smoke test</h1>
-<p>Une seule ligne, directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, sans grow ni wrap.</p>
+<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b> et positionnement absolu de base, sans grow ni shrink.</p>
 
 <div class="section">
     <h2>row / flex-start</h2>
@@ -196,6 +222,25 @@
         <div class="box">premier</div>
         <div class="box">deuxième</div>
         <div class="box">troisième</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / flex-wrap: wrap</h2>
+    <div class="row wrap">
+        <div class="box">1</div>
+        <div class="box">2</div>
+        <div class="box">3</div>
+        <div class="box">4</div>
+        <div class="box">5</div>
+        <div class="box">6</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>position: absolute</h2>
+    <div class="position-box">
+        <div class="badge">absolute</div>
     </div>
 </div>
 

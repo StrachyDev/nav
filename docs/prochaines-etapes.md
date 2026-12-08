@@ -10,8 +10,8 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align/flex-direction/justify-content/align-items`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex sur une seule ligne (`row`/`row-reverse`/`column`/`column-reverse`), marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/justify-content/align-items`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), positionnement absolu/fixe de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -102,17 +102,22 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- Flexbox : `flex-wrap`, `flex-grow`/`flex-shrink`, puis positionnement, puis grid minimal.
+- Flexbox : `flex-grow`/`flex-shrink`, puis grid minimal.
 
 Fait :
-- flexbox : conteneurs `display: flex` sur une seule ligne,
+- flexbox : conteneurs `display: flex`,
   `flex-direction: row | row-reverse | column | column-reverse`,
-  `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
-  `space-around`, `space-evenly`) et `align-items` (`flex-start`, `flex-end`,
-  `center`, `stretch`) ; les items utilisent leur taille explicite ou
-  max-content, `stretch` étire la dimension transversale automatique, les
-  marges automatiques sont ramenées à zéro et les nœuds texte blancs isolés
-  sont ignorés ;
+  `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,
+  `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`) et
+  `align-items` (`flex-start`, `flex-end`, `center`, `stretch`) ; les items
+  utilisent leur taille explicite ou max-content, `stretch` étire la dimension
+  transversale automatique, les lignes sont étirées transversalement comme avec
+  `align-content: stretch`, les marges automatiques sont ramenées à zéro et les
+  nœuds texte blancs isolés sont ignorés ;
+- positionnement basique : `position: absolute | fixed` sort du flux et ne
+  contribue plus à la taille du parent, avec `top`/`right`/`bottom`/`left` ;
+  les boîtes absolues se résolvent contre le parent direct, les boîtes fixes
+  contre le viewport ; `static` et `relative` restent dans le flux ;
 - blocs `@media` : types `screen`/`all` (et `print` ignoré), conditions
   `min-width`/`max-width` en pixels, listes de requêtes et imbrication ;
   évalués par `StyleTree::compute_with_viewport`, avec 800 px par défaut ;
@@ -242,11 +247,13 @@ représenterait qu'environ 5 % de la frame actuelle.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
-- Pas de margin collapsing, floats, grid, positionnement.
-- Flexbox limité à une seule ligne (`row`/`row-reverse`/`column`/`column-reverse`) :
-  pas de `flex-grow`/`flex-shrink`, `flex-wrap`, `gap`, `order` ni
-  `align-self` ; `justify-content` répartit l'espace libre mais les
-  items ne se compriment pas quand ils débordent.
+- Pas de margin collapsing, floats ni grid. Positionnement limité : bloc
+  conteneur = parent direct pour `absolute` (pas l'ancêtre positionné le plus
+  proche), viewport pour `fixed`, décalages de `relative` ignorés, pas de
+  `z-index` ni de taille shrink-to-fit pour une boîte positionnée.
+- Flexbox : pas de `flex-grow`/`flex-shrink`, `gap`, `order` ni `align-self` ;
+  `justify-content` répartit l'espace libre mais les items ne se compriment pas
+  quand ils débordent.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.
 - Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels, évalués à 800 px par `Page` (le viewer ne recalcule pas les styles lors d’un redimensionnement) ; pas de feuilles distantes ; `@import` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size` et `line-height` (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).

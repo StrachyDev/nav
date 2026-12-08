@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nav_css::{
-    AlignItems, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, JustifyContent,
-    StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    AlignItems, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
+    JustifyContent, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -248,6 +248,46 @@ struct FlexItem {
     text: bool,
 }
 
+/// Partitions flex items into lines along the main axis.
+///
+/// Wrapping only applies when the container has a definite main size, matching
+/// CSS: a column container with an automatic height grows instead of wrapping.
+fn partition_flex_lines(
+    items: &[FlexItem],
+    wrap: FlexWrap,
+    is_row: bool,
+    main_size: f32,
+    main_size_definite: bool,
+) -> Vec<Vec<usize>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    if wrap == FlexWrap::NoWrap || !main_size_definite {
+        return vec![(0..items.len()).collect()];
+    }
+
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut used = 0.0;
+    for (index, item) in items.iter().enumerate() {
+        let main = if is_row {
+            item.outer_width
+        } else {
+            item.outer_height
+        };
+        if !line.is_empty() && used + main > main_size + 0.01 {
+            lines.push(std::mem::take(&mut line));
+            used = 0.0;
+        }
+        line.push(index);
+        used += main;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// Resolves the content height of a flex container.
 ///
 /// Only absolute heights are definite for now; percentages have no definite
@@ -340,6 +380,7 @@ fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
 pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
+    viewport_width: f32,
     text: Arc<TextEngine>,
 }
 
@@ -383,6 +424,7 @@ impl LayoutTree {
         let mut tree = Self {
             boxes: Vec::new(),
             root: None,
+            viewport_width,
             text,
         };
 
@@ -457,7 +499,7 @@ impl LayoutTree {
             });
         }
 
-        let kind = match style.display {
+        let mut kind = match style.display {
             Display::Block => BoxKind::Block,
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
@@ -469,6 +511,11 @@ impl LayoutTree {
                 }
             }
         };
+        // Out-of-flow boxes are blockified, as in CSS.
+        if style.position.is_out_of_flow() && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock)
+        {
+            kind = BoxKind::Block;
+        }
         let mut children = Vec::new();
         self.collect_children(document, styles, node, &mut children, images);
         let children = self.wrap_inline_children_if_needed(&kind, children);
@@ -677,11 +724,15 @@ impl LayoutTree {
         let text_align = self.boxes[box_id.index()].style.text_align;
         let mut cursor_y = self.boxes[box_id.index()].content.y;
 
-        let has_block = children.iter().any(|id| self.boxes[id.index()].is_block());
-        if has_block {
+        let (in_flow, out_of_flow): (Vec<BoxId>, Vec<BoxId>) = children
+            .into_iter()
+            .partition(|child| !self.is_out_of_flow(*child));
+
+        let has_block = in_flow.iter().any(|id| self.boxes[id.index()].is_block());
+        let laid_out = if has_block {
             let mut laid_out = Vec::new();
             let mut inline_run = Vec::new();
-            for child in children {
+            for child in in_flow {
                 if !self.boxes[child.index()].is_block() {
                     inline_run.push(child);
                     continue;
@@ -719,27 +770,76 @@ impl LayoutTree {
                 laid_out.extend(fragments);
                 cursor_y = end_y;
             }
-            self.boxes[box_id.index()].children = laid_out;
+            laid_out
         } else {
             let (new_children, end_y) = self.layout_inline_children(
-                children,
+                in_flow,
                 content_x,
                 cursor_y,
                 content_width,
                 text_align,
             );
-            let b = &mut self.boxes[box_id.index()];
-            b.children = new_children;
-            let auto_height = (end_y - b.content.y).max(0.0);
-            let height = resolve_block_height(&b.style, auto_height);
-            b.content.height = height;
-            return;
-        }
+            cursor_y = end_y;
+            new_children
+        };
 
         let b = &mut self.boxes[box_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
         let height = resolve_block_height(&b.style, auto_height);
         b.content.height = height;
+        b.children = laid_out;
+        self.layout_out_of_flow_children(box_id, out_of_flow);
+    }
+
+    fn is_out_of_flow(&self, box_id: BoxId) -> bool {
+        self.boxes[box_id.index()].style.position.is_out_of_flow()
+    }
+
+    /// Lays out positioned descendants after the normal flow of `parent`.
+    ///
+    /// Absolute boxes are resolved against the parent's content box. Fixed
+    /// boxes use the viewport width. Insets are intentionally simple: `top`
+    /// and `left` win over `bottom` and `right`, and a box with an automatic
+    /// inset keeps its static position.
+    fn layout_out_of_flow_children(&mut self, parent: BoxId, children: Vec<BoxId>) {
+        let parent_content = self.boxes[parent.index()].content;
+        let viewport_width = self.viewport_width;
+        for child in children {
+            let position = self.boxes[child.index()].style.position;
+            let containing = if position == Position::Fixed {
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: viewport_width,
+                    height: 0.0,
+                }
+            } else {
+                parent_content
+            };
+            self.layout_out_of_flow_box(child, containing, parent_content.y);
+            self.boxes[parent.index()].children.push(child);
+        }
+    }
+
+    fn layout_out_of_flow_box(&mut self, box_id: BoxId, containing: Rect, static_y: f32) {
+        self.layout_block(box_id, containing, static_y);
+        let margin_box = self.boxes[box_id.index()].margin_box();
+        let style = self.boxes[box_id.index()].style.clone();
+        let target_x = match style.left.resolve(containing.width) {
+            Some(left) => containing.x + left,
+            None => match style.right.resolve(containing.width) {
+                Some(right) => containing.x + containing.width - right - margin_box.width,
+                None => margin_box.x,
+            },
+        };
+        let target_y = match style.top.resolve(containing.height.max(0.0)) {
+            Some(top) => containing.y + top,
+            None => match style.bottom.resolve(containing.height.max(0.0)) {
+                Some(bottom) => containing.y + containing.height - bottom - margin_box.height,
+                None => margin_box.y,
+            },
+        };
+        self.translate_subtree_by(box_id, target_x - margin_box.x, target_y - margin_box.y);
     }
 
     fn layout_inline_children(
@@ -859,12 +959,14 @@ impl LayoutTree {
         }
     }
 
-    /// Lays out a block-level flex container as a single flex line.
+    /// Lays out a block-level flex container.
     ///
     /// Items keep their intrinsic main size: there is no `flex-grow` or
-    /// `flex-shrink` yet, and wrapping is not supported. `justify-content`
-    /// distributes the remaining space and `align-items` positions each item on
-    /// the cross axis. Both the row and column directions are supported.
+    /// `flex-shrink` yet. `flex-wrap` partitions items into lines when the main
+    /// size is definite, `justify-content` distributes the remaining space in
+    /// each line, and `align-items` positions items on the cross axis. Both the
+    /// row and column directions are supported. Flex lines are stretched to
+    /// fill the container's cross size, approximating `align-content: stretch`.
     fn layout_flex_children(&mut self, box_id: BoxId) {
         let (style, mut children, content) = {
             let b = &self.boxes[box_id.index()];
@@ -872,6 +974,11 @@ impl LayoutTree {
         };
         // White-space-only anonymous flex items are not rendered.
         children.retain(|child| !self.is_collapsible_space(*child));
+        // Positioned children are laid out after the flex lines so they do not
+        // contribute to the container's size or the line packing.
+        let (children, out_of_flow): (Vec<BoxId>, Vec<BoxId>) = children
+            .into_iter()
+            .partition(|child| !self.is_out_of_flow(*child));
         let container_width = content.width;
         let is_row = matches!(
             style.flex_direction,
@@ -881,6 +988,7 @@ impl LayoutTree {
             style.flex_direction,
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
+        let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
         let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
 
         let mut items = Vec::with_capacity(children.len());
@@ -888,99 +996,182 @@ impl LayoutTree {
             items.push(self.layout_flex_item(child, content, stretch_width));
         }
 
-        let max_outer_height = items
-            .iter()
-            .map(|item| item.outer_height)
-            .fold(0.0, f32::max);
         let total_main: f32 = if is_row {
             items.iter().map(|item| item.outer_width).sum()
         } else {
             items.iter().map(|item| item.outer_height).sum()
         };
-        let (cross_size, container_height) = if is_row {
-            let cross_size = flex_container_height(&style, max_outer_height);
-            (cross_size, cross_size)
+        let container_height = if is_row {
+            // For rows the cross size is the container height; it is only known
+            // after the flex lines have been measured below.
+            0.0
         } else {
-            (container_width, flex_container_height(&style, total_main))
+            flex_container_height(&style, total_main)
         };
         let main_size = if is_row {
             container_width
         } else {
             container_height
         };
-        let free = (main_size - total_main).max(0.0);
+        let main_size_definite = is_row || matches!(style.height, Dimension::Px(_));
 
-        // `stretch` grows row items with an automatic height to the line's
+        let lines = partition_flex_lines(
+            &items,
+            style.flex_wrap,
+            is_row,
+            main_size,
+            main_size_definite,
+        );
+
+        let mut line_cross: Vec<f32> = lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|&index| {
+                        if is_row {
+                            items[index].outer_height
+                        } else {
+                            items[index].outer_width
+                        }
+                    })
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let container_height = if is_row {
+            flex_container_height(&style, line_cross.iter().sum())
+        } else {
+            container_height
+        };
+
+        // `align-content: stretch` is the initial behaviour: grow every flex
+        // line to share the free cross-axis space of the container. A single
+        // line therefore fills the container exactly, as it did before wrapping
+        // was supported.
+        let cross_available = if is_row {
+            container_height
+        } else {
+            container_width
+        };
+        let total_cross: f32 = line_cross.iter().sum();
+        let extra_cross = (cross_available - total_cross).max(0.0);
+        if extra_cross > 0.0 && !line_cross.is_empty() {
+            let share = extra_cross / line_cross.len() as f32;
+            for cross in &mut line_cross {
+                *cross += share;
+            }
+        }
+
+        // `stretch` grows row items with an automatic height to their line's
         // cross size. Replaced boxes and text keep their own height. Column
         // items are stretched horizontally while they are laid out.
         if is_row && style.align_items == AlignItems::Stretch {
-            for item in &items {
-                if !item.has_auto_height || item.replaced || item.text {
-                    continue;
+            for (line, &cross_size) in lines.iter().zip(&line_cross) {
+                for &index in line {
+                    let item = &items[index];
+                    if !item.has_auto_height || item.replaced || item.text {
+                        continue;
+                    }
+                    let b = &mut self.boxes[item.id.index()];
+                    let extra = b.padding.vertical() + b.border.vertical() + b.margin.vertical();
+                    b.content.height = b.content.height.max((cross_size - extra).max(0.0));
                 }
-                let b = &mut self.boxes[item.id.index()];
-                let extra = b.padding.vertical() + b.border.vertical() + b.margin.vertical();
-                b.content.height = b.content.height.max((cross_size - extra).max(0.0));
             }
             for item in &mut items {
                 item.outer_height = self.boxes[item.id.index()].margin_box().height;
             }
         }
 
-        let (start, gap) = justify_offsets(style.justify_content, free, items.len());
+        let mut cross_cursor = if wrap_reverse {
+            if is_row {
+                content.y + container_height
+            } else {
+                content.x + container_width
+            }
+        } else if is_row {
+            content.y
+        } else {
+            content.x
+        };
+        for line_index in 0..lines.len() {
+            let cross_size = line_cross[line_index];
+            if wrap_reverse {
+                cross_cursor -= cross_size;
+            }
+            let cross_start = cross_cursor;
+            let line = &lines[line_index];
+            let line_main: f32 = line
+                .iter()
+                .map(|&index| {
+                    if is_row {
+                        items[index].outer_width
+                    } else {
+                        items[index].outer_height
+                    }
+                })
+                .sum();
+            let free = (main_size - line_main).max(0.0);
+            let (start, gap) = justify_offsets(style.justify_content, free, line.len());
 
-        if is_row {
-            let mut cursor = content.x + start;
-            let mut reverse_cursor = content.x + container_width - start;
-            for item in &items {
-                let margin_box = self.boxes[item.id.index()].margin_box();
-                let cross_offset = match style.align_items {
-                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                    AlignItems::FlexEnd => cross_size - margin_box.height,
-                    AlignItems::Center => (cross_size - margin_box.height) / 2.0,
-                };
-                let main_x = if reverse {
-                    reverse_cursor - item.outer_width
-                } else {
-                    cursor
-                };
-                let dx = main_x - margin_box.x;
-                let dy = content.y + cross_offset - margin_box.y;
-                self.translate_subtree_by(item.id, dx, dy);
-                if reverse {
-                    reverse_cursor -= item.outer_width + gap;
-                } else {
-                    cursor += item.outer_width + gap;
+            if is_row {
+                let mut cursor = content.x + start;
+                let mut reverse_cursor = content.x + main_size - start;
+                for &index in line {
+                    let item = &items[index];
+                    let margin_box = self.boxes[item.id.index()].margin_box();
+                    let cross_offset = match style.align_items {
+                        AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                        AlignItems::FlexEnd => cross_size - margin_box.height,
+                        AlignItems::Center => (cross_size - margin_box.height) / 2.0,
+                    };
+                    let main_x = if reverse {
+                        reverse_cursor - item.outer_width
+                    } else {
+                        cursor
+                    };
+                    let dx = main_x - margin_box.x;
+                    let dy = cross_start + cross_offset - margin_box.y;
+                    self.translate_subtree_by(item.id, dx, dy);
+                    if reverse {
+                        reverse_cursor -= item.outer_width + gap;
+                    } else {
+                        cursor += item.outer_width + gap;
+                    }
+                }
+            } else {
+                let mut cursor = content.y + start;
+                let mut reverse_cursor = content.y + main_size - start;
+                for &index in line {
+                    let item = &items[index];
+                    let margin_box = self.boxes[item.id.index()].margin_box();
+                    let cross_offset = match style.align_items {
+                        AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                        AlignItems::FlexEnd => cross_size - margin_box.width,
+                        AlignItems::Center => (cross_size - margin_box.width) / 2.0,
+                    };
+                    let main_y = if reverse {
+                        reverse_cursor - item.outer_height
+                    } else {
+                        cursor
+                    };
+                    let dx = cross_start + cross_offset - margin_box.x;
+                    let dy = main_y - margin_box.y;
+                    self.translate_subtree_by(item.id, dx, dy);
+                    if reverse {
+                        reverse_cursor -= item.outer_height + gap;
+                    } else {
+                        cursor += item.outer_height + gap;
+                    }
                 }
             }
-        } else {
-            let mut cursor = content.y + start;
-            let mut reverse_cursor = content.y + container_height - start;
-            for item in &items {
-                let margin_box = self.boxes[item.id.index()].margin_box();
-                let cross_offset = match style.align_items {
-                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                    AlignItems::FlexEnd => container_width - margin_box.width,
-                    AlignItems::Center => (container_width - margin_box.width) / 2.0,
-                };
-                let main_y = if reverse {
-                    reverse_cursor - item.outer_height
-                } else {
-                    cursor
-                };
-                let dx = content.x + cross_offset - margin_box.x;
-                let dy = main_y - margin_box.y;
-                self.translate_subtree_by(item.id, dx, dy);
-                if reverse {
-                    reverse_cursor -= item.outer_height + gap;
-                } else {
-                    cursor += item.outer_height + gap;
-                }
+
+            if !wrap_reverse {
+                cross_cursor += cross_size;
             }
         }
 
         self.boxes[box_id.index()].content.height = container_height;
         self.boxes[box_id.index()].children = children;
+        self.layout_out_of_flow_children(box_id, out_of_flow);
     }
 
     fn layout_flex_item(
@@ -1381,6 +1572,25 @@ impl LayoutTree {
                 inline.x = margin_box.x + margin_box.width;
                 inline.line_height = inline.line_height.max(margin_box.height);
                 inline.pending_space = false;
+                out.push(box_id);
+            }
+            BoxKind::Block | BoxKind::Flex if self.is_out_of_flow(box_id) => {
+                let containing = if self.boxes[box_id.index()].style.position == Position::Fixed {
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: self.viewport_width,
+                        height: 0.0,
+                    }
+                } else {
+                    Rect {
+                        x: inline.start_x,
+                        y: inline.y,
+                        width: inline.max_width.max(0.0),
+                        height: 0.0,
+                    }
+                };
+                self.layout_out_of_flow_box(box_id, containing, inline.y);
                 out.push(box_id);
             }
             BoxKind::Block | BoxKind::Flex => {

@@ -178,10 +178,12 @@ Responsabilité actuelle :
   composé simple) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
-- propriétés `display`, `color`, `background-color`, `font-size`,
-  `font-weight`, `line-height`, `width`, `height`, `min-width`, `max-width`,
-  `margin`, `padding`, `border`, `overflow`, `text-align`, `box-sizing`,
-  `white-space` et `vertical-align` ;
+- propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
+  `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
+  `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
+  `overflow`, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
+  les propriétés de conteneur flex `flex-direction`, `flex-wrap`,
+  `justify-content` et `align-items` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
@@ -269,13 +271,19 @@ Responsabilité actuelle :
 - `display: inline-block` : boîte atomique au niveau inline, contenu disposé
   comme un conteneur bloc, largeur explicite ou approximation shrink-to-fit
   bornée à l'espace disponible ;
-- conteneurs `display: flex` sur une seule ligne :
+- conteneurs `display: flex` :
   `flex-direction: row | row-reverse | column | column-reverse`,
-  `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
-  `space-around`, `space-evenly`) et `align-items`
-  (`flex-start`, `flex-end`, `center`, `stretch`) ; les items conservent leur
-  taille explicite ou max-content, `stretch` étire la dimension transversale
-  automatique, et les espaces blancs isolés ne deviennent pas des items ;
+  `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,
+  `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`) et
+  `align-items` (`flex-start`, `flex-end`, `center`, `stretch`) ; les items
+  conservent leur taille explicite ou max-content, `stretch` étire la dimension
+  transversale automatique, les espaces blancs isolés ne deviennent pas des
+  items, et les lignes sont étirées transversalement comme avec
+  `align-content: stretch` ;
+- positionnement basique : les boîtes `absolute` et `fixed` sortent du flux et
+  ne contribuent plus à la taille de leur parent ; une boîte absolue se résout
+  contre la boîte de contenu du parent direct, une boîte fixe contre le
+  viewport ; `top`/`left` priment sur `bottom`/`right` ;
 - marges automatiques horizontales : l'espace libre est réparti entre les côtés
   `auto` (centrage quand les deux le sont), y compris après une limitation par
   `max-width` ; les marges automatiques verticales valent zéro dans le flux
@@ -288,12 +296,13 @@ Responsabilité actuelle :
   dimension est fixée, marges/bordures/remplissages usuels ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
-Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
-flottants, pas de grid, pas de shaping/bidi du texte, pas de fond inline
-répété par ligne, pas de style de bordure autre que `solid`, et `text-align` ne
-déplace pas encore une boîte `inline-block` comme un tout (son contenu interne
-n'est pas ré-aligné avec elle). Flexbox se limite à une seule ligne :
-pas de `flex-grow`/`flex-shrink`, `flex-wrap`, `gap`, `order` ni `align-self`.
+Limites volontaires : pas de margin collapsing, pas de flottants, pas de grid,
+pas de shaping/bidi du texte, pas de fond inline répété par ligne, pas de style
+de bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
+`inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
+elle). Le positionnement ne choisit pas encore l'ancêtre positionné le plus
+proche comme bloc conteneur et ignore les décalages de `position: relative`.
+Flexbox ne gère pas `flex-grow`/`flex-shrink`, `gap`, `order` ni `align-self`.
 
 ### `nav-paint`
 

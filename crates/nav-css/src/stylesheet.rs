@@ -14,8 +14,8 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges,
-    FlexDirection, FontSizeSpec, FontWeight, JustifyContent, LineHeightSpec, MarginValue, Margins,
-    Overflow, TextAlign, VerticalAlign, WhiteSpace,
+    FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent, LineHeightSpec, MarginValue,
+    Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -651,6 +651,16 @@ fn parse_declaration(
 ) -> Result<Vec<Declaration>, ParseError<()>> {
     let declaration = if name.eq_ignore_ascii_case("display") {
         vec![Declaration::Display(parse_display(input)?)]
+    } else if name.eq_ignore_ascii_case("position") {
+        vec![Declaration::Position(parse_position(input)?)]
+    } else if name.eq_ignore_ascii_case("top") {
+        vec![Declaration::Top(parse_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("right") {
+        vec![Declaration::Right(parse_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("bottom") {
+        vec![Declaration::Bottom(parse_dimension(input)?)]
+    } else if name.eq_ignore_ascii_case("left") {
+        vec![Declaration::Left(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("color") {
         vec![Declaration::Color(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("background-color") {
@@ -711,6 +721,8 @@ fn parse_declaration(
         vec![Declaration::VerticalAlign(parse_vertical_align(input)?)]
     } else if name.eq_ignore_ascii_case("flex-direction") {
         vec![Declaration::FlexDirection(parse_flex_direction(input)?)]
+    } else if name.eq_ignore_ascii_case("flex-wrap") {
+        vec![Declaration::FlexWrap(parse_flex_wrap(input)?)]
     } else if name.eq_ignore_ascii_case("justify-content") {
         vec![Declaration::JustifyContent(parse_justify_content(input)?)]
     } else if name.eq_ignore_ascii_case("align-items") {
@@ -721,6 +733,17 @@ fn parse_declaration(
     };
 
     Ok(declaration)
+}
+
+fn parse_position(input: &mut Parser<'_>) -> Result<Position, ParseError<()>> {
+    let value = input.expect_ident()?.to_ascii_lowercase();
+    match value.as_str() {
+        "static" => Ok(Position::Static),
+        "relative" => Ok(Position::Relative),
+        "absolute" => Ok(Position::Absolute),
+        "fixed" => Ok(Position::Fixed),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }
 
 fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
@@ -1136,6 +1159,16 @@ fn parse_flex_direction(input: &mut Parser<'_>) -> Result<FlexDirection, ParseEr
         "row-reverse" => Ok(FlexDirection::RowReverse),
         "column" => Ok(FlexDirection::Column),
         "column-reverse" => Ok(FlexDirection::ColumnReverse),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_flex_wrap(input: &mut Parser<'_>) -> Result<FlexWrap, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "nowrap" => Ok(FlexWrap::NoWrap),
+        "wrap" => Ok(FlexWrap::Wrap),
+        "wrap-reverse" => Ok(FlexWrap::WrapReverse),
         _ => Err(ParseError::unexpected_token()),
     }
 }
