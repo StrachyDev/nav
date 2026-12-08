@@ -716,7 +716,19 @@ impl LayoutTree {
         let extra = edges.horizontal_extra();
 
         let available = (containing.width - margin.horizontal() - extra).max(0.0);
-        let width = resolve_content_width(&style, containing.width, available, available);
+        // An out-of-flow box with an automatic width and at least one
+        // automatic inline inset uses shrink-to-fit sizing: its max-content
+        // width capped by the available width.
+        let shrink_to_fit = style.position.is_out_of_flow()
+            && style.width == Dimension::Auto
+            && (style.left.resolve(containing.width).is_none()
+                || style.right.resolve(containing.width).is_none());
+        let auto_width = if shrink_to_fit {
+            self.max_content_width(&self.boxes[box_id.index()].children)
+        } else {
+            available
+        };
+        let width = resolve_content_width(&style, containing.width, available, auto_width);
 
         // Automatic horizontal margins absorb the free space left in the
         // containing block. If both are automatic they share it equally, which
@@ -2053,7 +2065,11 @@ impl LayoutTree {
                     line += width + extras;
                 }
                 BoxKind::Block => {
-                    max_line = max_line.max(self.max_content_width(&b.children) + extras);
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => self.max_content_width(&b.children),
+                    };
+                    max_line = max_line.max(inner + extras);
                 }
                 BoxKind::Flex => {
                     let is_row = matches!(

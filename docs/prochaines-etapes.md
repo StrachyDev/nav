@@ -262,8 +262,8 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Pas de margin collapsing, floats ni grid. Positionnement limité : les boîtes
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes
   fixes contre le viewport, les décalages de `relative` sont appliqués après la
-  disposition ; pas de `z-index` ni de taille shrink-to-fit pour une boîte
-  positionnée.
+  disposition et les largeurs automatiques utilisent une approximation
+  shrink-to-fit ; pas de `z-index`.
 - Flexbox : sous-ensemble volontairement partiel (pas de raccourci `flex`, ni
   `align-content`, ni alignement sur la ligne de base) ; `flex-grow` distribue
   l'espace libre, `flex-shrink` réduit les items qui débordent sans prise en

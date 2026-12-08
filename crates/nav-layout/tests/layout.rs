@@ -2716,3 +2716,57 @@ fn relative_offsets_accept_right_and_bottom() {
     assert_eq!(child_box.content().x, -5.0);
     assert_eq!(child_box.content().y, -3.0);
 }
+
+#[test]
+fn absolute_boxes_shrink_to_fit_around_their_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let absolute = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "position:absolute;top:0;left:10px")],
+    );
+    let content = element(
+        &mut document,
+        absolute,
+        "div",
+        &[("style", "width:60px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let absolute_box = find_box_for_node(&layout, absolute).expect("absolute");
+    let content_box = find_box_for_node(&layout, content).expect("content");
+
+    assert_eq!(absolute_box.content().x, 10.0);
+    assert_eq!(absolute_box.content().width, 60.0);
+    assert_eq!(content_box.content().width, 60.0);
+}
+
+#[test]
+fn absolute_boxes_keep_an_explicit_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let absolute = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "position:absolute;top:0;left:10px;width:40px;height:20px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let absolute_box = find_box_for_node(&layout, absolute).expect("absolute");
+
+    assert_eq!(absolute_box.content().width, 40.0);
+}
