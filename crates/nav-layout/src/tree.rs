@@ -478,12 +478,7 @@ impl LayoutTree {
 
     fn calculate_block_width(&mut self, box_id: BoxId, containing: Rect) {
         let style = self.boxes[box_id.index()].style.clone();
-        let margin = Edges {
-            top: style.margin.top,
-            right: style.margin.right,
-            bottom: style.margin.bottom,
-            left: style.margin.left,
-        };
+        let mut margin: Edges = style.margin.px().into();
         let padding = Edges {
             top: style.padding.top,
             right: style.padding.right,
@@ -512,6 +507,22 @@ impl LayoutTree {
             None => content_available,
         };
         let width = clamp_width(&style, width, containing.width, extra);
+
+        // Automatic horizontal margins absorb the free space left in the
+        // containing block. If both are automatic they share it equally, which
+        // centers a box with a definite width (or a width capped by
+        // `max-width`). Vertical automatic margins resolve to zero in normal
+        // flow, as in CSS.
+        let free = (containing.width - margin.horizontal() - extra - width).max(0.0);
+        match (style.margin.left.is_auto(), style.margin.right.is_auto()) {
+            (true, true) => {
+                margin.left = free / 2.0;
+                margin.right = free / 2.0;
+            }
+            (true, false) => margin.left = free,
+            (false, true) => margin.right = free,
+            (false, false) => {}
+        }
 
         let b = &mut self.boxes[box_id.index()];
         b.content.width = width;
@@ -1059,12 +1070,7 @@ impl LayoutTree {
             bottom: style.padding.bottom,
             left: style.padding.left,
         };
-        let margin = Edges {
-            top: style.margin.top,
-            right: style.margin.right,
-            bottom: style.margin.bottom,
-            left: style.margin.left,
-        };
+        let margin: Edges = style.margin.px().into();
         let border = style.border_edges();
         let border = Edges {
             top: border.top,
@@ -1129,12 +1135,7 @@ impl LayoutTree {
             };
             (b.style.clone(), w.max(1.0), h.max(1.0))
         };
-        let margin = Edges {
-            top: style.margin.top,
-            right: style.margin.right,
-            bottom: style.margin.bottom,
-            left: style.margin.left,
-        };
+        let margin: Edges = style.margin.px().into();
         let padding = Edges {
             top: style.padding.top,
             right: style.padding.right,

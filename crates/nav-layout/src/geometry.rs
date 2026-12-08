@@ -54,3 +54,14 @@ impl Edges {
         self.top + self.bottom
     }
 }
+
+impl From<nav_css::Edges> for Edges {
+    fn from(edges: nav_css::Edges) -> Self {
+        Self {
+            top: edges.top,
+            right: edges.right,
+            bottom: edges.bottom,
+            left: edges.left,
+        }
+    }
+}

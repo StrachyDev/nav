@@ -184,6 +184,7 @@ Responsabilité actuelle :
 - valeurs en pixels ; `font-size` en `px`, `em`, `rem` ou pourcentage et
   `line-height` en `normal`, facteur sans unité, `px`, `em`, `rem` ou
   pourcentage ; pourcentages pour `width`, `min-width` et `max-width` ;
+  marges automatiques horizontales résolues par le layout ;
   couleurs nommées, hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
 - index des règles par id, classe, type ou sélecteur universel du composé le
@@ -259,6 +260,10 @@ Responsabilité actuelle :
 - modèle `content-box` par défaut et `border-box` via `box-sizing` ;
 - contraintes `min-width`/`max-width` en px ou pourcentage, appliquées après
   `box-sizing`, avec priorité à `min-width` en cas de conflit ;
+- marges automatiques horizontales : l'espace libre est réparti entre les côtés
+  `auto` (centrage quand les deux le sont), y compris après une limitation par
+  `max-width` ; les marges automatiques verticales valent zéro dans le flux
+  normal ;
 - `white-space: nowrap` pour empêcher le retour à la ligne du texte ;
 - `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
   `super` et longueurs px ;

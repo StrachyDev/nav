@@ -14,7 +14,8 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontSizeSpec,
-    FontWeight, LineHeightSpec, Overflow, TextAlign, VerticalAlign, WhiteSpace,
+    FontWeight, LineHeightSpec, MarginValue, Margins, Overflow, TextAlign, VerticalAlign,
+    WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -477,15 +478,15 @@ fn parse_declaration(
     } else if name.eq_ignore_ascii_case("max-width") {
         vec![Declaration::MaxWidth(parse_max_width(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
-        vec![Declaration::Margin(parse_edges(input, false)?)]
+        vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
-        vec![Declaration::MarginTop(parse_length(input)?)]
+        vec![Declaration::MarginTop(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("margin-right") {
-        vec![Declaration::MarginRight(parse_length(input)?)]
+        vec![Declaration::MarginRight(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("margin-bottom") {
-        vec![Declaration::MarginBottom(parse_length(input)?)]
+        vec![Declaration::MarginBottom(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("margin-left") {
-        vec![Declaration::MarginLeft(parse_length(input)?)]
+        vec![Declaration::MarginLeft(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding") {
         vec![Declaration::Padding(parse_edges(input, true)?)]
     } else if name.eq_ignore_ascii_case("padding-top") {
@@ -669,6 +670,37 @@ fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()
         }
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_margins(input: &mut Parser<'_>) -> Result<Margins, ParseError<()>> {
+    let top = parse_margin_value(input)?;
+    let right = input
+        .try_parse(|input| parse_margin_value(input))
+        .unwrap_or(top);
+    let bottom = input
+        .try_parse(|input| parse_margin_value(input))
+        .unwrap_or(top);
+    let left = input
+        .try_parse(|input| parse_margin_value(input))
+        .unwrap_or(right);
+    input.expect_exhausted()?;
+
+    Ok(Margins {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn parse_margin_value(input: &mut Parser<'_>) -> Result<MarginValue, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        return Ok(MarginValue::Auto);
+    }
+    Ok(MarginValue::Px(parse_length(input)?))
 }
 
 fn parse_edges(input: &mut Parser<'_>, non_negative: bool) -> Result<Edges, ParseError<()>> {

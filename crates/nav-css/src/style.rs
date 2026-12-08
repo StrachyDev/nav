@@ -231,6 +231,68 @@ impl Edges {
     }
 }
 
+/// One margin side: an absolute pixel length or an automatic margin.
+///
+/// Automatic margins are resolved by layout against the containing block. On
+/// the inline axis they absorb the free space left by a definite width; on the
+/// block axis they resolve to zero in normal flow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarginValue {
+    Auto,
+    Px(f32),
+}
+
+impl MarginValue {
+    const ZERO: Self = Self::Px(0.0);
+
+    /// Returns the pixel value, treating `auto` as zero.
+    pub fn px(self) -> f32 {
+        match self {
+            Self::Auto => 0.0,
+            Self::Px(value) => value,
+        }
+    }
+
+    /// Returns whether this margin is automatic.
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+impl Default for MarginValue {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+/// The four margins of a box, before automatic margins are resolved.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Margins {
+    pub top: MarginValue,
+    pub right: MarginValue,
+    pub bottom: MarginValue,
+    pub left: MarginValue,
+}
+
+impl Margins {
+    pub const ZERO: Self = Self {
+        top: MarginValue::ZERO,
+        right: MarginValue::ZERO,
+        bottom: MarginValue::ZERO,
+        left: MarginValue::ZERO,
+    };
+
+    /// Returns the pixel margins, resolving `auto` to zero.
+    pub fn px(self) -> Edges {
+        Edges {
+            top: self.top.px(),
+            right: self.right.px(),
+            bottom: self.bottom.px(),
+            left: self.left.px(),
+        }
+    }
+}
+
 /// A dimension that can be automatic, an absolute pixel length, or a
 /// percentage of the containing block.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -266,7 +328,7 @@ pub struct ComputedStyle {
     pub height: Dimension,
     pub min_width: Dimension,
     pub max_width: Dimension,
-    pub margin: Edges,
+    pub margin: Margins,
     pub padding: Edges,
     pub border_width: Edges,
     pub border_style: BorderStyle,
@@ -293,7 +355,7 @@ impl ComputedStyle {
             height: Dimension::Auto,
             min_width: Dimension::Auto,
             max_width: Dimension::Auto,
-            margin: Edges::ZERO,
+            margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
@@ -320,7 +382,7 @@ impl ComputedStyle {
             height: Dimension::Auto,
             min_width: Dimension::Auto,
             max_width: Dimension::Auto,
-            margin: Edges::ZERO,
+            margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
             border_style: BorderStyle::None,
@@ -423,11 +485,11 @@ pub(crate) enum Declaration {
     Height(Dimension),
     MinWidth(Dimension),
     MaxWidth(Dimension),
-    Margin(Edges),
-    MarginTop(f32),
-    MarginRight(f32),
-    MarginBottom(f32),
-    MarginLeft(f32),
+    Margin(Margins),
+    MarginTop(MarginValue),
+    MarginRight(MarginValue),
+    MarginBottom(MarginValue),
+    MarginLeft(MarginValue),
     Padding(Edges),
     PaddingTop(f32),
     PaddingRight(f32),

@@ -11,7 +11,7 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- Layout minimal (`nav-layout`) : bloc/inline/texte, blocs anonymes, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -102,11 +102,14 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- `margin: auto` horizontal et `inline-block`.
+- `inline-block`.
+- Combinateurs (`>`, `+`, `~`) et media queries.
 - Flexbox de base, puis positionnement, puis grid minimal.
-- Media queries, puis shaping/bidi dans `nav-text`.
 
 Fait :
+- `margin: auto` horizontal : répartition de l'espace libre entre marges
+  automatiques, centrage d'une boîte de largeur définie ou limitée par
+  `max-width`, marges verticales automatiques ramenées à zéro ;
 - `min-width`/`max-width` en px ou pourcentage, `max-width: none`, avec
   priorité à `min-width`, application à `box-sizing` et aux images remplacées
   (ratio intrinsèque conservé quand la hauteur reste automatique) ;

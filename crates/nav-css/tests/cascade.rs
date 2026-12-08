@@ -4,8 +4,8 @@
 
 use nav_css::{
     BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight,
-    LineHeight, Overflow, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
-    stylesheets_from_document,
+    LineHeight, MarginValue, Margins, Overflow, StyleSheet, StyleTree, TextAlign, VerticalAlign,
+    WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -57,7 +57,7 @@ fn applies_user_agent_defaults() {
     assert_eq!(style(&tree, head).display, Display::None);
     assert_eq!(style(&tree, div).display, Display::Block);
     assert_eq!(style(&tree, span).display, Display::Inline);
-    assert_eq!(style(&tree, body).margin.top, 8.0);
+    assert_eq!(style(&tree, body).margin.top.px(), 8.0);
     assert_eq!(style(&tree, body).font_size, 16.0);
 }
 
@@ -189,12 +189,49 @@ fn parses_margin_and_padding_shorthands() {
     let tree = StyleTree::compute(&document, &sheets);
     let computed = style(&tree, paragraph);
 
-    assert_eq!(computed.margin.top, 1.0);
-    assert_eq!(computed.margin.right, 2.0);
-    assert_eq!(computed.margin.bottom, 3.0);
-    assert_eq!(computed.margin.left, 2.0);
+    assert_eq!(computed.margin.top.px(), 1.0);
+    assert_eq!(computed.margin.right.px(), 2.0);
+    assert_eq!(computed.margin.bottom.px(), 3.0);
+    assert_eq!(computed.margin.left.px(), 2.0);
     assert_eq!(computed.padding.top, 4.0);
     assert_eq!(computed.padding.left, 4.0);
+}
+
+#[test]
+fn parses_automatic_margins() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let shorthand = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin: auto 10px")],
+    );
+    let single = element(
+        &mut document,
+        body,
+        "section",
+        &[("style", "margin-left: auto; margin-top: 4px")],
+    );
+    let child = element(&mut document, single, "span", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    let shorthand_style = style(&tree, shorthand);
+    assert!(shorthand_style.margin.top.is_auto());
+    assert_eq!(shorthand_style.margin.right, MarginValue::Px(10.0));
+    assert!(shorthand_style.margin.bottom.is_auto());
+    assert_eq!(shorthand_style.margin.left, MarginValue::Px(10.0));
+
+    let single_style = style(&tree, single);
+    assert_eq!(single_style.margin.top, MarginValue::Px(4.0));
+    assert!(single_style.margin.left.is_auto());
+    assert!(!single_style.margin.right.is_auto());
+
+    // Margins are not inherited.
+    let child_style = style(&tree, child);
+    assert_eq!(child_style.margin, Margins::ZERO);
 }
 
 #[test]
@@ -682,7 +719,7 @@ fn resolves_custom_properties_and_fallbacks() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, paragraph).color, Color::rgb(0x12, 0x34, 0x56));
-    assert_eq!(style(&tree, paragraph).margin.top, 12.0);
+    assert_eq!(style(&tree, paragraph).margin.top.px(), 12.0);
     assert_eq!(style(&tree, span).color, Color::rgb(0, 128, 0));
 }
 

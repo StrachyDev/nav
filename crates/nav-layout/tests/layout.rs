@@ -1111,3 +1111,121 @@ fn measures_text_with_the_provided_engine() {
     assert!((text_box.content().width - expected).abs() < 0.01);
     assert!(!layout.text_engine().is_bitmap());
 }
+
+#[test]
+fn auto_margins_center_a_fixed_width_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let centered = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0 auto;width:100px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let b = find_box_for_node(&layout, centered).expect("box");
+
+    assert_eq!(b.content().x, 50.0);
+    assert_eq!(b.content().width, 100.0);
+    assert_eq!(b.margin().left, 50.0);
+    assert_eq!(b.margin().right, 50.0);
+}
+
+#[test]
+fn a_single_auto_margin_absorbs_the_free_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let right_aligned = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin-left:auto;margin-right:0;width:120px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let b = find_box_for_node(&layout, right_aligned).expect("box");
+
+    assert_eq!(b.margin().left, 80.0);
+    assert_eq!(b.content().x, 80.0);
+    assert_eq!(b.content().width, 120.0);
+}
+
+#[test]
+fn auto_margins_center_a_max_width_limited_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let limited = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0 auto;max-width:120px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let b = find_box_for_node(&layout, limited).expect("box");
+
+    assert_eq!(b.content().width, 120.0);
+    assert_eq!(b.margin().left, 40.0);
+    assert_eq!(b.margin().right, 40.0);
+    assert_eq!(b.content().x, 40.0);
+}
+
+#[test]
+fn auto_margins_account_for_padding_and_border() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let padded = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "margin:0 auto;width:100px;padding:10px;border:5px solid #000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let b = find_box_for_node(&layout, padded).expect("box");
+
+    // Border box is 130 px wide, so each auto margin takes 35 px.
+    assert_eq!(b.margin().left, 35.0);
+    assert_eq!(b.content().x, 50.0);
+    assert_eq!(b.border_box().x, 35.0);
+    assert_eq!(b.border_box().width, 130.0);
+}
+
+#[test]
+fn vertical_auto_margins_resolve_to_zero() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let block = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:auto;width:50px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let b = find_box_for_node(&layout, block).expect("box");
+
+    assert_eq!(b.margin().top, 0.0);
+    assert_eq!(b.margin().bottom, 0.0);
+    assert_eq!(b.content().x, 75.0);
+    assert_eq!(b.content().y, 0.0);
+}

@@ -21,7 +21,7 @@ mod tree;
 
 pub use style::{
     BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight,
-    LineHeight, Overflow, TextAlign, VerticalAlign, WhiteSpace,
+    LineHeight, MarginValue, Margins, Overflow, TextAlign, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
