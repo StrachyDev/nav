@@ -403,6 +403,18 @@ fn parses_overflow() {
 }
 
 #[test]
+fn parses_solid_background_shorthand() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sheets = [StyleSheet::parse("body { background: #0f0f0f; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, body).background_color, Color::rgb(15, 15, 15));
+}
+
+#[test]
 fn parses_and_inherits_white_space() {
     let mut document = Document::new();
     let root = document.root();

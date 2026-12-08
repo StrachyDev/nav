@@ -108,6 +108,22 @@ fn computes_styles_from_the_document() {
 }
 
 #[test]
+fn propagates_body_background_to_canvas() {
+    let directory = test_dir("page-body-canvas-background");
+    let path = directory.join("dark.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body style=\"margin:0;background:#0f0f0f\"></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let canvas = page.render(2, 2);
+
+    assert_eq!(&canvas.pixels()[..4], &[15, 15, 15, 255]);
+}
+
+#[test]
 fn applies_user_agent_defaults_without_author_css() {
     let directory = test_dir("page-default-styles");
     let path = directory.join("plain.html");

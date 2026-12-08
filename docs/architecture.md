@@ -179,7 +179,8 @@ Responsabilité actuelle :
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
-  `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
+  `background-color` et le raccourci `background` limité aux couleurs unies,
+  `font-size`, `font-weight`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
   les propriétés de conteneur flex `flex-direction`, `flex-wrap`,
@@ -327,7 +328,10 @@ Responsabilité actuelle :
 - construction d'une display list à partir de l'arbre de disposition ;
 - transport du moteur de texte utilisé par la disposition, pour que paint
   rasterise les mêmes glyphes avec les mêmes avances ;
-- peinture des fonds (`background-color`) sur la border box ;
+- peinture des fonds (`background-color` et `background` couleur unie) sur la
+  border box ;
+- couleur d'effacement du canvas issue du fond calculé de `html`, ou de `body`
+  si celui de `html` est transparent ;
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow: hidden` ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`

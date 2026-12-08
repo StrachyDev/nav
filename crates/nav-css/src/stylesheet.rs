@@ -665,6 +665,10 @@ fn parse_declaration(
         vec![Declaration::Color(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("background-color") {
         vec![Declaration::BackgroundColor(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("background") {
+        // The shorthand is deliberately limited to a solid color. Consume
+        // one CSS color value and ignore unsupported background layers.
+        vec![Declaration::BackgroundColor(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("font-size") {
         vec![Declaration::FontSize(parse_font_size(input)?)]
     } else if name.eq_ignore_ascii_case("font-weight") {

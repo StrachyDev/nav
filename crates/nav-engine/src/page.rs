@@ -120,7 +120,7 @@ impl Page {
             &list,
             viewport_width,
             viewport_height,
-            nav_css::Color::WHITE,
+            canvas_background(self.document(), &self.styles),
             scroll_y,
         )
     }
@@ -129,6 +129,39 @@ impl Page {
     pub fn content_height(&self, viewport_width: f32) -> f32 {
         self.layout(viewport_width).content_height()
     }
+}
+
+/// Selects the page canvas color. CSS normally propagates the root element's
+/// background to the canvas; HTML documents also propagate body background
+/// when the root background is transparent.
+fn canvas_background(document: &Document, styles: &StyleTree) -> nav_css::Color {
+    let root = document.children(document.root()).find(|&node| {
+        matches!(
+            document.node(node).map(|node| node.data()),
+            Some(NodeData::Element(_))
+        )
+    });
+    let Some(root) = root else {
+        return nav_css::Color::WHITE;
+    };
+
+    let root_background = styles
+        .get(root)
+        .map(|style| style.background_color)
+        .unwrap_or(nav_css::Color::TRANSPARENT);
+    if root_background.alpha != 0 {
+        return root_background;
+    }
+
+    let body = document.children(root).find(|&node| {
+        document
+            .node(node)
+            .is_some_and(|node| matches!(node.data(), NodeData::Element(element) if element.name().eq_ignore_ascii_case("body")))
+    });
+    body.and_then(|node| styles.get(node))
+        .map(|style| style.background_color)
+        .filter(|color| color.alpha != 0)
+        .unwrap_or(nav_css::Color::WHITE)
 }
 
 fn authored_stylesheets(document: &Document, source_path: &Path) -> Vec<StyleSheet> {
