@@ -403,6 +403,23 @@ fn parses_overflow() {
 }
 
 #[test]
+fn parses_overflow_axes_independently() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let container = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { overflow-x: auto; overflow-y: hidden; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, container).overflow_x, Overflow::Hidden);
+    assert_eq!(style(&tree, container).overflow_y, Overflow::Hidden);
+    assert_eq!(style(&tree, body).overflow_x, Overflow::Visible);
+}
+
+#[test]
 fn parses_solid_background_shorthand() {
     let mut document = Document::new();
     let root = document.root();

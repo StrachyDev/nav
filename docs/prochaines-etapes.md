@@ -10,7 +10,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/background (couleur unie)/border-radius (px et %)/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/background (couleur unie)/border-radius (px et %)/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), positionnement absolu/fixe/relatif de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
@@ -152,8 +152,7 @@ Fait :
 - bordures `solid` simples (`border`, `border-width`, `border-style`,
   `border-color`), prises en compte dans les boîtes de layout et peintes par
   `nav-paint` ;
-- `overflow: hidden` : clip des descendants et du contenu à la padding box,
-  appliqué dans la display list puis au raster ;
+- `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto`/`scroll` découpent également, mais le défilement horizontal par conteneur reste à implémenter ;
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
   hérité et appliqué au layout ;
 - `box-sizing: content-box | border-box` : `width` désigne la content box ou la
@@ -258,7 +257,7 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Police unique DejaVu Sans embarquée ; pas de sélection par famille, pas de `font-weight` réel ni d'italique. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
-- Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
+- Clipping du viewport et `overflow: hidden` ; pas encore de défilement par conteneur (`scroll`/`auto` découpent comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats ni grid. Positionnement limité : les boîtes
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes

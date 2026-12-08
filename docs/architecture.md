@@ -183,7 +183,7 @@ Responsabilité actuelle :
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
   `max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
-  `overflow`, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
+  `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
   les propriétés de conteneur flex `flex-direction`, `flex-wrap`,
   `justify-content` et `align-items` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
@@ -334,7 +334,7 @@ Responsabilité actuelle :
 - couleur d'effacement du canvas issue du fond calculé de `html`, ou de `body`
   si celui de `html` est transparent ;
 - peinture des bordures `solid` sur les quatre côtés ;
-- clipping des descendants à la padding box pour `overflow: hidden` ;
+- clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent, sans défilement interactif par conteneur ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`
   (TrueType par défaut, bitmap 5x7 pour les tests), repositionnés sur la ligne
   de base avec un demi-interligne dérivé de `line-height` ;

@@ -177,6 +177,42 @@ fn clips_children_with_overflow_hidden() {
 }
 
 #[test]
+fn clips_only_the_requested_overflow_axis() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let clip = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:20px;height:20px;overflow-x:hidden;overflow-y:visible",
+        )],
+    );
+    element(
+        &mut document,
+        clip,
+        "div",
+        &[("style", "width:100px;height:100px;background-color:#ff0000")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 120.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 120, 120, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let offset = (y * canvas.width() as usize + x) * 4;
+        &canvas.pixels()[offset..offset + 4]
+    };
+
+    assert_eq!(pixel(10, 10), [255, 0, 0, 255]);
+    assert_eq!(pixel(25, 10), [255, 255, 255, 255]);
+    assert_eq!(pixel(10, 25), [255, 0, 0, 255]);
+}
+
+#[test]
 fn clips_background_to_the_viewport() {
     let mut document = Document::new();
     let root = document.root();

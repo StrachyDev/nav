@@ -720,6 +720,10 @@ fn parse_declaration(
         vec![Declaration::BorderRadius(parse_border_radius(input)?)]
     } else if name.eq_ignore_ascii_case("overflow") {
         vec![Declaration::Overflow(parse_overflow(input)?)]
+    } else if name.eq_ignore_ascii_case("overflow-x") {
+        vec![Declaration::OverflowX(parse_overflow(input)?)]
+    } else if name.eq_ignore_ascii_case("overflow-y") {
+        vec![Declaration::OverflowY(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("text-align") {
         vec![Declaration::TextAlign(parse_text_align(input)?)]
     } else if name.eq_ignore_ascii_case("box-sizing") {

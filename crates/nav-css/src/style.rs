@@ -450,6 +450,8 @@ pub struct ComputedStyle {
     pub border_color: Color,
     pub border_radius: BorderRadius,
     pub overflow: Overflow,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
@@ -495,6 +497,8 @@ impl ComputedStyle {
             border_color: Color::BLACK,
             border_radius: BorderRadius::default(),
             overflow: Overflow::Visible,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
@@ -540,6 +544,8 @@ impl ComputedStyle {
             border_color: Color::BLACK,
             border_radius: BorderRadius::default(),
             overflow: Overflow::Visible,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
@@ -617,7 +623,13 @@ impl ComputedStyle {
             Declaration::BorderStyle(value) => self.border_style = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
             Declaration::BorderRadius(value) => self.border_radius = *value,
-            Declaration::Overflow(value) => self.overflow = *value,
+            Declaration::Overflow(value) => {
+                self.overflow = *value;
+                self.overflow_x = *value;
+                self.overflow_y = *value;
+            }
+            Declaration::OverflowX(value) => self.overflow_x = *value,
+            Declaration::OverflowY(value) => self.overflow_y = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
@@ -692,6 +704,8 @@ pub(crate) enum Declaration {
     BorderColor(Color),
     BorderRadius(BorderRadius),
     Overflow(Overflow),
+    OverflowX(Overflow),
+    OverflowY(Overflow),
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),

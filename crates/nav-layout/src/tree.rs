@@ -86,6 +86,14 @@ impl LayoutBox {
         self.style.overflow
     }
 
+    pub fn overflow_x(&self) -> nav_css::Overflow {
+        self.style.overflow_x
+    }
+
+    pub fn overflow_y(&self) -> nav_css::Overflow {
+        self.style.overflow_y
+    }
+
     pub fn margin(&self) -> Edges {
         self.margin
     }

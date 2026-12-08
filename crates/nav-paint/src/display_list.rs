@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use nav_css::{Color, Overflow};
+use nav_css::Color;
 use nav_layout::{LayoutBox, LayoutTree, Rect};
 use nav_text::TextEngine;
 
@@ -108,8 +108,10 @@ fn paint_box(
     paint_background(layout_box, list, clip);
     paint_border(layout_box, list, clip);
 
-    let content_clip = if layout_box.overflow() == Overflow::Hidden {
-        intersect_clip(clip, layout_box.padding_box())
+    let clip_x = layout_box.overflow_x() != nav_css::Overflow::Visible;
+    let clip_y = layout_box.overflow_y() != nav_css::Overflow::Visible;
+    let content_clip = if clip_x || clip_y {
+        intersect_overflow_clip(clip, layout_box.padding_box(), clip_x, clip_y)
     } else {
         clip
     };
@@ -119,6 +121,23 @@ fn paint_box(
     for &child in layout_box.children() {
         paint_box(layout, child, list, content_clip);
     }
+}
+
+fn intersect_overflow_clip(
+    parent: Option<Rect>,
+    mut rect: Rect,
+    clip_x: bool,
+    clip_y: bool,
+) -> Option<Rect> {
+    if !clip_x {
+        rect.x = -1_000_000.0;
+        rect.width = 2_000_000.0;
+    }
+    if !clip_y {
+        rect.y = -1_000_000.0;
+        rect.height = 2_000_000.0;
+    }
+    intersect_clip(parent, rect)
 }
 
 fn intersect_clip(parent: Option<Rect>, rect: Rect) -> Option<Rect> {
