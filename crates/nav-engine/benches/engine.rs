@@ -45,6 +45,24 @@ fn demo_layout() -> LayoutTree {
 }
 
 #[divan::bench]
+fn parse_html(bencher: Bencher) {
+    bencher.bench(|| parse(black_box(DEMO_HTML)));
+}
+
+#[divan::bench]
+fn style_compute(bencher: Bencher) {
+    let document = parse(DEMO_HTML).into_document();
+    let stylesheets = stylesheets_from_document(&document);
+    bencher.bench(|| StyleTree::compute(black_box(&document), &stylesheets));
+}
+
+#[divan::bench]
+fn page_load(bencher: Bencher) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo.html");
+    bencher.bench(|| Page::load(black_box(&path)).expect("load demo page"));
+}
+
+#[divan::bench]
 fn text_width(bencher: Bencher) {
     let engine = TextEngine::embedded();
     let style = TextStyle::new(16.0);

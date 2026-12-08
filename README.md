@@ -48,13 +48,14 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
 │   └── nav-viewer/             # viewer fenêtré minimal (winit + softbuffer)
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
+├── docs/profiling.md           # mesures, benchmarks et outils de profiling
 ├── docs/licences.md            # synthèse des obligations de licence
 ├── examples/cafe-orbit/        # page de démonstration dense, sans JavaScript
 ├── scripts/check.sh            # vérification locale complète
 └── VISION.md                   # vision du projet
 ```
 
-Le détail des responsabilités, des structures de données et des choix techniques se trouve dans [`docs/architecture.md`](docs/architecture.md).
+Le détail des responsabilités, des structures de données et des choix techniques se trouve dans [`docs/architecture.md`](docs/architecture.md). La méthode de mesure et les commandes de profiling sont décrites dans [`docs/profiling.md`](docs/profiling.md).
 
 ## Commandes
 
@@ -79,6 +80,12 @@ Exporter un rendu headless (PPM P6, 800x600) :
 
 ```sh
 cargo run -p nav-cli -- chemin/vers/page.html --out rendu.ppm
+```
+
+Afficher les durées de chargement, de layout et de rendu :
+
+```sh
+cargo run -p nav-cli --release -- chemin/vers/page.html --out rendu.ppm --timings
 ```
 
 Ouvrir la page dans une fenêtre (rendu logiciel) :
@@ -112,11 +119,14 @@ UPDATE_GOLDEN=1 cargo test -p nav-layout --test golden
 UPDATE_GOLDEN=1 cargo test -p nav-paint --test golden
 ```
 
-Baseline de performance (layout, display list, texte, rendu 800x600) :
+Baseline de performance (chargement, parsing, cascade, layout, display list, texte et rendu 800x600) :
 
 ```sh
 cargo bench -p nav-engine
 ```
+
+Les commandes détaillées, l'interprétation des phases et les limites de `perf`
+sont documentées dans [`docs/profiling.md`](docs/profiling.md).
 
 Vérifier le formatage et les lints :
 

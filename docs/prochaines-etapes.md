@@ -215,9 +215,13 @@ Objectif : pouvoir mesurer avant d'optimiser et détecter les régressions de
 sortie.
 
 Fait :
-- benchmarks `divan` dans `crates/nav-engine/benches/engine.rs` : largeur de
-  texte, rasterisation d'un mot, layout bitmap et TrueType, display list,
-  rendu 800x600 et pipeline complet `Page::render` ;
+- benchmarks `divan` dans `crates/nav-engine/benches/engine.rs` : parsing HTML,
+  cascade, `Page::load`, largeur de texte, rasterisation d'un mot, layout bitmap
+  et TrueType, display list, rendu 800x600 et pipeline complet `Page::render` ;
+- mode `nav-cli --timings` : durées du chargement, du layout et du rendu
+  (le rendu refait son propre layout) ;
+- méthode, commandes `perf`/flamegraph et lecture des résultats documentées
+  dans `docs/profiling.md` ;
 - golden tests de l'arbre de disposition (`crates/nav-layout/tests/golden/`) et
   de la display list (`crates/nav-paint/tests/golden/`), générés avec le
   backend bitmap pour être déterministes ;
@@ -225,9 +229,10 @@ Fait :
   diff avant commit.
 
 Baseline indicative sur la machine de développement (release, démo `demo.html`) :
-layout ~17 µs avec police TrueType, display list ~0,4 µs, rendu 800x600
-~1,5 ms. Le rendu logiciel domine largement la disposition et la construction
-de la display list.
+parsing ~45 µs, cascade ~16 µs, layout TrueType ~25 µs, display list ~0,5 µs,
+rendu 800x600 ~1,9 ms, `Page::load` ~0,10 ms après initialisation du cache de
+police (environ 80 ms pour la première page d'un processus). Le rendu logiciel
+domine le reste du chemin d'affichage.
 
 Conséquence : les optimisations candidates (cache/atlas de glyphes,
 rasterisation par spans, repaint partiel, cache de layout, runs de glyphes)

@@ -18,11 +18,15 @@ mod bitmap;
 
 use std::error::Error;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
 /// The bundled font used by [`TextEngine::embedded`].
 const EMBEDDED_FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+
+/// Parsing the embedded font is expensive, so all engines share one instance.
+static EMBEDDED_FONT_CACHE: OnceLock<Arc<Font>> = OnceLock::new();
 
 /// The style attributes that influence text measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,7 +122,7 @@ pub struct TextEngine {
 #[derive(Clone)]
 enum Backend {
     Bitmap,
-    TrueType(Box<Font>),
+    TrueType(Arc<Font>),
 }
 
 impl TextEngine {
@@ -130,16 +134,24 @@ impl TextEngine {
     }
 
     /// Creates an engine backed by the bundled DejaVu Sans font.
+    ///
+    /// The parsed font is cached, so creating additional engines is cheap.
     pub fn embedded() -> Self {
-        Self::from_bytes(EMBEDDED_FONT.to_vec())
-            .expect("the bundled DejaVu Sans font must be valid")
+        let font = EMBEDDED_FONT_CACHE.get_or_init(|| {
+            let font = Font::from_bytes(EMBEDDED_FONT, FontSettings::default())
+                .expect("the bundled DejaVu Sans font must be valid");
+            Arc::new(font)
+        });
+        Self {
+            backend: Backend::TrueType(Arc::clone(font)),
+        }
     }
 
     /// Creates an engine backed by a TrueType/OpenType font.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontError> {
         let font = Font::from_bytes(bytes, FontSettings::default()).map_err(FontError::new)?;
         Ok(Self {
-            backend: Backend::TrueType(Box::new(font)),
+            backend: Backend::TrueType(Arc::new(font)),
         })
     }
 

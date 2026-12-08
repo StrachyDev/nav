@@ -119,6 +119,31 @@ fn reports_recoverable_parse_errors() {
 }
 
 #[test]
+fn prints_phase_timings() {
+    let directory = test_dir("cli-timings");
+    let path = directory.join("page.html");
+    let out = directory.join("page.ppm");
+    fs::write(&path, "<!doctype html><body><p>Hi</p></body>").expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        out.as_os_str(),
+        std::ffi::OsStr::new("--timings"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("timings: load "));
+    assert!(stdout.contains(", layout "));
+    assert!(stdout.contains(", render "));
+}
+
+#[test]
 fn missing_argument_is_a_usage_error() {
     let output = run(&[]);
 

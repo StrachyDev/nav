@@ -240,7 +240,9 @@ Responsabilité actuelle :
 - rasterisation d'un caractère en masque de couverture 8 bits, avec offset
   horizontal et distance au-dessus de la ligne de base ;
 - partage du même moteur par `nav-layout` et `nav-paint` via `nav-engine::Page`
-  et la display list, afin que mesure et peinture ne divergent jamais.
+  et la display list, afin que mesure et peinture ne divergent jamais ;
+- police embarquée parsée une seule fois par processus et partagée via `Arc`,
+  pour que la création d'un `TextEngine` reste peu coûteuse.
 
 Limites volontaires : aucune mise en forme complexe (shaping), pas de bidi, pas
 de ligatures, pas de sélection de police par famille ; `font-weight` n'est pas
@@ -728,11 +730,16 @@ Tests prévus aux étapes suivantes :
 Un harnais `divan` vit dans `crates/nav-engine/benches/engine.rs` et se lance
 avec `cargo bench -p nav-engine`. Il mesure :
 
+- le parsing HTML, la cascade et le chargement complet `Page::load` ;
 - la largeur d'un paragraphe et la rasterisation d'un mot dans `nav-text` ;
 - la disposition de la page de démonstration avec les backends bitmap et
   TrueType ;
 - la construction de la display list ;
 - le rendu logiciel 800x600 et le pipeline complet `Page::render`.
+
+La CLI expose aussi `--timings` pour les phases chargement, layout et rendu. Le
+détail des commandes, l'interprétation des mesures et les limites de `perf` sont
+dans `docs/profiling.md`.
 
 Les golden tests servent de garde-fou fonctionnel ; les benchmarks servent de
 baseline indicative. Aucun seuil bloquant n'est imposé dans `check.sh`, les
