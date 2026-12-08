@@ -1224,3 +1224,31 @@ fn parses_flex_container_properties_without_inheriting_them() {
     );
     assert_eq!(style(&tree, child).align_items, AlignItems::Stretch);
 }
+
+#[test]
+fn parses_column_flex_directions() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let column = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column")],
+    );
+    let reverse = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column-reverse")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, column).display, Display::Flex);
+    assert_eq!(style(&tree, column).flex_direction, FlexDirection::Column);
+    assert_eq!(
+        style(&tree, reverse).flex_direction,
+        FlexDirection::ColumnReverse
+    );
+}

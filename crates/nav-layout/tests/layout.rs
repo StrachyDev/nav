@@ -205,6 +205,27 @@ fn centers_and_right_aligns_inline_text() {
 }
 
 #[test]
+fn centers_text_inside_an_offset_containing_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin-left:50px;width:100px;text-align:center")],
+    );
+    let contents = text(&mut document, container, "abc");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let width = 28.8;
+    assert!((text_box_x(&layout, contents) - (50.0 + (100.0 - width) / 2.0)).abs() < 0.01);
+}
+
+#[test]
 fn applies_box_sizing_to_width() {
     let mut document = Document::new();
     let root = document.root();
@@ -1570,4 +1591,135 @@ fn flex_row_uses_content_width_for_auto_items() {
         second_box.margin_box().x,
         first_box.margin_box().x + first_box.margin_box().width
     );
+}
+
+#[test]
+fn flex_column_stacks_and_centers_items() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;width:200px;height:100px;\
+             justify-content:center;align-items:center",
+        )],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:40px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:60px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(container_box.content().height, 100.0);
+    assert_eq!(first_box.content().x, 80.0);
+    assert_eq!(first_box.content().y, 40.0);
+    assert_eq!(second_box.content().x, 70.0);
+    assert_eq!(second_box.content().y, 50.0);
+}
+
+#[test]
+fn flex_column_stretches_auto_width_items() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column;width:120px")],
+    );
+    let first = element(&mut document, container, "div", &[("style", "height:10px")]);
+    let second = element(&mut document, container, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(container_box.content().height, 30.0);
+    assert_eq!(first_box.content().width, 120.0);
+    assert_eq!(second_box.content().width, 120.0);
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(second_box.content().y, 10.0);
+}
+
+#[test]
+fn flex_column_reverse_starts_at_the_bottom() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column-reverse;width:100px;height:100px",
+        )],
+    );
+    let first = element(&mut document, container, "div", &[("style", "height:20px")]);
+    let second = element(&mut document, container, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().y, 80.0);
+    assert_eq!(second_box.content().y, 60.0);
+}
+
+#[test]
+fn column_flex_uses_its_widest_child_for_shrink_to_fit() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let inline = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:inline-block")],
+    );
+    let column = element(
+        &mut document,
+        inline,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;align-items:flex-start",
+        )],
+    );
+    let first = element(&mut document, column, "div", &[]);
+    let second = element(&mut document, column, "div", &[]);
+    text(&mut document, first, "abc");
+    text(&mut document, second, "abcdefgh");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let inline_box = find_box_for_node(&layout, inline).expect("inline");
+
+    // "abcdefgh" is 8 * 16 * 0.6 = 76.8 px; a row would sum both children.
+    assert!((inline_box.content().width - 76.8).abs() < 0.01);
 }

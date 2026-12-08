@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Nav flexbox smoke test</title>
+<style>
+    body {
+        margin: 16px;
+        color: #202020;
+        background-color: #f4f4f4;
+        font-family: sans-serif;
+        font-size: 16px;
+    }
+
+    h1 {
+        margin: 0 0 8px 0;
+        font-size: 24px;
+    }
+
+    h2 {
+        margin: 20px 0 6px 0;
+        font-size: 16px;
+        color: #555555;
+    }
+
+    p {
+        margin: 0 0 8px 0;
+    }
+
+    .section {
+        margin-bottom: 20px;
+    }
+
+    .row {
+        display: flex;
+        height: 80px;
+        margin-bottom: 8px;
+        padding: 6px;
+        background-color: #ffffff;
+        border: 1px solid #cccccc;
+    }
+
+    .column {
+        display: flex;
+        flex-direction: column;
+        margin-bottom: 8px;
+        padding: 6px;
+        background-color: #ffffff;
+        border: 1px solid #cccccc;
+    }
+
+    .box {
+        width: 64px;
+        height: 48px;
+        padding: 4px;
+        background-color: #d7e8ff;
+        border: 1px solid #6b9bd2;
+        color: #123456;
+        text-align: center;
+    }
+
+    .wide {
+        width: 96px;
+    }
+
+    .tall {
+        height: 64px;
+    }
+
+    .start {
+        justify-content: flex-start;
+    }
+
+    .center {
+        justify-content: center;
+    }
+
+    .end {
+        justify-content: flex-end;
+    }
+
+    .between {
+        justify-content: space-between;
+    }
+
+    .around {
+        justify-content: space-around;
+    }
+
+    .evenly {
+        justify-content: space-evenly;
+    }
+
+    .align-center {
+        align-items: center;
+    }
+
+    .align-end {
+        align-items: flex-end;
+    }
+
+    .reverse {
+        flex-direction: row-reverse;
+    }
+
+    .stack {
+        width: 220px;
+        height: 180px;
+    }
+
+    .stack .box {
+        width: auto;
+        height: 32px;
+    }
+
+    .stack-center {
+        justify-content: center;
+        align-items: center;
+    }
+
+    .stack-reverse {
+        flex-direction: column-reverse;
+        justify-content: flex-start;
+    }
+</style>
+</head>
+<body>
+<h1>Nav flexbox smoke test</h1>
+<p>Une seule ligne, directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, sans grow ni wrap.</p>
+
+<div class="section">
+    <h2>row / flex-start</h2>
+    <div class="row start">
+        <div class="box">1</div>
+        <div class="box">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / space-between</h2>
+    <div class="row between">
+        <div class="box">1</div>
+        <div class="box">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / space-around + align-items: center</h2>
+    <div class="row around align-center">
+        <div class="box">1</div>
+        <div class="box tall">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row / space-evenly + align-items: flex-end</h2>
+    <div class="row evenly align-end">
+        <div class="box">1</div>
+        <div class="box tall">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row-reverse / flex-start</h2>
+    <div class="row reverse start">
+        <div class="box">1</div>
+        <div class="box wide">2</div>
+        <div class="box">3</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>column / stretch par défaut</h2>
+    <div class="column stack">
+        <div class="box">premier</div>
+        <div class="box">deuxième</div>
+        <div class="box">troisième</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>column / center + align-items: center</h2>
+    <div class="column stack stack-center">
+        <div class="box wide">centré</div>
+        <div class="box">aussi centré</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>column-reverse / flex-start</h2>
+    <div class="column stack stack-reverse">
+        <div class="box">premier</div>
+        <div class="box">deuxième</div>
+        <div class="box">troisième</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>row imbriquée dans une colonne</h2>
+    <div class="column" style="width: 300px">
+        <div class="box" style="width: auto">en-tête de colonne</div>
+        <div class="row between" style="width: auto; height: 64px">
+            <div class="box">A</div>
+            <div class="box">B</div>
+            <div class="box">C</div>
+        </div>
+    </div>
+</div>
+</body>
+</html>

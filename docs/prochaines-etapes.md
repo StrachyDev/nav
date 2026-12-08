@@ -11,12 +11,12 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align/flex-direction/justify-content/align-items`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex sur une ligne horizontale (`row`/`row-reverse`), marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex sur une seule ligne (`row`/`row-reverse`/`column`/`column-reverse`), marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical.
-- Page de démo : `examples/demo.html`.
+- Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
 
@@ -102,16 +102,17 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- Flexbox : colonnes, `flex-wrap`, `flex-grow`/`flex-shrink`, puis positionnement, puis grid minimal.
+- Flexbox : `flex-wrap`, `flex-grow`/`flex-shrink`, puis positionnement, puis grid minimal.
 
 Fait :
-- flexbox de base : conteneurs `display: flex` sur une ligne horizontale,
-  `flex-direction: row | row-reverse`, `justify-content` (`flex-start`,
-  `flex-end`, `center`, `space-between`, `space-around`, `space-evenly`) et
-  `align-items` (`flex-start`, `flex-end`, `center`, `stretch`) ; les items
-  utilisent leur largeur explicite ou leur largeur max-content, les marges
-  automatiques sont ramenées à zéro et les nœuds texte blancs isolés sont
-  ignorés ;
+- flexbox : conteneurs `display: flex` sur une seule ligne,
+  `flex-direction: row | row-reverse | column | column-reverse`,
+  `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
+  `space-around`, `space-evenly`) et `align-items` (`flex-start`, `flex-end`,
+  `center`, `stretch`) ; les items utilisent leur taille explicite ou
+  max-content, `stretch` étire la dimension transversale automatique, les
+  marges automatiques sont ramenées à zéro et les nœuds texte blancs isolés
+  sont ignorés ;
 - blocs `@media` : types `screen`/`all` (et `print` ignoré), conditions
   `min-width`/`max-width` en pixels, listes de requêtes et imbrication ;
   évalués par `StyleTree::compute_with_viewport`, avec 800 px par défaut ;
@@ -242,9 +243,9 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Pas de margin collapsing, floats, grid, positionnement.
-- Flexbox limité à une ligne horizontale (`row`/`row-reverse`) : pas de
-  `flex-grow`/`flex-shrink`, `flex-wrap`, `gap`, `order`, `align-self` ni
-  direction en colonne ; `justify-content` répartit l'espace libre mais les
+- Flexbox limité à une seule ligne (`row`/`row-reverse`/`column`/`column-reverse`) :
+  pas de `flex-grow`/`flex-shrink`, `flex-wrap`, `gap`, `order` ni
+  `align-self` ; `justify-content` répartit l'espace libre mais les
   items ne se compriment pas quand ils débordent.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.

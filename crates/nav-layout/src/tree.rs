@@ -859,13 +859,12 @@ impl LayoutTree {
         }
     }
 
-    /// Lays out a block-level flex container as a single flex line along the
-    /// horizontal main axis.
+    /// Lays out a block-level flex container as a single flex line.
     ///
     /// Items keep their intrinsic main size: there is no `flex-grow` or
     /// `flex-shrink` yet, and wrapping is not supported. `justify-content`
     /// distributes the remaining space and `align-items` positions each item on
-    /// the cross axis.
+    /// the cross axis. Both the row and column directions are supported.
     fn layout_flex_children(&mut self, box_id: BoxId) {
         let (style, mut children, content) = {
             let b = &self.boxes[box_id.index()];
@@ -874,21 +873,47 @@ impl LayoutTree {
         // White-space-only anonymous flex items are not rendered.
         children.retain(|child| !self.is_collapsible_space(*child));
         let container_width = content.width;
+        let is_row = matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let reverse = matches!(
+            style.flex_direction,
+            FlexDirection::RowReverse | FlexDirection::ColumnReverse
+        );
+        let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
 
         let mut items = Vec::with_capacity(children.len());
         for &child in &children {
-            items.push(self.layout_flex_item(child, content));
+            items.push(self.layout_flex_item(child, content, stretch_width));
         }
 
         let max_outer_height = items
             .iter()
             .map(|item| item.outer_height)
             .fold(0.0, f32::max);
-        let cross_size = flex_container_height(&style, max_outer_height);
+        let total_main: f32 = if is_row {
+            items.iter().map(|item| item.outer_width).sum()
+        } else {
+            items.iter().map(|item| item.outer_height).sum()
+        };
+        let (cross_size, container_height) = if is_row {
+            let cross_size = flex_container_height(&style, max_outer_height);
+            (cross_size, cross_size)
+        } else {
+            (container_width, flex_container_height(&style, total_main))
+        };
+        let main_size = if is_row {
+            container_width
+        } else {
+            container_height
+        };
+        let free = (main_size - total_main).max(0.0);
 
-        // `stretch` grows items with an automatic height to the line's cross
-        // size. Replaced boxes and text keep their own height.
-        if style.align_items == AlignItems::Stretch {
+        // `stretch` grows row items with an automatic height to the line's
+        // cross size. Replaced boxes and text keep their own height. Column
+        // items are stretched horizontally while they are laid out.
+        if is_row && style.align_items == AlignItems::Stretch {
             for item in &items {
                 if !item.has_auto_height || item.replaced || item.text {
                     continue;
@@ -902,40 +927,68 @@ impl LayoutTree {
             }
         }
 
-        let total_width: f32 = items.iter().map(|item| item.outer_width).sum();
-        let free = (container_width - total_width).max(0.0);
         let (start, gap) = justify_offsets(style.justify_content, free, items.len());
-        let reverse = style.flex_direction == FlexDirection::RowReverse;
 
-        let mut cursor = content.x + start;
-        let mut reverse_cursor = content.x + container_width - start;
-        for item in &items {
-            let margin_box = self.boxes[item.id.index()].margin_box();
-            let cross_offset = match style.align_items {
-                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::FlexEnd => cross_size - margin_box.height,
-                AlignItems::Center => (cross_size - margin_box.height) / 2.0,
-            };
-            let main_x = if reverse {
-                reverse_cursor - item.outer_width
-            } else {
-                cursor
-            };
-            let dx = main_x - margin_box.x;
-            let dy = content.y + cross_offset - margin_box.y;
-            self.translate_subtree_by(item.id, dx, dy);
-            if reverse {
-                reverse_cursor -= item.outer_width + gap;
-            } else {
-                cursor += item.outer_width + gap;
+        if is_row {
+            let mut cursor = content.x + start;
+            let mut reverse_cursor = content.x + container_width - start;
+            for item in &items {
+                let margin_box = self.boxes[item.id.index()].margin_box();
+                let cross_offset = match style.align_items {
+                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                    AlignItems::FlexEnd => cross_size - margin_box.height,
+                    AlignItems::Center => (cross_size - margin_box.height) / 2.0,
+                };
+                let main_x = if reverse {
+                    reverse_cursor - item.outer_width
+                } else {
+                    cursor
+                };
+                let dx = main_x - margin_box.x;
+                let dy = content.y + cross_offset - margin_box.y;
+                self.translate_subtree_by(item.id, dx, dy);
+                if reverse {
+                    reverse_cursor -= item.outer_width + gap;
+                } else {
+                    cursor += item.outer_width + gap;
+                }
+            }
+        } else {
+            let mut cursor = content.y + start;
+            let mut reverse_cursor = content.y + container_height - start;
+            for item in &items {
+                let margin_box = self.boxes[item.id.index()].margin_box();
+                let cross_offset = match style.align_items {
+                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                    AlignItems::FlexEnd => container_width - margin_box.width,
+                    AlignItems::Center => (container_width - margin_box.width) / 2.0,
+                };
+                let main_y = if reverse {
+                    reverse_cursor - item.outer_height
+                } else {
+                    cursor
+                };
+                let dx = content.x + cross_offset - margin_box.x;
+                let dy = main_y - margin_box.y;
+                self.translate_subtree_by(item.id, dx, dy);
+                if reverse {
+                    reverse_cursor -= item.outer_height + gap;
+                } else {
+                    cursor += item.outer_height + gap;
+                }
             }
         }
 
-        self.boxes[box_id.index()].content.height = cross_size;
+        self.boxes[box_id.index()].content.height = container_height;
         self.boxes[box_id.index()].children = children;
     }
 
-    fn layout_flex_item(&mut self, box_id: BoxId, container: Rect) -> FlexItem {
+    fn layout_flex_item(
+        &mut self,
+        box_id: BoxId,
+        container: Rect,
+        stretch_width: bool,
+    ) -> FlexItem {
         let (style, kind, children) = {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.kind.clone(), b.children.clone())
@@ -964,7 +1017,8 @@ impl LayoutTree {
         } else {
             let preferred = self.max_content_width(&children);
             let available = (container.width - edges.horizontal()).max(0.0);
-            let width = resolve_content_width(&style, container.width, available, preferred);
+            let auto_width = if stretch_width { available } else { preferred };
+            let width = resolve_content_width(&style, container.width, available, auto_width);
             {
                 let b = &mut self.boxes[box_id.index()];
                 b.content.x =
@@ -1037,7 +1091,7 @@ impl LayoutTree {
         for (&line, &(left, right)) in &lines {
             let offset = match text_align {
                 TextAlign::Left => 0.0,
-                TextAlign::Center => (start_x + max_width - left - right) / 2.0,
+                TextAlign::Center => (2.0 * start_x + max_width - left - right) / 2.0,
                 TextAlign::Right => start_x + max_width - right,
             };
             offsets.insert(line, offset);
@@ -1485,11 +1539,23 @@ impl LayoutTree {
                     max_line = max_line.max(self.max_content_width(&b.children) + extras);
                 }
                 BoxKind::Flex => {
+                    let is_row = matches!(
+                        b.style.flex_direction,
+                        FlexDirection::Row | FlexDirection::RowReverse
+                    );
                     let mut inner = 0.0;
                     for &child in &b.children {
+                        if self.is_collapsible_space(child) {
+                            continue;
+                        }
                         let child_box = &self.boxes[child.index()];
                         let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
-                        inner += self.preferred_content_width(child) + child_extras;
+                        let child_width = self.preferred_content_width(child) + child_extras;
+                        if is_row {
+                            inner += child_width;
+                        } else {
+                            inner = inner.max(child_width);
+                        }
                     }
                     max_line = max_line.max(inner + extras);
                 }

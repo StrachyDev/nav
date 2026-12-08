@@ -1134,6 +1134,8 @@ fn parse_flex_direction(input: &mut Parser<'_>) -> Result<FlexDirection, ParseEr
     match name.as_str() {
         "row" => Ok(FlexDirection::Row),
         "row-reverse" => Ok(FlexDirection::RowReverse),
+        "column" => Ok(FlexDirection::Column),
+        "column-reverse" => Ok(FlexDirection::ColumnReverse),
         _ => Err(ParseError::unexpected_token()),
     }
 }

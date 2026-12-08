@@ -69,6 +69,8 @@ pub enum Display {
 pub enum FlexDirection {
     Row,
     RowReverse,
+    Column,
+    ColumnReverse,
 }
 
 /// How a flex container distributes free space along its main axis.
