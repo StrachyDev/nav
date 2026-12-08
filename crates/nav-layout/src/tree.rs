@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nav_css::{
-    AlignItems, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
+    AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
     JustifyContent, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
@@ -252,6 +252,7 @@ struct FlexItem {
     text: bool,
     grow: f32,
     shrink: f32,
+    align_self: AlignSelf,
 }
 
 /// Partitions flex items into lines along the main axis.
@@ -974,8 +975,9 @@ impl LayoutTree {
     /// free space of each line and `flex-shrink` reduces overflowing items
     /// before placement. `flex-wrap` partitions items into lines when the main
     /// size is definite, `gap` spaces items and lines, `justify-content`
-    /// distributes the remaining space in each line, and `align-items` positions
-    /// items on the cross axis. Both the row and column directions are supported.
+    /// distributes the remaining space in each line, and `align-items` or
+    /// `align-self` positions items on the cross axis. Both the row and column
+    /// directions are supported.
     /// Flex lines are stretched to fill the container's cross size,
     /// approximating `align-content: stretch`.
     fn layout_flex_children(&mut self, box_id: BoxId) {
@@ -1000,7 +1002,6 @@ impl LayoutTree {
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
         let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
-        let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
         let main_gap = if is_row {
             style.column_gap
         } else {
@@ -1014,7 +1015,12 @@ impl LayoutTree {
 
         let mut items = Vec::with_capacity(children.len());
         for &child in &children {
-            items.push(self.layout_flex_item(child, content, stretch_width, None, is_row));
+            let align = self.boxes[child.index()]
+                .style
+                .align_self
+                .resolve(style.align_items);
+            let stretch = !is_row && align == AlignItems::Stretch;
+            items.push(self.layout_flex_item(child, content, stretch, None, is_row));
         }
 
         let total_main: f32 = if is_row {
@@ -1090,11 +1096,15 @@ impl LayoutTree {
         // `stretch` grows row items with an automatic height to their line's
         // cross size. Replaced boxes and text keep their own height. Column
         // items are stretched horizontally while they are laid out.
-        if is_row && style.align_items == AlignItems::Stretch {
+        if is_row {
             for (line, &cross_size) in lines.iter().zip(&line_cross) {
                 for &index in line {
                     let item = &items[index];
-                    if !item.has_auto_height || item.replaced || item.text {
+                    if !item.has_auto_height
+                        || item.replaced
+                        || item.text
+                        || item.align_self.resolve(style.align_items) != AlignItems::Stretch
+                    {
                         continue;
                     }
                     let b = &mut self.boxes[item.id.index()];
@@ -1152,7 +1162,8 @@ impl LayoutTree {
                 for &index in line {
                     let item = &items[index];
                     let margin_box = self.boxes[item.id.index()].margin_box();
-                    let cross_offset = match style.align_items {
+                    let align = item.align_self.resolve(style.align_items);
+                    let cross_offset = match align {
                         AlignItems::FlexStart | AlignItems::Stretch => 0.0,
                         AlignItems::FlexEnd => cross_size - margin_box.height,
                         AlignItems::Center => (cross_size - margin_box.height) / 2.0,
@@ -1177,7 +1188,8 @@ impl LayoutTree {
                 for &index in line {
                     let item = &items[index];
                     let margin_box = self.boxes[item.id.index()].margin_box();
-                    let cross_offset = match style.align_items {
+                    let align = item.align_self.resolve(style.align_items);
+                    let cross_offset = match align {
                         AlignItems::FlexStart | AlignItems::Stretch => 0.0,
                         AlignItems::FlexEnd => cross_size - margin_box.width,
                         AlignItems::Center => (cross_size - margin_box.width) / 2.0,
@@ -1225,7 +1237,6 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.content)
         };
-        let stretch_width = !is_row && style.align_items == AlignItems::Stretch;
         let main_gap = if is_row {
             style.column_gap
         } else {
@@ -1273,10 +1284,12 @@ impl LayoutTree {
                 })
                 .collect();
             for (index, target) in targets {
+                let stretch = !is_row
+                    && items[index].align_self.resolve(style.align_items) == AlignItems::Stretch;
                 items[index] = self.layout_flex_item(
                     items[index].id,
                     container,
-                    stretch_width,
+                    stretch,
                     Some(target),
                     is_row,
                 );
@@ -1409,6 +1422,7 @@ impl LayoutTree {
             text,
             grow: style.flex_grow,
             shrink: style.flex_shrink,
+            align_self: style.align_self,
         }
     }
 

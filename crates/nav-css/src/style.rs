@@ -119,6 +119,31 @@ pub enum AlignItems {
     Stretch,
 }
 
+/// The cross-axis alignment of a single flex item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlignSelf {
+    /// Defer to the container's `align-items`.
+    #[default]
+    Auto,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Stretch,
+}
+
+impl AlignSelf {
+    /// Resolves `auto` against the container's `align-items`.
+    pub fn resolve(self, container: AlignItems) -> AlignItems {
+        match self {
+            Self::Auto => container,
+            Self::FlexStart => AlignItems::FlexStart,
+            Self::FlexEnd => AlignItems::FlexEnd,
+            Self::Center => AlignItems::Center,
+            Self::Stretch => AlignItems::Stretch,
+        }
+    }
+}
+
 /// The weight of a font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontWeight {
@@ -411,6 +436,7 @@ pub struct ComputedStyle {
     pub column_gap: f32,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
+    pub align_self: AlignSelf,
     pub(crate) custom_properties: Arc<HashMap<String, String>>,
 }
 
@@ -451,6 +477,7 @@ impl ComputedStyle {
             column_gap: 0.0,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
             custom_properties: Arc::new(HashMap::new()),
         }
     }
@@ -491,6 +518,7 @@ impl ComputedStyle {
             column_gap: 0.0,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
             custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
@@ -564,6 +592,7 @@ impl ComputedStyle {
             Declaration::ColumnGap(value) => self.column_gap = *value,
             Declaration::JustifyContent(value) => self.justify_content = *value,
             Declaration::AlignItems(value) => self.align_items = *value,
+            Declaration::AlignSelf(value) => self.align_self = *value,
             Declaration::Custom { name, value } => {
                 Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
             }
@@ -633,6 +662,7 @@ pub(crate) enum Declaration {
     ColumnGap(f32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
+    AlignSelf(AlignSelf),
     Custom {
         name: String,
         value: String,

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    AlignItems, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
     FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue, Margins,
     Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
     stylesheets_from_document,
@@ -1330,4 +1330,38 @@ fn parses_column_flex_directions() {
         style(&tree, reverse).flex_direction,
         FlexDirection::ColumnReverse
     );
+}
+
+#[test]
+fn parses_align_self_without_inheriting_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;align-items:flex-start")],
+    );
+    let centered = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "align-self:center")],
+    );
+    let grandchild = element(&mut document, centered, "span", &[]);
+    let automatic = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "align-self:auto")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, container).align_items, AlignItems::FlexStart);
+    assert_eq!(style(&tree, container).align_self, AlignSelf::Auto);
+    assert_eq!(style(&tree, centered).align_self, AlignSelf::Center);
+    assert_eq!(style(&tree, grandchild).align_self, AlignSelf::Auto);
+    assert_eq!(style(&tree, automatic).align_self, AlignSelf::Auto);
 }

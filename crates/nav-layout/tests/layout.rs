@@ -2355,3 +2355,136 @@ fn flex_column_applies_a_row_gap() {
     assert_eq!(first_box.content().y, 0.0);
     assert_eq!(second_box.content().y, 15.0);
 }
+
+#[test]
+fn flex_row_align_self_overrides_align_items() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;width:150px;height:60px;align-items:flex-start",
+        )],
+    );
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:20px;height:20px;align-self:center")],
+    );
+    let second = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:20px;height:40px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(first_box.content().y, 20.0);
+    assert_eq!(second_box.content().y, 0.0);
+}
+
+#[test]
+fn flex_row_align_self_stretch_overrides_align_items() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;width:100px;height:60px;align-items:center",
+        )],
+    );
+    let child = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:20px;align-self:stretch")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let child_box = find_box_for_node(&layout, child).expect("child");
+
+    assert_eq!(child_box.content().height, 60.0);
+}
+
+#[test]
+fn flex_column_align_self_stretch_overrides_align_items() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;width:120px;align-items:flex-start",
+        )],
+    );
+    let stretched = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "align-self:stretch")],
+    );
+    let kept = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:30px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let stretched_box = find_box_for_node(&layout, stretched).expect("stretched");
+    let kept_box = find_box_for_node(&layout, kept).expect("kept");
+
+    assert_eq!(stretched_box.content().width, 120.0);
+    assert_eq!(kept_box.content().width, 30.0);
+}
+
+#[test]
+fn flex_column_align_self_end_avoids_stretching() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;width:120px;align-items:stretch",
+        )],
+    );
+    let child = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "width:40px;height:10px;align-self:flex-end")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let child_box = find_box_for_node(&layout, child).expect("child");
+
+    assert_eq!(child_box.content().width, 40.0);
+    assert_eq!(child_box.content().x, 80.0);
+}

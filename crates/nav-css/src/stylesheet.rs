@@ -13,7 +13,7 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    AlignItems, BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges,
     FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent, LineHeightSpec, MarginValue,
     Margins, Overflow, Position, TextAlign, VerticalAlign, WhiteSpace,
 };
@@ -738,6 +738,8 @@ fn parse_declaration(
         vec![Declaration::JustifyContent(parse_justify_content(input)?)]
     } else if name.eq_ignore_ascii_case("align-items") {
         vec![Declaration::AlignItems(parse_align_items(input)?)]
+    } else if name.eq_ignore_ascii_case("align-self") {
+        vec![Declaration::AlignSelf(parse_align_self(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -1230,6 +1232,18 @@ fn parse_align_items(input: &mut Parser<'_>) -> Result<AlignItems, ParseError<()
         "flex-end" | "end" => Ok(AlignItems::FlexEnd),
         "center" => Ok(AlignItems::Center),
         "stretch" => Ok(AlignItems::Stretch),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_align_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "auto" => Ok(AlignSelf::Auto),
+        "flex-start" | "start" => Ok(AlignSelf::FlexStart),
+        "flex-end" | "end" => Ok(AlignSelf::FlexEnd),
+        "center" => Ok(AlignSelf::Center),
+        "stretch" => Ok(AlignSelf::Stretch),
         _ => Err(ParseError::unexpected_token()),
     }
 }
