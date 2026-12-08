@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges, FontWeight,
-    LineHeight, MarginValue, Margins, Overflow, StyleSheet, StyleTree, TextAlign, VerticalAlign,
-    WhiteSpace, stylesheets_from_document,
+    AlignItems, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
+    FlexDirection, FontWeight, JustifyContent, LineHeight, MarginValue, Margins, Overflow,
+    StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1188,4 +1188,39 @@ fn parses_vertical_align_without_inheriting_it() {
         style(&tree, raised).vertical_align,
         VerticalAlign::Length(4.0)
     );
+}
+
+#[test]
+fn parses_flex_container_properties_without_inheriting_them() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:row-reverse;\
+             justify-content:space-between;align-items:center",
+        )],
+    );
+    let child = element(&mut document, flex, "span", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, flex).display, Display::Flex);
+    assert_eq!(style(&tree, flex).flex_direction, FlexDirection::RowReverse);
+    assert_eq!(
+        style(&tree, flex).justify_content,
+        JustifyContent::SpaceBetween
+    );
+    assert_eq!(style(&tree, flex).align_items, AlignItems::Center);
+
+    assert_eq!(style(&tree, child).flex_direction, FlexDirection::Row);
+    assert_eq!(
+        style(&tree, child).justify_content,
+        JustifyContent::FlexStart
+    );
+    assert_eq!(style(&tree, child).align_items, AlignItems::Stretch);
 }

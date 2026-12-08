@@ -13,9 +13,9 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges, FontSizeSpec,
-    FontWeight, LineHeightSpec, MarginValue, Margins, Overflow, TextAlign, VerticalAlign,
-    WhiteSpace,
+    AlignItems, BorderStyle, BoxSizing, Color, Declaration, Dimension, Display, Edges,
+    FlexDirection, FontSizeSpec, FontWeight, JustifyContent, LineHeightSpec, MarginValue, Margins,
+    Overflow, TextAlign, VerticalAlign, WhiteSpace,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -709,6 +709,12 @@ fn parse_declaration(
         vec![Declaration::WhiteSpace(parse_white_space(input)?)]
     } else if name.eq_ignore_ascii_case("vertical-align") {
         vec![Declaration::VerticalAlign(parse_vertical_align(input)?)]
+    } else if name.eq_ignore_ascii_case("flex-direction") {
+        vec![Declaration::FlexDirection(parse_flex_direction(input)?)]
+    } else if name.eq_ignore_ascii_case("justify-content") {
+        vec![Declaration::JustifyContent(parse_justify_content(input)?)]
+    } else if name.eq_ignore_ascii_case("align-items") {
+        vec![Declaration::AlignItems(parse_align_items(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -727,6 +733,8 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::Inline)
     } else if value.eq_ignore_ascii_case("inline-block") {
         Ok(Display::InlineBlock)
+    } else if value.eq_ignore_ascii_case("flex") {
+        Ok(Display::Flex)
     } else {
         Err(ParseError::unexpected_token())
     }
@@ -1119,4 +1127,37 @@ fn parse_vertical_align(input: &mut Parser<'_>) -> Result<VerticalAlign, ParseEr
         };
     }
     Ok(VerticalAlign::Length(parse_length(input)?))
+}
+
+fn parse_flex_direction(input: &mut Parser<'_>) -> Result<FlexDirection, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "row" => Ok(FlexDirection::Row),
+        "row-reverse" => Ok(FlexDirection::RowReverse),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_justify_content(input: &mut Parser<'_>) -> Result<JustifyContent, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "flex-start" | "start" | "left" => Ok(JustifyContent::FlexStart),
+        "flex-end" | "end" | "right" => Ok(JustifyContent::FlexEnd),
+        "center" => Ok(JustifyContent::Center),
+        "space-between" => Ok(JustifyContent::SpaceBetween),
+        "space-around" => Ok(JustifyContent::SpaceAround),
+        "space-evenly" => Ok(JustifyContent::SpaceEvenly),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_align_items(input: &mut Parser<'_>) -> Result<AlignItems, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "flex-start" | "start" => Ok(AlignItems::FlexStart),
+        "flex-end" | "end" => Ok(AlignItems::FlexEnd),
+        "center" => Ok(AlignItems::Center),
+        "stretch" => Ok(AlignItems::Stretch),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }

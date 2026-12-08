@@ -269,6 +269,13 @@ Responsabilité actuelle :
 - `display: inline-block` : boîte atomique au niveau inline, contenu disposé
   comme un conteneur bloc, largeur explicite ou approximation shrink-to-fit
   bornée à l'espace disponible ;
+- conteneurs `display: flex` sur une seule ligne horizontale :
+  `flex-direction: row | row-reverse`, `justify-content`
+  (`flex-start`, `flex-end`, `center`, `space-between`, `space-around`,
+  `space-evenly`) et `align-items`
+  (`flex-start`, `flex-end`, `center`, `stretch`) ; les items conservent leur
+  largeur explicite ou leur largeur max-content, et les espaces blancs isolés
+  ne deviennent pas des items ;
 - marges automatiques horizontales : l'espace libre est réparti entre les côtés
   `auto` (centrage quand les deux le sont), y compris après une limitation par
   `max-width` ; les marges automatiques verticales valent zéro dans le flux
@@ -282,10 +289,12 @@ Responsabilité actuelle :
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
 Limites volontaires : pas de margin collapsing, pas de positionnement, pas de
-flottants, pas de flex/grid, pas de shaping/bidi du texte, pas de fond inline
+flottants, pas de grid, pas de shaping/bidi du texte, pas de fond inline
 répété par ligne, pas de style de bordure autre que `solid`, et `text-align` ne
 déplace pas encore une boîte `inline-block` comme un tout (son contenu interne
-n'est pas ré-aligné avec elle).
+n'est pas ré-aligné avec elle). Flexbox se limite à une ligne horizontale :
+pas de `flex-grow`/`flex-shrink`, `flex-wrap`, `gap`, `order`, `align-self` ni
+direction en colonne.
 
 ### `nav-paint`
 
@@ -581,11 +590,12 @@ pub struct LayoutBox {
 }
 ```
 
-`BoxKind` distingue bloc, bloc anonyme, inline, texte, saut de ligne explicite et
-image remplacée. Les rectangles de contenu, de bordure et de marge sont exposés
-par des accesseurs ; la disposition utilise des pixels logiques en `f32`. Le
-facteur d'échelle sera appliqué au rendu. La disposition incrémentale et les
-invalidations fines viendront après une première implémentation correcte.
+`BoxKind` distingue bloc, bloc anonyme, inline, texte, saut de ligne explicite,
+conteneur flex et image remplacée. Les rectangles de contenu, de bordure et de
+marge sont exposés par des accesseurs ; la disposition utilise des pixels
+logiques en `f32`. Le facteur d'échelle sera appliqué au rendu. La disposition
+incrémentale et les invalidations fines viendront après une première
+implémentation correcte.
 
 ### Display list (implémentée dans `nav-paint`)
 

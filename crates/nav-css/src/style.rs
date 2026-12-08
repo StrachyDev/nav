@@ -60,6 +60,35 @@ pub enum Display {
     /// The element generates an inline-level block container whose contents
     /// are laid out in a block formatting context.
     InlineBlock,
+    /// The element generates a block-level flex container.
+    Flex,
+}
+
+/// The main-axis direction of a flex container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+}
+
+/// How a flex container distributes free space along its main axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifyContent {
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// How a flex container aligns items along its cross axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignItems {
+    FlexStart,
+    FlexEnd,
+    Center,
+    Stretch,
 }
 
 /// The weight of a font.
@@ -341,6 +370,9 @@ pub struct ComputedStyle {
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
     pub vertical_align: VerticalAlign,
+    pub flex_direction: FlexDirection,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
     pub(crate) custom_properties: Arc<HashMap<String, String>>,
 }
 
@@ -368,6 +400,9 @@ impl ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
             vertical_align: VerticalAlign::Baseline,
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
             custom_properties: Arc::new(HashMap::new()),
         }
     }
@@ -395,6 +430,9 @@ impl ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
             vertical_align: VerticalAlign::Baseline,
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
             custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
@@ -455,6 +493,9 @@ impl ComputedStyle {
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
             Declaration::VerticalAlign(value) => self.vertical_align = *value,
+            Declaration::FlexDirection(value) => self.flex_direction = *value,
+            Declaration::JustifyContent(value) => self.justify_content = *value,
+            Declaration::AlignItems(value) => self.align_items = *value,
             Declaration::Custom { name, value } => {
                 Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
             }
@@ -511,6 +552,9 @@ pub(crate) enum Declaration {
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),
     VerticalAlign(VerticalAlign),
+    FlexDirection(FlexDirection),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
     Custom {
         name: String,
         value: String,
