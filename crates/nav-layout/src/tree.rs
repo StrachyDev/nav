@@ -393,6 +393,20 @@ pub struct LayoutTree {
     root: Option<BoxId>,
     viewport_width: f32,
     text: Arc<TextEngine>,
+    /// Parent of each box, used to find the containing block of positioned
+    /// boxes.
+    parents: Vec<Option<BoxId>>,
+    /// Positioned boxes waiting to be laid out once the normal flow is known.
+    pending: Vec<PendingPositioned>,
+}
+
+/// A positioned box collected during normal flow.
+#[derive(Clone, Copy, Debug)]
+struct PendingPositioned {
+    id: BoxId,
+    /// Static position where the outline would have been in flow.
+    static_x: f32,
+    static_y: f32,
 }
 
 impl LayoutTree {
@@ -437,6 +451,8 @@ impl LayoutTree {
             root: None,
             viewport_width,
             text,
+            parents: Vec::new(),
+            pending: Vec::new(),
         };
 
         let Some(root_node) = document_root_element(document) else {
@@ -451,7 +467,10 @@ impl LayoutTree {
 
         let root_id = tree.build_box(document, styles, root_node, root_style.clone(), images);
         tree.root = Some(root_id);
+        tree.build_parent_map();
         tree.layout_root(viewport_width);
+        tree.flush_positioned();
+        tree.apply_relative_offsets();
         tree
     }
 
@@ -731,6 +750,7 @@ impl LayoutTree {
     fn layout_block_children(&mut self, box_id: BoxId) {
         let children = self.boxes[box_id.index()].children.clone();
         let content_x = self.boxes[box_id.index()].content.x;
+        let content_y = self.boxes[box_id.index()].content.y;
         let content_width = self.boxes[box_id.index()].content.width;
         let text_align = self.boxes[box_id.index()].style.text_align;
         let mut cursor_y = self.boxes[box_id.index()].content.y;
@@ -799,40 +819,103 @@ impl LayoutTree {
         let height = resolve_block_height(&b.style, auto_height);
         b.content.height = height;
         b.children = laid_out;
-        self.layout_out_of_flow_children(box_id, out_of_flow);
+        let static_x = b.content.x;
+        let static_y = content_y;
+        self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
     }
 
     fn is_out_of_flow(&self, box_id: BoxId) -> bool {
         self.boxes[box_id.index()].style.position.is_out_of_flow()
     }
 
-    /// Lays out positioned descendants after the normal flow of `parent`.
+    /// Records the parents of every box so positioned boxes can find their
+    /// containing block.
+    fn build_parent_map(&mut self) {
+        let mut parents = vec![None; self.boxes.len()];
+        let Some(root) = self.root else {
+            self.parents = parents;
+            return;
+        };
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            for &child in &self.boxes[id.index()].children {
+                parents[child.index()] = Some(id);
+                stack.push(child);
+            }
+        }
+        self.parents = parents;
+    }
+
+    /// Returns the containing block of an out-of-flow box.
     ///
-    /// Absolute boxes are resolved against the parent's content box. Fixed
-    /// boxes use the viewport width. Insets are intentionally simple: `top`
-    /// and `left` win over `bottom` and `right`, and a box with an automatic
-    /// inset keeps its static position.
-    fn layout_out_of_flow_children(&mut self, parent: BoxId, children: Vec<BoxId>) {
-        let parent_content = self.boxes[parent.index()].content;
-        let viewport_width = self.viewport_width;
-        for child in children {
-            let position = self.boxes[child.index()].style.position;
-            let containing = if position == Position::Fixed {
-                Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: viewport_width,
-                    height: 0.0,
-                }
-            } else {
-                parent_content
+    /// Absolute boxes resolve against the padding box of the nearest positioned
+    /// ancestor, falling back to the initial containing block (the viewport).
+    /// Fixed boxes always use the viewport.
+    fn containing_block_for(&self, box_id: BoxId) -> Rect {
+        if self.boxes[box_id.index()].style.position == Position::Fixed {
+            return Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.viewport_width,
+                height: 0.0,
             };
-            self.layout_out_of_flow_box(child, containing, parent_content.y);
-            self.boxes[parent.index()].children.push(child);
+        }
+        let mut ancestor = self.parents[box_id.index()];
+        while let Some(id) = ancestor {
+            let b = &self.boxes[id.index()];
+            if b.style.position.is_positioned() {
+                return b.padding_box();
+            }
+            ancestor = self.parents[id.index()];
+        }
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.viewport_width,
+            height: 0.0,
         }
     }
 
-    fn layout_out_of_flow_box(&mut self, box_id: BoxId, containing: Rect, static_y: f32) {
+    /// Keeps out-of-flow children in the tree and queues them for layout.
+    ///
+    /// Their containing block depends on the final size of positioned
+    /// ancestors, so they are laid out once the normal flow is complete.
+    fn defer_out_of_flow_children(
+        &mut self,
+        parent: BoxId,
+        children: Vec<BoxId>,
+        static_x: f32,
+        static_y: f32,
+    ) {
+        for child in children {
+            self.boxes[parent.index()].children.push(child);
+            self.pending.push(PendingPositioned {
+                id: child,
+                static_x,
+                static_y,
+            });
+        }
+    }
+
+    /// Lays out positioned boxes, including any positioned descendants they
+    /// introduce.
+    fn flush_positioned(&mut self) {
+        let mut index = 0;
+        while index < self.pending.len() {
+            let pending = self.pending[index];
+            index += 1;
+            let containing = self.containing_block_for(pending.id);
+            self.layout_out_of_flow_box(pending.id, containing, pending.static_x, pending.static_y);
+        }
+    }
+
+    fn layout_out_of_flow_box(
+        &mut self,
+        box_id: BoxId,
+        containing: Rect,
+        static_x: f32,
+        static_y: f32,
+    ) {
         self.layout_block(box_id, containing, static_y);
         let margin_box = self.boxes[box_id.index()].margin_box();
         let style = self.boxes[box_id.index()].style.clone();
@@ -840,17 +923,59 @@ impl LayoutTree {
             Some(left) => containing.x + left,
             None => match style.right.resolve(containing.width) {
                 Some(right) => containing.x + containing.width - right - margin_box.width,
-                None => margin_box.x,
+                None => static_x,
             },
         };
         let target_y = match style.top.resolve(containing.height.max(0.0)) {
             Some(top) => containing.y + top,
             None => match style.bottom.resolve(containing.height.max(0.0)) {
                 Some(bottom) => containing.y + containing.height - bottom - margin_box.height,
-                None => margin_box.y,
+                None => static_y,
             },
         };
         self.translate_subtree_by(box_id, target_x - margin_box.x, target_y - margin_box.y);
+    }
+
+    /// Applies the visual offsets of `position: relative` boxes.
+    ///
+    /// Relative offsets do not affect normal flow, so they run after layout.
+    /// Translating an ancestor also moves its descendants, which is why each
+    /// box only adds its own offset.
+    fn apply_relative_offsets(&mut self) {
+        if let Some(root) = self.root {
+            self.apply_relative_offsets_recursive(root);
+        }
+    }
+
+    fn apply_relative_offsets_recursive(&mut self, box_id: BoxId) {
+        let style = self.boxes[box_id.index()].style.clone();
+        if style.position == Position::Relative {
+            let (reference_width, reference_height) = self.parents[box_id.index()]
+                .map(|parent| {
+                    let content = self.boxes[parent.index()].content;
+                    (content.width, content.height)
+                })
+                .unwrap_or((self.viewport_width, 0.0));
+            let dx = match style.left.resolve(reference_width) {
+                Some(left) => left,
+                None => match style.right.resolve(reference_width) {
+                    Some(right) => -right,
+                    None => 0.0,
+                },
+            };
+            let dy = match style.top.resolve(reference_height) {
+                Some(top) => top,
+                None => match style.bottom.resolve(reference_height) {
+                    Some(bottom) => -bottom,
+                    None => 0.0,
+                },
+            };
+            self.translate_subtree_by(box_id, dx, dy);
+        }
+        let children = self.boxes[box_id.index()].children.clone();
+        for child in children {
+            self.apply_relative_offsets_recursive(child);
+        }
     }
 
     fn layout_inline_children(
@@ -1221,7 +1346,7 @@ impl LayoutTree {
 
         self.boxes[box_id.index()].content.height = container_height;
         self.boxes[box_id.index()].children = children;
-        self.layout_out_of_flow_children(box_id, out_of_flow);
+        self.defer_out_of_flow_children(box_id, out_of_flow, content.x, content.y);
     }
 
     /// Grows or shrinks the items of each flex line along the main axis.
@@ -1768,22 +1893,11 @@ impl LayoutTree {
                 out.push(box_id);
             }
             BoxKind::Block | BoxKind::Flex if self.is_out_of_flow(box_id) => {
-                let containing = if self.boxes[box_id.index()].style.position == Position::Fixed {
-                    Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: self.viewport_width,
-                        height: 0.0,
-                    }
-                } else {
-                    Rect {
-                        x: inline.start_x,
-                        y: inline.y,
-                        width: inline.max_width.max(0.0),
-                        height: 0.0,
-                    }
-                };
-                self.layout_out_of_flow_box(box_id, containing, inline.y);
+                self.pending.push(PendingPositioned {
+                    id: box_id,
+                    static_x: inline.start_x,
+                    static_y: inline.y,
+                });
                 out.push(box_id);
             }
             BoxKind::Block | BoxKind::Flex => {

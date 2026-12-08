@@ -288,8 +288,10 @@ Responsabilité actuelle :
   lignes sont étirées transversalement comme avec `align-content: stretch` ;
 - positionnement basique : les boîtes `absolute` et `fixed` sortent du flux et
   ne contribuent plus à la taille de leur parent ; une boîte absolue se résout
-  contre la boîte de contenu du parent direct, une boîte fixe contre le
-  viewport ; `top`/`left` priment sur `bottom`/`right` ;
+  contre la boîte de remplissage de l'ancêtre positionné le plus proche (ou le
+  viewport à défaut), une boîte fixe contre le viewport ; `top`/`left` priment
+  sur `bottom`/`right`, une boîte sans décalage garde sa position statique et
+  les décalages de `position: relative` sont appliqués après la disposition ;
 - marges automatiques horizontales : l'espace libre est réparti entre les côtés
   `auto` (centrage quand les deux le sont), y compris après une limitation par
   `max-width` ; les marges automatiques verticales valent zéro dans le flux
@@ -306,8 +308,10 @@ Limites volontaires : pas de margin collapsing, pas de flottants, pas de grid,
 pas de shaping/bidi du texte, pas de fond inline répété par ligne, pas de style
 de bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
-elle). Le positionnement ne choisit pas encore l'ancêtre positionné le plus
-proche comme bloc conteneur et ignore les décalages de `position: relative`.
+elle). Le positionnement résout les boîtes absolues contre l'ancêtre positionné
+le plus proche et applique les décalages de `position: relative` après coup,
+mais il ne calcule pas encore de taille shrink-to-fit pour une boîte
+positionnée, ni ne gère `z-index`.
 Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`, `gap` et `order`, mais pas le raccourci `flex`, `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
 
 ### `nav-paint`

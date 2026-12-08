@@ -11,7 +11,7 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/justify-content/align-items`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), positionnement absolu/fixe de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), positionnement absolu/fixe/relatif de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
@@ -121,8 +121,10 @@ Fait :
   ignorés ;
 - positionnement basique : `position: absolute | fixed` sort du flux et ne
   contribue plus à la taille du parent, avec `top`/`right`/`bottom`/`left` ;
-  les boîtes absolues se résolvent contre le parent direct, les boîtes fixes
-  contre le viewport ; `static` et `relative` restent dans le flux ;
+  les boîtes absolues se résolvent contre la boîte de remplissage de l'ancêtre
+  positionné le plus proche (ou le viewport à défaut), les boîtes fixes contre
+  le viewport ; `static` et `relative` restent dans le flux, et les décalages de
+  `relative` sont appliqués après la disposition ;
 - blocs `@media` : types `screen`/`all` (et `print` ignoré), conditions
   `min-width`/`max-width` en pixels, listes de requêtes et imbrication ;
   évalués par `StyleTree::compute_with_viewport`, avec 800 px par défaut ;
@@ -257,10 +259,11 @@ représenterait qu'environ 5 % de la frame actuelle.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
 - Clipping du viewport et `overflow: hidden` ; pas de barres de défilement (`scroll`/`auto` traités comme `hidden`).
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
-- Pas de margin collapsing, floats ni grid. Positionnement limité : bloc
-  conteneur = parent direct pour `absolute` (pas l'ancêtre positionné le plus
-  proche), viewport pour `fixed`, décalages de `relative` ignorés, pas de
-  `z-index` ni de taille shrink-to-fit pour une boîte positionnée.
+- Pas de margin collapsing, floats ni grid. Positionnement limité : les boîtes
+  absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes
+  fixes contre le viewport, les décalages de `relative` sont appliqués après la
+  disposition ; pas de `z-index` ni de taille shrink-to-fit pour une boîte
+  positionnée.
 - Flexbox : sous-ensemble volontairement partiel (pas de raccourci `flex`, ni
   `align-content`, ni alignement sur la ligne de base) ; `flex-grow` distribue
   l'espace libre, `flex-shrink` réduit les items qui débordent sans prise en

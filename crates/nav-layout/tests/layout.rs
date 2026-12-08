@@ -2598,3 +2598,121 @@ fn flex_row_negative_order_moves_the_item_first() {
     assert_eq!(second_box.content().x, 0.0);
     assert_eq!(first_box.content().x, 50.0);
 }
+
+#[test]
+fn absolute_boxes_use_the_nearest_positioned_ancestor() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:relative;width:200px;height:100px;margin-left:20px",
+        )],
+    );
+    let inner = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "width:100px;height:50px")],
+    );
+    let absolute = element(
+        &mut document,
+        inner,
+        "div",
+        &[(
+            "style",
+            "position:absolute;right:0;bottom:0;width:20px;height:20px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let absolute_box = find_box_for_node(&layout, absolute).expect("absolute");
+
+    assert_eq!(absolute_box.content().x, 200.0);
+    assert_eq!(absolute_box.content().y, 80.0);
+}
+
+#[test]
+fn absolute_boxes_fall_back_to_the_initial_containing_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:100px")]);
+    let absolute = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "position:absolute;right:10px;top:0;width:20px;height:20px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let absolute_box = find_box_for_node(&layout, absolute).expect("absolute");
+
+    assert_eq!(absolute_box.content().x, 770.0);
+}
+
+#[test]
+fn relative_offsets_do_not_affect_the_flow() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:100px")]);
+    let first = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "position:relative;top:10px;left:15px;width:20px;height:10px",
+        )],
+    );
+    let second = element(&mut document, container, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+
+    assert_eq!(container_box.content().height, 20.0);
+    assert_eq!(first_box.content().x, 15.0);
+    assert_eq!(first_box.content().y, 10.0);
+    assert_eq!(second_box.content().y, 10.0);
+}
+
+#[test]
+fn relative_offsets_accept_right_and_bottom() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:100px")]);
+    let child = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "position:relative;right:5px;bottom:3px;width:20px;height:10px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let child_box = find_box_for_node(&layout, child).expect("child");
+
+    assert_eq!(child_box.content().x, -5.0);
+    assert_eq!(child_box.content().y, -3.0);
+}

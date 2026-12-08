@@ -63,6 +63,12 @@ impl Position {
     pub fn is_out_of_flow(self) -> bool {
         matches!(self, Self::Absolute | Self::Fixed)
     }
+
+    /// Returns whether the box establishes a containing block for positioned
+    /// descendants.
+    pub fn is_positioned(self) -> bool {
+        !matches!(self, Self::Static)
+    }
 }
 
 /// The outer display type of an element.

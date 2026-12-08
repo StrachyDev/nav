@@ -176,11 +176,19 @@
         border: 1px solid #d2a24c;
         text-align: center;
     }
+
+    .shifted {
+        position: relative;
+        top: 6px;
+        left: 12px;
+        background-color: #c8f0c8;
+        border-color: #5aa35a;
+    }
 </style>
 </head>
 <body>
 <h1>Nav flexbox smoke test</h1>
-<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b>, <b>flex-grow</b>/<b>flex-shrink</b>, <b>gap</b>, <b>align-self</b>, <b>order</b> et positionnement absolu de base.</p>
+<p>Directions <b>row</b>/<b>row-reverse</b>/<b>column</b>/<b>column-reverse</b>, <b>flex-wrap</b>, <b>flex-grow</b>/<b>flex-shrink</b>, <b>gap</b>, <b>align-self</b>, <b>order</b> et positionnement absolu/relatif de base.</p>
 
 <div class="section">
     <h2>row / flex-start</h2>
@@ -323,6 +331,13 @@
     <h2>position: absolute</h2>
     <div class="position-box">
         <div class="badge">absolute</div>
+    </div>
+</div>
+
+<div class="section">
+    <h2>position: relative</h2>
+    <div class="position-box">
+        <div class="badge shifted" style="position: relative; top: 8px; left: 24px">relative</div>
     </div>
 </div>
 
