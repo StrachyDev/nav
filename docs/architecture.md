@@ -277,7 +277,9 @@ Responsabilité actuelle :
   boîtes `inline-block` (conteneur bloc au niveau inline, largeur
   shrink-to-fit quand elle est automatique) ;
 - calcul de la largeur disponible, des marges, des bordures et des remplissages ;
-- empilement vertical des blocs ;
+- empilement vertical des blocs avec effondrement des marges verticales
+  adjacentes : le plus grand positif et le plus petit négatif l'emportent, et
+  les marges d'un bloc vide sans bordure ni remplissage se traversent ;
 - mise en ligne du texte avec les avances et métriques fournies par
   `nav-text` : effondrement des espaces blancs, suppression des espaces en
   début/fin de ligne, césure caractère par caractère des mots trop longs et
@@ -339,9 +341,11 @@ Responsabilité actuelle :
   dimension est fixée, marges/bordures/remplissages usuels ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
-Limites volontaires : pas de margin collapsing, pas de flottants, pas de
-shaping/bidi du texte, pas de fond inline répété par ligne, pas de style de
-bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
+Limites volontaires : l'effondrement des marges couvre les frères adjacents et
+les blocs vides, mais pas encore les marges du parent avec son premier ou son
+dernier enfant ; pas de flottants, pas de shaping/bidi du texte, pas de fond
+inline répété par ligne, pas de style de bordure autre que `solid`, et
+`text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Grid reste minimal : pas de noms de lignes, `auto-fit` ne replie pas les
 pistes vides, le nombre de répétitions ne tient pas compte des pistes voisines,

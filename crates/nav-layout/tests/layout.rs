@@ -3588,3 +3588,74 @@ fn distributes_fractional_grid_rows_in_a_definite_height() {
         120.0
     );
 }
+
+#[test]
+fn collapses_adjacent_sibling_margins() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-bottom:20px")],
+    );
+    let second = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-top:30px;margin-bottom:20px")],
+    );
+    let third = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-top:-4px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    let third_box = find_box_for_node(&layout, third).expect("third box");
+    // Adjacent margins collapse to the larger one, not their sum.
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(second_box.content().y, 40.0);
+    // A negative margin reduces the collapsed gap: 20 + (-4) = 16.
+    assert_eq!(third_box.content().y, 66.0);
+}
+
+#[test]
+fn empties_collapse_their_own_margins_and_neighbours() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-bottom:5px")],
+    );
+    let empty = element(&mut document, body, "div", &[("style", "margin:20px 0")]);
+    let second = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-top:5px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let empty_box = find_box_for_node(&layout, empty).expect("empty box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    assert_eq!(empty_box.content().height, 0.0);
+    // 5, 20, 20 and 5 collapse into a single 20px gap.
+    assert_eq!(second_box.content().y, 30.0);
+    // The empty box does not advance the flow.
+    assert_eq!(second_box.content().y, first_box.content().height + 20.0);
+}

@@ -14,7 +14,7 @@ Le dépôt contient les **fondations techniques** du projet, pas encore un navig
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom`, validé sur le corpus `html5lib-tests` de construction d'arbre ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
 - mesure et rasterisation du texte partagées (`nav-text`) : police TrueType embarquée (DejaVu Sans), métriques communes à la disposition et à la peinture, fallback bitmap 5x7 déterministe ;
-- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, conteneurs flex et grid minimaux, images remplacées, marges et remplissages, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
+- disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, conteneurs flex et grid minimaux, images remplacées, marges et remplissages, effondrement des marges verticales adjacentes, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
 - display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond, coins arrondis simples, texte et images, export PPM ; `nav-engine` propage au canvas le fond CSS du document (fond de `html`, ou de `body` lorsque `html` est transparent) ;
 - orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
 - CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;

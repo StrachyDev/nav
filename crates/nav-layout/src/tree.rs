@@ -900,6 +900,12 @@ fn resolve_content_width(
     clamp_width(style, width, containing_width, extra)
 }
 
+/// Collapses two adjoining vertical margins as CSS does: the largest positive
+/// margin plus the smallest negative margin.
+fn collapse_margins(first: f32, second: f32) -> f32 {
+    first.max(second).max(0.0) + first.min(second).min(0.0)
+}
+
 /// Resolves the used content height once children have been laid out.
 fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
     let height = match style.height {
@@ -1368,6 +1374,10 @@ impl LayoutTree {
         let laid_out = if has_block {
             let mut laid_out = Vec::new();
             let mut inline_run = Vec::new();
+            // Collapsed margin accumulated since the last positioned border
+            // edge. Adjacent block-level margins (and the margins of empty
+            // blocks they pass through) collapse into this value.
+            let mut pending_margin = 0.0;
             for child in in_flow {
                 if !self.boxes[child.index()].is_block() {
                     inline_run.push(child);
@@ -1383,16 +1393,33 @@ impl LayoutTree {
                     );
                     laid_out.extend(fragments);
                     cursor_y = end_y;
+                    // A line box separates the margins on either side.
+                    pending_margin = 0.0;
                 }
+                let top_margin = self.boxes[child.index()].style.margin.top.px();
+                pending_margin = collapse_margins(pending_margin, top_margin);
+                // `layout_block` expects the top of the margin box and adds
+                // `margin.top` itself, so shift by the difference between the
+                // collapsed gap and the box's own top margin.
+                let child_y = cursor_y + pending_margin - top_margin;
                 let child_containing = Rect {
                     x: content_x,
-                    y: cursor_y,
+                    y: child_y,
                     width: content_width,
                     height: 0.0,
                 };
-                self.layout_block(child, child_containing, cursor_y);
-                let margin_box = self.boxes[child.index()].margin_box();
-                cursor_y = margin_box.y + margin_box.height;
+                self.layout_block(child, child_containing, child_y);
+                let bottom_margin = self.boxes[child.index()].style.margin.bottom.px();
+                if self.collapses_through_margins(child) {
+                    // The box has no height and no border or padding, so its
+                    // bottom margin joins the pending margin instead of
+                    // advancing the cursor.
+                    pending_margin = collapse_margins(pending_margin, bottom_margin);
+                } else {
+                    let border = self.boxes[child.index()].border_box();
+                    cursor_y = border.y + border.height;
+                    pending_margin = bottom_margin;
+                }
                 laid_out.push(child);
             }
             if !inline_run.is_empty() {
@@ -1405,7 +1432,11 @@ impl LayoutTree {
                 );
                 laid_out.extend(fragments);
                 cursor_y = end_y;
+                pending_margin = 0.0;
             }
+            // The last bottom margin still contributes to the parent's
+            // automatic height, matching the pre-collapsing behaviour.
+            cursor_y += pending_margin;
             laid_out
         } else {
             let (new_children, end_y) = self.layout_inline_children(
@@ -1431,6 +1462,23 @@ impl LayoutTree {
 
     fn is_out_of_flow(&self, box_id: BoxId) -> bool {
         self.boxes[box_id.index()].style.position.is_out_of_flow()
+    }
+
+    /// Returns whether a block's top and bottom margins collapse through it.
+    ///
+    /// This mirrors the CSS condition for a self-collapsing box: no border or
+    /// padding, an auto (or zero) height and no content height.
+    fn collapses_through_margins(&self, box_id: BoxId) -> bool {
+        let b = &self.boxes[box_id.index()];
+        matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
+            && b.padding == Edges::ZERO
+            && b.border == Edges::ZERO
+            && b.content.height == 0.0
+            && match b.style.height {
+                Dimension::Auto => true,
+                Dimension::Px(height) => height == 0.0,
+                _ => false,
+            }
     }
 
     /// Records the parents of every box so positioned boxes can find their
