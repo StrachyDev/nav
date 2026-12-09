@@ -99,49 +99,68 @@ pub fn build_display_list_with_scroll(
 ) -> DisplayList {
     let mut list = DisplayList::with_text_engine(Arc::clone(layout.text_engine()));
     if let Some(root) = layout.root() {
-        paint_box(layout, root, &mut list, None, 0.0, scroll_x);
+        paint_box(
+            layout,
+            root,
+            &mut list,
+            PaintContext {
+                clip: None,
+                x_offset: 0.0,
+                scroll_x,
+            },
+        );
     }
     list
+}
+
+#[derive(Clone, Copy)]
+struct PaintContext<'a> {
+    clip: Option<Rect>,
+    x_offset: f32,
+    scroll_x: &'a HashMap<nav_dom::NodeId, f32>,
 }
 
 fn paint_box(
     layout: &LayoutTree,
     id: nav_layout::BoxId,
     list: &mut DisplayList,
-    clip: Option<Rect>,
-    x_offset: f32,
-    scroll_x: &HashMap<nav_dom::NodeId, f32>,
+    context: PaintContext<'_>,
 ) {
     let Some(layout_box) = layout.get(id) else {
         return;
     };
 
-    paint_background(layout_box, list, clip, x_offset);
-    paint_border(layout_box, list, clip, x_offset);
+    paint_background(layout_box, list, context.clip, context.x_offset);
+    paint_border(layout_box, list, context.clip, context.x_offset);
 
     let clip_x = !layout_box.is_text() && layout_box.overflow_x() != nav_css::Overflow::Visible;
     let clip_y = !layout_box.is_text() && layout_box.overflow_y() != nav_css::Overflow::Visible;
     let content_clip = if clip_x || clip_y {
         intersect_overflow_clip(
-            clip,
-            translate_x(layout_box.padding_box(), x_offset),
+            context.clip,
+            translate_x(layout_box.padding_box(), context.x_offset),
             clip_x,
             clip_y,
         )
     } else {
-        clip
+        context.clip
     };
-    paint_text(layout_box, list, content_clip, x_offset);
-    paint_image(layout_box, list, content_clip, x_offset);
+    paint_text(layout_box, list, content_clip, context.x_offset);
+    paint_image(layout_box, list, content_clip, context.x_offset);
 
-    let child_offset = x_offset
+    let child_offset = context.x_offset
         - layout_box
             .node()
-            .and_then(|node| scroll_x.get(&node))
+            .and_then(|node| context.scroll_x.get(&node))
             .map_or(0.0, |offset| *offset);
 
+    let child_context = PaintContext {
+        clip: content_clip,
+        x_offset: child_offset,
+        scroll_x: context.scroll_x,
+    };
     for &child in layout_box.children() {
-        paint_box(layout, child, list, content_clip, child_offset, scroll_x);
+        paint_box(layout, child, list, child_context);
     }
 }
 

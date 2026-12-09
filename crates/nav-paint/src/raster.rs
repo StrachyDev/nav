@@ -112,6 +112,7 @@ impl Canvas {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fill_rect_clipped(
         &mut self,
         x: i32,

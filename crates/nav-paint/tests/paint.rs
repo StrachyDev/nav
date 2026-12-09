@@ -246,8 +246,10 @@ fn horizontal_scroll_offset_reveals_overflowing_children() {
     assert!(
         canvas
             .pixels()
-            .chunks_exact(4)
-            .any(|pixel| pixel != [255, 255, 255, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| *pixel != [255, 255, 255, 255])
     );
 }
 
