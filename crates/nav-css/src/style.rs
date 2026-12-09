@@ -385,7 +385,12 @@ pub enum BorderStyle {
 pub enum Overflow {
     #[default]
     Visible,
+    /// Clip the content without exposing a scroll container to the viewer.
     Hidden,
+    /// Clip the content and expose a scroll container when it overflows.
+    Auto,
+    /// Clip the content and always expose a scroll container.
+    Scroll,
 }
 
 /// Axis and strictness for scroll snap containers.

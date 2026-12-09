@@ -59,6 +59,46 @@ fn builds_display_list_with_background_and_text() {
 }
 
 #[test]
+fn display_contents_paints_children_without_its_own_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let contents = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:contents;background-color:#ff0000;border:5px solid #00ff00",
+        )],
+    );
+    element(
+        &mut document,
+        contents,
+        "span",
+        &[(
+            "style",
+            "display:block;width:10px;height:10px;background-color:#0000ff",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    assert!(list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 0, 255)
+    )));
+    assert!(!list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::FillRect { color, .. }
+            if *color == Color::rgb(255, 0, 0) || *color == Color::rgb(0, 255, 0)
+    )));
+}
+
+#[test]
 fn renders_linear_gradient_backgrounds() {
     let mut document = Document::new();
     let root = document.root();

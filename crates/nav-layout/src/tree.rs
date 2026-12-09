@@ -1147,10 +1147,16 @@ impl LayoutTree {
         self.boxes
             .iter()
             .filter_map(|box_| {
-                if box_.overflow_x() == nav_css::Overflow::Visible
-                    || (box_.overflow_x() == nav_css::Overflow::Hidden
-                        && box_.style.scroll_snap_type == ScrollSnapType::None)
-                {
+                let scrollable = match box_.overflow_x() {
+                    nav_css::Overflow::Auto | nav_css::Overflow::Scroll => true,
+                    // Hidden clips overflow but is not exposed to wheel input.
+                    // It still carries snap points when explicitly configured.
+                    nav_css::Overflow::Hidden => {
+                        box_.style.scroll_snap_type != ScrollSnapType::None
+                    }
+                    nav_css::Overflow::Visible => false,
+                };
+                if !scrollable {
                     return None;
                 }
                 let node = box_.node()?;
@@ -1204,7 +1210,12 @@ impl LayoutTree {
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
             Display::Grid => BoxKind::Grid,
-            Display::Inline | Display::Contents | Display::None => {
+            // `display: contents` elements are normally flattened into their
+            // parent by `collect_children`. The only box that can still reach
+            // this match is the root element, which has no parent box to be
+            // flattened into; CSS treats it as a block.
+            Display::Contents => BoxKind::Block,
+            Display::Inline | Display::None => {
                 if is_line_break(document, node) {
                     BoxKind::LineBreak
                 } else {

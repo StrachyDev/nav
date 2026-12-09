@@ -446,9 +446,28 @@ fn parses_overflow_axes_independently() {
 
     let tree = StyleTree::compute(&document, &sheets);
 
-    assert_eq!(style(&tree, container).overflow_x, Overflow::Hidden);
+    assert_eq!(style(&tree, container).overflow_x, Overflow::Auto);
     assert_eq!(style(&tree, container).overflow_y, Overflow::Hidden);
     assert_eq!(style(&tree, body).overflow_x, Overflow::Visible);
+}
+
+#[test]
+fn distinguishes_scrollable_and_clipping_overflow() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let auto = element(&mut document, body, "div", &[("class", "auto")]);
+    let scroll = element(&mut document, body, "div", &[("class", "scroll")]);
+    let hidden = element(&mut document, body, "div", &[("class", "hidden")]);
+    let sheets = [StyleSheet::parse(
+        ".auto { overflow: auto; } .scroll { overflow: scroll; } .hidden { overflow: hidden; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, auto).overflow, Overflow::Auto);
+    assert_eq!(style(&tree, scroll).overflow, Overflow::Scroll);
+    assert_eq!(style(&tree, hidden).overflow, Overflow::Hidden);
 }
 
 #[test]

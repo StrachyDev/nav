@@ -180,7 +180,7 @@ Fait :
 - bordures `solid` simples (`border`, `border-width`, `border-style`,
   `border-color`), prises en compte dans les boîtes de layout et peintes par
   `nav-paint` ;
-- `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto`/`scroll` découpent également, le viewer applique un offset horizontal par conteneur au geste horizontal ou avec Maj + molette ;
+- `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto` et `scroll` découpent également et exposent un conteneur de défilement au viewer, tandis que `hidden` découpe sans capter la molette ; `display: contents` promeut les enfants dans le contexte du parent ;
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
   hérité et appliqué au layout ;
 - `box-sizing: content-box | border-box` : `width` désigne la content box ou la

@@ -89,6 +89,97 @@ fn display_contents_children_participate_in_parent_flex_layout() {
 }
 
 #[test]
+fn display_contents_promotes_block_children_into_parent_flow() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:200px")]);
+    let contents = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "display:contents;margin:30px;padding:40px;border:5px solid #000000;width:10px",
+        )],
+    );
+    let first = element(&mut document, contents, "div", &[("style", "height:20px")]);
+    let second = element(&mut document, contents, "div", &[("style", "height:30px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let container_box = find_box_for_node(&layout, container).expect("container box");
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+
+    assert!(find_box_for_node(&layout, contents).is_none());
+    assert_eq!(container_box.children().len(), 2);
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(first_box.content().width, 200.0);
+    assert_eq!(second_box.content().x, 0.0);
+    assert_eq!(second_box.content().y, 20.0);
+    assert_eq!(second_box.content().width, 200.0);
+}
+
+#[test]
+fn display_contents_promotes_inline_children_into_parent_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;width:200px;font-size:16px")],
+    );
+    let contents = element(
+        &mut document,
+        paragraph,
+        "span",
+        &[("style", "display:contents;color:#ff0000")],
+    );
+    let word = text(&mut document, contents, "hello");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let word_box = find_box_for_node(&layout, word).expect("promoted text box");
+    let paragraph_box = find_box_for_node(&layout, paragraph).expect("paragraph box");
+
+    assert!(find_box_for_node(&layout, contents).is_none());
+    assert_eq!(word_box.text(), Some("hello"));
+    assert_eq!(word_box.content().x, paragraph_box.content().x);
+    assert_eq!(word_box.content().y, paragraph_box.content().y);
+}
+
+#[test]
+fn root_display_contents_is_treated_as_a_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(
+        &mut document,
+        root,
+        "html",
+        &[("style", "display:contents;margin:0")],
+    );
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let child = element(&mut document, body, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let root_box = layout
+        .get(layout.root().expect("root box"))
+        .expect("root layout box");
+    let child_box = find_box_for_node(&layout, child).expect("child box");
+
+    assert_eq!(root_box.node(), Some(html));
+    assert!(root_box.is_block());
+    assert_eq!(child_box.content().width, 200.0);
+}
+
+#[test]
 fn applies_margin_padding_and_box_metrics() {
     let mut document = Document::new();
     let root = document.root();
@@ -957,6 +1048,53 @@ fn hidden_overflow_is_clipped_but_is_not_a_scroll_container() {
             .iter()
             .any(|area| area.node == clipped)
     );
+}
+
+#[test]
+fn auto_and_scroll_overflow_are_scroll_containers() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let auto = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;height:20px;overflow-x:auto")],
+    );
+    element(
+        &mut document,
+        auto,
+        "div",
+        &[("style", "width:200px;min-width:200px;height:20px")],
+    );
+    let scroll = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;height:20px;overflow-x:scroll")],
+    );
+    element(
+        &mut document,
+        scroll,
+        "div",
+        &[("style", "width:200px;min-width:200px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let areas = layout.scrollable_areas();
+    let auto_area = areas
+        .iter()
+        .find(|area| area.node == auto)
+        .expect("auto scroll area");
+    let scroll_area = areas
+        .iter()
+        .find(|area| area.node == scroll)
+        .expect("scroll area");
+
+    assert!(auto_area.max_scroll_x > 0.0);
+    assert!(scroll_area.max_scroll_x > 0.0);
 }
 
 #[test]

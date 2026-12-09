@@ -300,6 +300,9 @@ Responsabilité actuelle :
 - `display: inline-block` : boîte atomique au niveau inline, contenu disposé
   comme un conteneur bloc, largeur explicite ou approximation shrink-to-fit
   bornée à l'espace disponible ;
+- `display: contents` : l'élément ne génère pas de boîte, ses enfants sont
+  promus dans le contexte de formatage du parent (y compris flex/grid), la
+  racine étant traitée comme un bloc ;
 - conteneurs `display: flex` :
   `flex-direction: row | row-reverse | column | column-reverse`,
   `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,

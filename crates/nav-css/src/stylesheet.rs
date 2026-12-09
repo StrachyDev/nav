@@ -1989,7 +1989,9 @@ fn parse_overflow(input: &mut Parser<'_>) -> Result<Overflow, ParseError<()>> {
     let name = input.expect_ident()?.to_ascii_lowercase();
     match name.as_str() {
         "visible" => Ok(Overflow::Visible),
-        "hidden" | "scroll" | "auto" => Ok(Overflow::Hidden),
+        "hidden" | "clip" => Ok(Overflow::Hidden),
+        "auto" => Ok(Overflow::Auto),
+        "scroll" => Ok(Overflow::Scroll),
         _ => Err(ParseError::unexpected_token()),
     }
 }

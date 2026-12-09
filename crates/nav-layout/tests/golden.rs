@@ -21,6 +21,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("blocks", include_str!("fixtures/blocks.html")),
     ("inline", include_str!("fixtures/inline.html")),
     ("box-model", include_str!("fixtures/box-model.html")),
+    ("contents", include_str!("fixtures/contents.html")),
 ];
 
 #[test]
