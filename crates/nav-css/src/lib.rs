@@ -30,8 +30,8 @@ mod tree;
 
 pub use style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight,
-    MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign, TrackSize,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FontWeight, GridPlacement, JustifyContent,
+    LineHeight, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign, TrackSize,
     VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{

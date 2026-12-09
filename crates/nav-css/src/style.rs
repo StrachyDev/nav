@@ -102,6 +102,36 @@ pub enum TrackSize {
     Auto,
 }
 
+/// Placement of a grid item along one axis.
+///
+/// Line numbers are 1-based; negative values count backwards from the last
+/// explicit line. `1 / -1` therefore spans the whole explicit grid. A placement
+/// with neither line uses `span` for auto-placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridPlacement {
+    /// Explicit start line, if any.
+    pub start: Option<i32>,
+    /// Explicit end line, if any.
+    pub end: Option<i32>,
+    /// Number of tracks to span when one side is not an explicit line.
+    pub span: u16,
+}
+
+impl GridPlacement {
+    /// A default auto-placement spanning one track.
+    pub const AUTO: Self = Self {
+        start: None,
+        end: None,
+        span: 1,
+    };
+}
+
+impl Default for GridPlacement {
+    fn default() -> Self {
+        Self::AUTO
+    }
+}
+
 /// The main-axis direction of a flex container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexDirection {
@@ -575,7 +605,11 @@ pub struct ComputedStyle {
     pub column_gap: f32,
     pub grid_template_columns: Vec<TrackSize>,
     pub grid_template_rows: Vec<TrackSize>,
+    pub grid_column_start: Option<i32>,
+    pub grid_column_end: Option<i32>,
     pub grid_column_span: u16,
+    pub grid_row_start: Option<i32>,
+    pub grid_row_end: Option<i32>,
     pub grid_row_span: u16,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
@@ -626,7 +660,11 @@ impl ComputedStyle {
             column_gap: 0.0,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_column_start: None,
+            grid_column_end: None,
             grid_column_span: 1,
+            grid_row_start: None,
+            grid_row_end: None,
             grid_row_span: 1,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
@@ -677,7 +715,11 @@ impl ComputedStyle {
             column_gap: 0.0,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_column_start: None,
+            grid_column_end: None,
             grid_column_span: 1,
+            grid_row_start: None,
+            grid_row_end: None,
             grid_row_span: 1,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
@@ -767,8 +809,16 @@ impl ComputedStyle {
             Declaration::GridTemplateRows(value) => {
                 self.grid_template_rows.clone_from(value);
             }
-            Declaration::GridColumnSpan(value) => self.grid_column_span = *value,
-            Declaration::GridRowSpan(value) => self.grid_row_span = *value,
+            Declaration::GridColumn(value) => {
+                self.grid_column_start = value.start;
+                self.grid_column_end = value.end;
+                self.grid_column_span = value.span;
+            }
+            Declaration::GridRow(value) => {
+                self.grid_row_start = value.start;
+                self.grid_row_end = value.end;
+                self.grid_row_span = value.span;
+            }
             Declaration::RowGap(value) => self.row_gap = *value,
             Declaration::ColumnGap(value) => self.column_gap = *value,
             Declaration::JustifyContent(value) => self.justify_content = *value,
@@ -864,8 +914,8 @@ pub(crate) enum Declaration {
     FlexBasis(Dimension),
     GridTemplateColumns(Vec<TrackSize>),
     GridTemplateRows(Vec<TrackSize>),
-    GridColumnSpan(u16),
-    GridRowSpan(u16),
+    GridColumn(GridPlacement),
+    GridRow(GridPlacement),
     RowGap(f32),
     ColumnGap(f32),
     JustifyContent(JustifyContent),

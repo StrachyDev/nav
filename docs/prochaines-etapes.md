@@ -116,10 +116,11 @@ Fait :
   spécifique ;
 - grid minimal : conteneurs `display: grid`, `grid-template-columns` et
   `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
-  `repeat(n, …)`, `minmax(0, …)`, `grid-column`/`grid-row: span N`, `gap`,
-  placement automatique ligne par ligne, lignes `fr` réparties dans une
-  hauteur définie, lignes automatiques dimensionnées par leur contenu et
-  étirement vertical des items à hauteur automatique ;
+  `repeat(n, …)`, `minmax(0, …)`, `grid-column`/`grid-row` avec `span N`, numéros
+  de ligne explicites (y compris négatifs comme `1 / -1`) et paires
+  `début / fin`, `gap`, placement automatique ligne par ligne, lignes `fr`
+  réparties dans une hauteur définie, lignes automatiques dimensionnées par
+  leur contenu et étirement vertical des items à hauteur automatique ;
 - flexbox : conteneurs `display: flex`,
   `flex-direction: row | row-reverse | column | column-reverse`,
   `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,
@@ -303,9 +304,9 @@ représenterait qu'environ 5 % de la frame actuelle.
   `gap` ajoute un espacement fixe en pixels, `align-self` surcharge
   `align-items` par item et `order` modifie l'ordre de disposition.
 - Grid : sous-ensemble minimal (pas de noms de lignes, pas de
-  `repeat(auto-fill/auto-fit, …)`, pas de placement explicite par numéro de
-  ligne, pas de `grid-template-areas`, pas de `grid-auto-flow`, pas de
-  `justify-items`/`justify-self`) ; les pistes `auto` des colonnes sont
+  `repeat(auto-fill/auto-fit, …)`, pas de `grid-template-areas`, pas de
+  `grid-auto-flow`, pas de `justify-items`/`justify-self`) ; les pistes `auto`
+  des colonnes sont
   traitées comme une part d'espace libre et les items à hauteur automatique
   sont étirés sans repositionner leur contenu interne.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;

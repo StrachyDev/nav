@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    JustifyContent, MaxHeight, Position, StyleTree, TextAlign, TrackSize, VerticalAlign,
-    WhiteSpace,
+    GridPlacement, JustifyContent, MaxHeight, Position, StyleTree, TextAlign, TrackSize,
+    VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -329,29 +329,169 @@ fn resolve_grid_columns(style: &ComputedStyle, available: f32) -> Vec<f32> {
     sizes
 }
 
-/// Places items in row-major order, skipping occupied cells.
-fn place_grid_items(spans: &[(usize, usize)], columns: usize) -> Vec<(usize, usize)> {
+/// One item's resolved placement along both axes.
+#[derive(Clone, Copy)]
+struct GridItemPlacement {
+    /// Definite row start and span.
+    row: Option<(usize, usize)>,
+    /// Definite column start and span.
+    column: Option<(usize, usize)>,
+    /// Span used when one axis is auto-placed.
+    row_span: usize,
+    column_span: usize,
+}
+
+/// Converts a CSS placement to a definite start index and span.
+///
+/// Negative line numbers count backwards from the last line, so `-1` is the
+/// line after the last track. `allow_growth` lets row placements create
+/// implicit rows; columns stay within the explicit column count.
+fn resolve_grid_axis(
+    placement: &GridPlacement,
+    track_count: usize,
+    allow_growth: bool,
+) -> Option<(usize, usize)> {
+    let line_index = |line: i32| -> Option<usize> {
+        if line > 0 {
+            Some((line - 1) as usize)
+        } else {
+            let index = track_count as i64 + 1 + i64::from(line);
+            (index >= 0).then_some(index as usize)
+        }
+    };
+    let (start, span) = match (
+        placement.start.and_then(line_index),
+        placement.end.and_then(line_index),
+    ) {
+        (Some(start), Some(end)) if end > start => (start, end - start),
+        (Some(start), _) => (start, usize::from(placement.span.max(1))),
+        (None, Some(end)) => {
+            let span = usize::from(placement.span.max(1));
+            (end.checked_sub(span)?, span)
+        }
+        (None, None) => return None,
+    };
+    if !allow_growth && start >= track_count {
+        return None;
+    }
+    let span = if allow_growth {
+        span
+    } else {
+        span.min(track_count.saturating_sub(start))
+    };
+    (span > 0).then_some((start, span))
+}
+
+fn ensure_grid_rows(occupied: &mut Vec<Vec<bool>>, columns: usize, rows: usize) {
+    while occupied.len() < rows {
+        occupied.push(vec![false; columns]);
+    }
+}
+
+fn grid_cells_free(
+    occupied: &[Vec<bool>],
+    row: usize,
+    column: usize,
+    rows: usize,
+    columns: usize,
+) -> bool {
+    (row..row + rows).all(|r| {
+        occupied
+            .get(r)
+            .is_none_or(|cells| (column..column + columns).all(|c| !cells[c]))
+    })
+}
+
+fn occupy_grid_cells(
+    occupied: &mut Vec<Vec<bool>>,
+    row: usize,
+    column: usize,
+    rows: usize,
+    columns: usize,
+    grid_columns: usize,
+) {
+    ensure_grid_rows(occupied, grid_columns, row + rows);
+    for cells in &mut occupied[row..row + rows] {
+        for cell in &mut cells[column..column + columns] {
+            *cell = true;
+        }
+    }
+}
+
+/// Places definite items first, then items with one definite axis, then
+/// auto-place the rest in row-major order.
+fn place_grid_items(items: &[GridItemPlacement], columns: usize) -> Vec<(usize, usize)> {
     let columns = columns.max(1);
     let mut occupied: Vec<Vec<bool>> = Vec::new();
-    let mut positions = Vec::with_capacity(spans.len());
+    let mut positions = vec![None; items.len()];
+
+    // Both axes definite.
+    for (index, item) in items.iter().enumerate() {
+        let (Some((row, row_span)), Some((column, column_span))) = (item.row, item.column) else {
+            continue;
+        };
+        let column_span = column_span.min(columns - column).max(1);
+        let row_span = row_span.max(1);
+        occupy_grid_cells(&mut occupied, row, column, row_span, column_span, columns);
+        positions[index] = Some((row, column));
+    }
+
+    // Definite row, auto column.
+    for (index, item) in items.iter().enumerate() {
+        let Some((row, row_span)) = item.row else {
+            continue;
+        };
+        if item.column.is_some() {
+            continue;
+        }
+        let column_span = item.column_span.max(1).min(columns);
+        let mut column = 0;
+        while column + column_span <= columns
+            && !grid_cells_free(&occupied, row, column, row_span, column_span)
+        {
+            column += 1;
+        }
+        if column + column_span > columns {
+            column = 0;
+        }
+        occupy_grid_cells(&mut occupied, row, column, row_span, column_span, columns);
+        positions[index] = Some((row, column));
+    }
+
+    // Definite column, auto row.
+    for (index, item) in items.iter().enumerate() {
+        let Some((column, column_span)) = item.column else {
+            continue;
+        };
+        if item.row.is_some() {
+            continue;
+        }
+        let column_span = column_span.min(columns - column).max(1);
+        let row_span = item.row_span.max(1);
+        let mut row = 0;
+        while !grid_cells_free(&occupied, row, column, row_span, column_span) {
+            row += 1;
+        }
+        occupy_grid_cells(&mut occupied, row, column, row_span, column_span, columns);
+        positions[index] = Some((row, column));
+    }
+
+    // Auto-placement in row-major order.
     let mut row = 0usize;
     let mut column = 0usize;
-
-    for &(row_span, column_span) in spans {
-        let row_span = row_span.max(1);
-        let column_span = column_span.max(1).min(columns);
+    for (index, item) in items.iter().enumerate() {
+        if positions[index].is_some() {
+            continue;
+        }
+        let row_span = item.row_span.max(1);
+        let column_span = item.column_span.max(1).min(columns);
         loop {
             if column + column_span > columns {
                 column = 0;
                 row += 1;
                 continue;
             }
-            while occupied.len() < row + row_span {
-                occupied.push(vec![false; columns]);
-            }
-            let free = (row..row + row_span)
-                .all(|r| (column..column + column_span).all(|c| !occupied[r][c]));
-            if free {
+            if grid_cells_free(&occupied, row, column, row_span, column_span) {
                 break;
             }
             column += 1;
@@ -360,19 +500,19 @@ fn place_grid_items(spans: &[(usize, usize)], columns: usize) -> Vec<(usize, usi
                 row += 1;
             }
         }
-        for cells in &mut occupied[row..row + row_span] {
-            for cell in &mut cells[column..column + column_span] {
-                *cell = true;
-            }
-        }
-        positions.push((row, column));
+        occupy_grid_cells(&mut occupied, row, column, row_span, column_span, columns);
+        positions[index] = Some((row, column));
         column += column_span;
         if column >= columns {
             column = 0;
             row += 1;
         }
     }
+
     positions
+        .into_iter()
+        .map(|position| position.unwrap_or((0, 0)))
+        .collect()
 }
 
 fn track_offsets(tracks: &[f32], gap: f32) -> Vec<f32> {
@@ -1330,24 +1470,43 @@ impl LayoutTree {
 
         let mut ordered = children.clone();
         ordered.sort_by_key(|id| self.boxes[id.index()].style.order);
-        let spans: Vec<(usize, usize)> = ordered
+        let template_rows = style.grid_template_rows.len();
+        let placements: Vec<GridItemPlacement> = ordered
             .iter()
             .map(|id| {
                 let style = &self.boxes[id.index()].style;
-                (
-                    usize::from(style.grid_row_span.max(1)),
-                    usize::from(style.grid_column_span.max(1)),
-                )
+                let column = GridPlacement {
+                    start: style.grid_column_start,
+                    end: style.grid_column_end,
+                    span: style.grid_column_span,
+                };
+                let row = GridPlacement {
+                    start: style.grid_row_start,
+                    end: style.grid_row_end,
+                    span: style.grid_row_span,
+                };
+                GridItemPlacement {
+                    row: resolve_grid_axis(&row, template_rows, true),
+                    column: resolve_grid_axis(&column, column_count, false),
+                    row_span: usize::from(style.grid_row_span.max(1)),
+                    column_span: usize::from(style.grid_column_span.max(1)),
+                }
             })
             .collect();
-        let positions = place_grid_items(&spans, column_count);
+        let positions = place_grid_items(&placements, column_count);
         let row_count = positions
             .iter()
-            .zip(&spans)
-            .map(|((row, _), (row_span, _))| row + row_span)
+            .zip(&placements)
+            .map(|((row, _), placement)| {
+                let span = placement
+                    .row
+                    .map(|(_, span)| span)
+                    .unwrap_or(placement.row_span);
+                row + span.max(1)
+            })
             .max()
             .unwrap_or(0)
-            .max(style.grid_template_rows.len())
+            .max(template_rows)
             .max(1);
 
         let definite_height = match style.height {
@@ -1365,7 +1524,14 @@ impl LayoutTree {
         let mut items = Vec::with_capacity(ordered.len());
         for (index, &(row, column)) in positions.iter().enumerate() {
             let id = ordered[index];
-            let (row_span, column_span) = spans[index];
+            let row_span = placements[index]
+                .row
+                .map(|(_, span)| span)
+                .unwrap_or(placements[index].row_span);
+            let column_span = placements[index]
+                .column
+                .map(|(_, span)| span)
+                .unwrap_or(placements[index].column_span);
             let row_span = row_span.min(row_count - row).max(1);
             let column_span = column_span.min(column_count - column).max(1);
             let cell_width = columns[column..column + column_span].iter().sum::<f32>()

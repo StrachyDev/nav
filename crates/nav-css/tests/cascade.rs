@@ -1946,7 +1946,32 @@ fn parses_grid_templates_and_spans() {
 
     let computed = style(&tree, fallback);
     assert!(computed.grid_template_columns.is_empty());
+    assert_eq!(computed.grid_column_start, Some(1));
+    assert_eq!(computed.grid_column_end, Some(-1));
     assert_eq!(computed.grid_column_span, 1);
+}
+
+#[test]
+fn parses_grid_line_placement_and_spans() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-column:2 / span 3;grid-row:span 2 / 5")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, grid);
+
+    assert_eq!(computed.grid_column_start, Some(2));
+    assert_eq!(computed.grid_column_end, None);
+    assert_eq!(computed.grid_column_span, 3);
+    assert_eq!(computed.grid_row_start, None);
+    assert_eq!(computed.grid_row_end, Some(5));
+    assert_eq!(computed.grid_row_span, 2);
 }
 
 #[test]

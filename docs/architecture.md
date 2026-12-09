@@ -191,7 +191,7 @@ Responsabilité actuelle :
   `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
   flex `flex-direction`, `flex-wrap`, `justify-content` et `align-items`, et
   les propriétés de grille `grid-template-columns`, `grid-template-rows`,
-  `grid-column` et `grid-row` ;
+  `grid-column` et `grid-row` (lignes explicites, nombres négatifs et `span`) ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ; les valeurs sont stockées en deltas chaînés (valeurs locales et
@@ -304,8 +304,10 @@ Responsabilité actuelle :
 - conteneurs `display: grid` : `grid-template-columns` et
   `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
   `repeat(n, …)` et `minmax(0, …)` ; les items sont placés automatiquement
-  ligne par ligne, `grid-column`/`grid-row` peuvent demander `span N`, `gap`
-  espace les pistes, les colonnes `fr` et `auto` se partagent l'espace libre,
+  ligne par ligne, `grid-column`/`grid-row` peuvent demander `span N` ou des
+  numéros de ligne explicites (négatifs compris, `1 / -1` couvrant toute la
+  grille), `gap` espace les pistes, les colonnes `fr` et `auto` se partagent
+  l'espace libre,
   les lignes `fr` se partagent la hauteur définie du conteneur et les lignes
   automatiques prennent la hauteur de leur contenu ; les items à hauteur
   automatique sont étirés à la hauteur de leur cellule ;
@@ -334,9 +336,8 @@ shaping/bidi du texte, pas de fond inline répété par ligne, pas de style de
 bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Grid reste minimal : pas de noms de lignes, pas de
-`repeat(auto-fill/auto-fit, …)`, pas de placement explicite par numéro de
-ligne, pas de `grid-template-areas`, pas de `grid-auto-flow` et pas de
-`justify-items`/`justify-self`. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
+`repeat(auto-fill/auto-fit, …)`, pas de `grid-template-areas`, pas de
+`grid-auto-flow` et pas de `justify-items`/`justify-self`. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
 gère pas encore `z-index`.

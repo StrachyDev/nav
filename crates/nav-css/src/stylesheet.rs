@@ -14,9 +14,9 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent,
-    LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign,
-    TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, GridPlacement,
+    JustifyContent, LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position,
+    TextAlign, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -901,9 +901,9 @@ fn parse_declaration(
     } else if name.eq_ignore_ascii_case("grid-template-rows") {
         vec![Declaration::GridTemplateRows(parse_grid_template(input)?)]
     } else if name.eq_ignore_ascii_case("grid-column") {
-        vec![Declaration::GridColumnSpan(parse_grid_span(input)?)]
+        vec![Declaration::GridColumn(parse_grid_placement(input)?)]
     } else if name.eq_ignore_ascii_case("grid-row") {
-        vec![Declaration::GridRowSpan(parse_grid_span(input)?)]
+        vec![Declaration::GridRow(parse_grid_placement(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -1902,24 +1902,105 @@ fn parse_grid_track_value(input: &mut Parser<'_>) -> Result<TrackSize, ParseErro
     }
 }
 
-/// Parses the supported subset of `grid-column` and `grid-row`.
+enum GridLine {
+    Auto,
+    Line(i32),
+    Span(u16),
+}
+
+impl GridLine {
+    fn parse(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
+        if input
+            .try_parse(|input| input.expect_ident_matching("auto"))
+            .is_ok()
+        {
+            return Ok(Self::Auto);
+        }
+        if input
+            .try_parse(|input| input.expect_ident_matching("span"))
+            .is_ok()
+        {
+            let span = input.expect_integer()?;
+            return if (1..=MAX_GRID_TRACKS as i32).contains(&span) {
+                Ok(Self::Span(span as u16))
+            } else {
+                Err(ParseError::unexpected_token())
+            };
+        }
+        let line = input.expect_integer()?;
+        if line != 0 && line.unsigned_abs() <= MAX_GRID_TRACKS as u32 {
+            Ok(Self::Line(line))
+        } else {
+            Err(ParseError::unexpected_token())
+        }
+    }
+}
+
+/// Parses `grid-column` and `grid-row`.
 ///
-/// Only `auto` and `span <positive integer>` participate in auto-placement;
-/// explicit line numbers are not supported yet.
-fn parse_grid_span(input: &mut Parser<'_>) -> Result<u16, ParseError<()>> {
-    if input
-        .try_parse(|input| input.expect_ident_matching("auto"))
-        .is_ok()
-    {
-        return Ok(1);
-    }
-    input.expect_ident_matching("span")?;
-    let span = input.expect_integer()?;
-    if (1..=MAX_GRID_TRACKS as i32).contains(&span) {
-        Ok(span as u16)
+/// Accepts `auto`, a line number (negative lines count from the end),
+/// `span <positive integer>`, and a `start / end` pair mixing those forms.
+/// `1 / -1` spans every explicit track.
+fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseError<()>> {
+    let first = GridLine::parse(input)?;
+    let second = if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+        Some(GridLine::parse(input)?)
     } else {
-        Err(ParseError::unexpected_token())
-    }
+        None
+    };
+
+    let Some(second) = second else {
+        return Ok(match first {
+            GridLine::Auto => GridPlacement::AUTO,
+            GridLine::Line(line) => GridPlacement {
+                start: Some(line),
+                end: None,
+                span: 1,
+            },
+            GridLine::Span(span) => GridPlacement {
+                start: None,
+                end: None,
+                span,
+            },
+        });
+    };
+
+    Ok(match (first, second) {
+        (GridLine::Line(start), GridLine::Line(end)) => GridPlacement {
+            start: Some(start),
+            end: Some(end),
+            span: 1,
+        },
+        (GridLine::Line(start), GridLine::Span(span)) => GridPlacement {
+            start: Some(start),
+            end: None,
+            span,
+        },
+        (GridLine::Span(span), GridLine::Line(end)) => GridPlacement {
+            start: None,
+            end: Some(end),
+            span,
+        },
+        (GridLine::Line(start), GridLine::Auto) => GridPlacement {
+            start: Some(start),
+            end: None,
+            span: 1,
+        },
+        (GridLine::Auto, GridLine::Line(end)) => GridPlacement {
+            start: None,
+            end: Some(end),
+            span: 1,
+        },
+        (GridLine::Auto, GridLine::Span(span)) | (GridLine::Span(span), GridLine::Auto) => {
+            GridPlacement {
+                start: None,
+                end: None,
+                span,
+            }
+        }
+        (GridLine::Auto, GridLine::Auto) => GridPlacement::AUTO,
+        (GridLine::Span(_), GridLine::Span(_)) => return Err(ParseError::unexpected_token()),
+    })
 }
 
 fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
