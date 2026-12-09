@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    GridPlacement, JustifyContent, MaxHeight, Position, StyleTree, TextAlign, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace,
+    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, Position, StyleTree, TextAlign,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -587,9 +587,34 @@ fn occupy_grid_cells(
     }
 }
 
+/// Finds the first row-major cell where an item of the given span fits.
+fn first_free_grid_cell(
+    occupied: &[Vec<bool>],
+    columns: usize,
+    row_span: usize,
+    column_span: usize,
+) -> (usize, usize) {
+    let mut row = 0;
+    loop {
+        for column in 0..=columns.saturating_sub(column_span) {
+            if grid_cells_free(occupied, row, column, row_span, column_span) {
+                return (row, column);
+            }
+        }
+        row += 1;
+    }
+}
+
 /// Places definite items first, then items with one definite axis, then
-/// auto-place the rest in row-major order.
-fn place_grid_items(items: &[GridItemPlacement], columns: usize) -> Vec<(usize, usize)> {
+/// auto-places the rest.
+///
+/// Row flow advances a cursor through the grid. Dense row flow instead scans
+/// from the start for every auto item, backfilling holes left by larger items.
+fn place_grid_items(
+    items: &[GridItemPlacement],
+    columns: usize,
+    dense: bool,
+) -> Vec<(usize, usize)> {
     let columns = columns.max(1);
     let mut occupied: Vec<Vec<bool>> = Vec::new();
     let mut positions = vec![None; items.len()];
@@ -654,6 +679,20 @@ fn place_grid_items(items: &[GridItemPlacement], columns: usize) -> Vec<(usize, 
         }
         let row_span = item.row_span.max(1);
         let column_span = item.column_span.max(1).min(columns);
+        if dense {
+            let (slot_row, slot_column) =
+                first_free_grid_cell(&occupied, columns, row_span, column_span);
+            occupy_grid_cells(
+                &mut occupied,
+                slot_row,
+                slot_column,
+                row_span,
+                column_span,
+                columns,
+            );
+            positions[index] = Some((slot_row, slot_column));
+            continue;
+        }
         loop {
             if column + column_span > columns {
                 column = 0;
@@ -1756,7 +1795,11 @@ impl LayoutTree {
                 }
             })
             .collect();
-        let positions = place_grid_items(&placements, column_count);
+        let positions = place_grid_items(
+            &placements,
+            column_count,
+            style.grid_auto_flow == GridAutoFlow::RowDense,
+        );
         let row_count = positions
             .iter()
             .zip(&placements)

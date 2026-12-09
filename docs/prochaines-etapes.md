@@ -10,7 +10,7 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/background (couleur unie)/border-radius (px et %)/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/justify-items/justify-self/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/background (couleur unie)/border-radius (px et %)/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/justify-items/justify-self/grid-auto-flow/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), conteneurs grid (pistes `px`/`%`/`fr`/`auto`, `repeat`, `minmax`, spans, gaps), positionnement absolu/fixe/relatif de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
@@ -120,8 +120,7 @@ Fait :
   `grid-column`/`grid-row` avec `span N`, numéros de ligne explicites (y
   compris négatifs comme `1 / -1`) et paires `début / fin`, le raccourci
   `grid-area`, `grid-template-areas` avec placement par nom de zone, `gap`,
-  placement
-  automatique ligne par ligne, lignes `fr` réparties dans une hauteur définie,
+  placement automatique ligne par ligne (`grid-auto-flow: row`, `dense`), lignes `fr` réparties dans une hauteur définie,
   lignes automatiques dimensionnées par leur contenu et étirement vertical des
   items à hauteur automatique ;
 - flexbox : conteneurs `display: flex`,
@@ -308,7 +307,8 @@ représenterait qu'environ 5 % de la frame actuelle.
   `align-items` par item et `order` modifie l'ordre de disposition.
 - Grid : sous-ensemble minimal (pas de noms de lignes, `auto-fit` ne replie pas
   les pistes vides, le nombre de répétitions ne tient pas compte des pistes
-  voisines, zones non rectangulaires ignorées, pas de `grid-auto-flow`) ;
+  voisines, zones non rectangulaires ignorées, `grid-auto-flow` limité au flux
+  en ligne (`row`, `dense`), sans mode `column`) ;
   `justify-items`/`justify-self` alignent horizontalement les items à largeur
   définie ou au contenu dans leur cellule, `justify-content` répartit l'espace
   libre entre les colonnes fixes, les pistes `auto` des colonnes sont

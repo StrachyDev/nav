@@ -3450,6 +3450,60 @@ fn distributes_fixed_grid_columns_with_justify_content() {
 }
 
 #[test]
+fn dense_grid_auto_flow_backfills_holes() {
+    fn build(dense: bool) -> (LayoutTree, NodeId, NodeId, NodeId) {
+        let mut document = Document::new();
+        let root = document.root();
+        let html = element(&mut document, root, "html", &[]);
+        let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+        let flow = if dense { "row dense" } else { "row" };
+        let grid = element(
+            &mut document,
+            body,
+            "div",
+            &[(
+                "style",
+                &format!(
+                    "display:grid;width:150px;grid-auto-flow:{flow};grid-template-columns:50px 50px 50px"
+                ),
+            )],
+        );
+        let first = element(
+            &mut document,
+            grid,
+            "div",
+            &[("style", "height:10px;grid-column:span 2")],
+        );
+        let second = element(
+            &mut document,
+            grid,
+            "div",
+            &[("style", "height:10px;grid-column:span 2")],
+        );
+        let third = element(&mut document, grid, "div", &[("style", "height:10px")]);
+        let styles = StyleTree::compute(&document, &[]);
+        let layout = LayoutTree::build(&document, &styles, 800.0);
+        (layout, first, second, third)
+    }
+
+    let (layout, _, _, third) = build(false);
+    let third = find_box_for_node(&layout, third).expect("sparse third");
+    // The sparse cursor leaves row 0, column 2 unused.
+    assert!((third.content().y - 10.0).abs() < 0.01);
+    assert!((third.content().x - 100.0).abs() < 0.01);
+
+    let (layout, _, second, third) = build(true);
+    let second = find_box_for_node(&layout, second).expect("dense second");
+    let third = find_box_for_node(&layout, third).expect("dense third");
+    // A two-column item cannot fit in the last cell, so it moves to row 1...
+    assert!((second.content().y - 10.0).abs() < 0.01);
+    assert_eq!(second.content().x, 0.0);
+    // ...and the following one-column item fills the hole in row 0.
+    assert_eq!(third.content().y, 0.0);
+    assert!((third.content().x - 100.0).abs() < 0.01);
+}
+
+#[test]
 fn places_items_in_named_grid_areas() {
     let mut document = Document::new();
     let root = document.root();

@@ -14,9 +14,9 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, GridPlacement,
-    JustifyContent, LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position,
-    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, GridAutoFlow,
+    GridPlacement, JustifyContent, LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight,
+    Overflow, Position, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -906,6 +906,8 @@ fn parse_declaration(
         vec![Declaration::GridTemplateAreas(parse_grid_template_areas(
             input,
         )?)]
+    } else if name.eq_ignore_ascii_case("grid-auto-flow") {
+        vec![Declaration::GridAutoFlow(parse_grid_auto_flow(input)?)]
     } else if name.eq_ignore_ascii_case("grid-row") {
         vec![Declaration::GridRow(parse_grid_placement(input)?)]
     } else if name.eq_ignore_ascii_case("grid-area") {
@@ -2125,6 +2127,32 @@ fn parse_grid_template_areas(input: &mut Parser<'_>) -> Result<Vec<Vec<Box<str>>
         return Err(ParseError::unexpected_token());
     }
     Ok(rows)
+}
+
+/// Parses `grid-auto-flow`.
+///
+/// Row flow is supported, including `dense`; the two keywords may appear in
+/// either order. `column` is rejected so the declaration falls back to the
+/// initial row flow instead of pretending to create implicit columns.
+fn parse_grid_auto_flow(input: &mut Parser<'_>) -> Result<GridAutoFlow, ParseError<()>> {
+    let mut row = false;
+    let mut dense = false;
+    while !input.is_exhausted() {
+        let name = input.expect_ident()?.to_ascii_lowercase();
+        match name.as_str() {
+            "row" if !row => row = true,
+            "dense" if !dense => dense = true,
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    if !row && !dense {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(if dense {
+        GridAutoFlow::RowDense
+    } else {
+        GridAutoFlow::Row
+    })
 }
 
 fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {

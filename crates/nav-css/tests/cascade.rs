@@ -4,9 +4,9 @@
 
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
-    Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue,
-    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    Display, Edges, FlexDirection, FlexWrap, FontWeight, GridAutoFlow, JustifyContent, LineHeight,
+    MarginValue, Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -2088,6 +2088,45 @@ fn parses_grid_template_areas() {
     assert!(style(&tree, cleared).grid_template_areas.is_empty());
     // Rows of unequal length make the declaration invalid.
     assert!(style(&tree, invalid).grid_template_areas.is_empty());
+}
+
+#[test]
+fn parses_row_and_dense_grid_auto_flow() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let row = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-auto-flow:row")],
+    );
+    let dense = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-auto-flow:dense")],
+    );
+    let both = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-auto-flow:dense row")],
+    );
+    let column = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-auto-flow:column")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, row).grid_auto_flow, GridAutoFlow::Row);
+    assert_eq!(style(&tree, dense).grid_auto_flow, GridAutoFlow::RowDense);
+    assert_eq!(style(&tree, both).grid_auto_flow, GridAutoFlow::RowDense);
+    // Column flow is not implemented; the declaration is dropped.
+    assert_eq!(style(&tree, column).grid_auto_flow, GridAutoFlow::Row);
 }
 
 #[test]

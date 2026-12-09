@@ -174,6 +174,16 @@ impl Default for GridPlacement {
     }
 }
 
+/// The direction in which auto-placement fills a grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridAutoFlow {
+    /// Fill each row before moving to the next.
+    #[default]
+    Row,
+    /// Row flow that backfills holes left by larger items.
+    RowDense,
+}
+
 /// The main-axis direction of a flex container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexDirection {
@@ -655,6 +665,7 @@ pub struct ComputedStyle {
     pub grid_row_span: u16,
     pub grid_template_areas: Vec<Vec<Box<str>>>,
     pub grid_area_name: Option<Box<str>>,
+    pub grid_auto_flow: GridAutoFlow,
     pub justify_items: AlignItems,
     pub justify_self: AlignSelf,
     pub justify_content: JustifyContent,
@@ -714,6 +725,7 @@ impl ComputedStyle {
             grid_row_span: 1,
             grid_template_areas: Vec::new(),
             grid_area_name: None,
+            grid_auto_flow: GridAutoFlow::Row,
             justify_items: AlignItems::Stretch,
             justify_self: AlignSelf::Auto,
             justify_content: JustifyContent::FlexStart,
@@ -773,6 +785,7 @@ impl ComputedStyle {
             grid_row_span: 1,
             grid_template_areas: Vec::new(),
             grid_area_name: None,
+            grid_auto_flow: GridAutoFlow::Row,
             justify_items: AlignItems::Stretch,
             justify_self: AlignSelf::Auto,
             justify_content: JustifyContent::FlexStart,
@@ -887,6 +900,7 @@ impl ComputedStyle {
                 self.grid_row_end = None;
                 self.grid_row_span = 1;
             }
+            Declaration::GridAutoFlow(value) => self.grid_auto_flow = *value,
             Declaration::JustifyItems(value) => self.justify_items = *value,
             Declaration::JustifySelf(value) => self.justify_self = *value,
             Declaration::RowGap(value) => self.row_gap = *value,
@@ -988,6 +1002,7 @@ pub(crate) enum Declaration {
     GridRow(GridPlacement),
     GridTemplateAreas(Vec<Vec<Box<str>>>),
     GridAreaName(Box<str>),
+    GridAutoFlow(GridAutoFlow),
     JustifyItems(AlignItems),
     JustifySelf(AlignSelf),
     RowGap(f32),
