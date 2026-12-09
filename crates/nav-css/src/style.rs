@@ -400,6 +400,11 @@ pub enum Dimension {
     Auto,
     Px(f32),
     Percent(f32),
+    /// A `calc()` result combining absolute pixels and a percentage.
+    Calc {
+        px: f32,
+        percent: f32,
+    },
 }
 
 /// A maximum height, optionally relative to the viewport height.
@@ -419,6 +424,7 @@ impl Dimension {
         match self {
             Self::Px(value) => Some(value),
             Self::Percent(percent) => Some(reference * percent / 100.0),
+            Self::Calc { px, percent } => Some(px + reference * percent / 100.0),
             Self::Auto => None,
         }
     }
@@ -652,7 +658,9 @@ impl ComputedStyle {
                 let Some(resolved) = substitute_vars(value, &self.custom_properties, 0) else {
                     return;
                 };
-                for declaration in crate::stylesheet::parse_declaration_value(name, &resolved) {
+                for declaration in
+                    crate::stylesheet::parse_declaration_value(name, &resolved, root_font_size)
+                {
                     self.apply(&declaration, parent_font_size, root_font_size, line_height);
                 }
             }

@@ -570,7 +570,13 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
             }]);
         }
 
-        if contains_var_function(&value) {
+        // Font size and line height resolve `rem` during style computation,
+        // where the root element's own font size is known. Other properties
+        // are deferred so their `rem` units can be resolved against the final
+        // root size.
+        let relative_font =
+            name.eq_ignore_ascii_case("font-size") || name.eq_ignore_ascii_case("line-height");
+        if contains_var_function(&value) || (!relative_font && contains_rem_unit(&value)) {
             return Ok(vec![ParsedDeclaration {
                 declaration: Declaration::Pending {
                     name: name.as_ref().to_owned(),
@@ -617,8 +623,17 @@ impl<'i> RuleBodyItemParser<'i, Vec<ParsedDeclaration>, ()> for DeclarationBlock
 }
 
 /// Parses a substituted declaration value for a known property.
-pub(crate) fn parse_declaration_value(name: &str, value: &str) -> Vec<Declaration> {
-    let mut input = Parser::new(value);
+///
+/// `rem` units are resolved against the computed root font size before
+/// parsing, so relative lengths that arrive through `var()` substitution or
+/// `calc()` use the document's real root size.
+pub(crate) fn parse_declaration_value(
+    name: &str,
+    value: &str,
+    root_font_size: f32,
+) -> Vec<Declaration> {
+    let value = resolve_rem_units(value, root_font_size);
+    let mut input = Parser::new(&value);
     let declarations = parse_declaration(name, &mut input).unwrap_or_default();
     if input.expect_exhausted().is_ok() {
         declarations
@@ -632,6 +647,151 @@ fn contains_var_function(value: &str) -> bool {
         .as_bytes()
         .windows(4)
         .any(|window| window.eq_ignore_ascii_case(b"var("))
+}
+
+/// Returns whether `value` contains a `rem` unit outside quoted strings.
+fn contains_rem_unit(value: &str) -> bool {
+    rem_unit_ranges(value).next().is_some()
+}
+
+/// Replaces CSS `rem` units with pixels.
+fn resolve_rem_units(value: &str, root_font_size: f32) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut copied = 0;
+    for range in rem_unit_ranges(value) {
+        output.push_str(&value[copied..range.start]);
+        let number = value[range.number.clone()]
+            .trim()
+            .parse::<f32>()
+            .unwrap_or(0.0);
+        let px = number * root_font_size;
+        if px == 0.0 {
+            output.push_str("0px");
+        } else {
+            output.push_str(&format!("{px}px"));
+        }
+        copied = range.end;
+    }
+    output.push_str(&value[copied..]);
+    output
+}
+
+#[derive(Clone, Debug)]
+struct RemUnitRange {
+    /// Byte range of the number, including an optional sign.
+    number: std::ops::Range<usize>,
+    /// Byte range of the whole number and `rem` unit.
+    start: usize,
+    end: usize,
+}
+
+/// Locates `rem` units in a declaration value, ignoring quoted strings.
+///
+/// This is intentionally a small scanner rather than a full tokenizer: the
+/// values reaching it are already restricted to lengths and `calc()`.
+fn rem_unit_ranges(value: &str) -> impl Iterator<Item = RemUnitRange> + '_ {
+    let bytes = value.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        if !is_number_start(bytes, index) {
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        let mut cursor = index;
+        if bytes[cursor] == b'+' || bytes[cursor] == b'-' {
+            cursor += 1;
+        }
+        let number_start = cursor;
+        let mut has_digit = false;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            has_digit = true;
+            cursor += 1;
+        }
+        if cursor < bytes.len() && bytes[cursor] == b'.' {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                has_digit = true;
+                cursor += 1;
+            }
+        }
+        if !has_digit {
+            index += 1;
+            continue;
+        }
+        if cursor < bytes.len() && (bytes[cursor] == b'e' || bytes[cursor] == b'E') {
+            let mut exponent = cursor + 1;
+            if exponent < bytes.len() && (bytes[exponent] == b'+' || bytes[exponent] == b'-') {
+                exponent += 1;
+            }
+            let mut has_exponent = false;
+            while exponent < bytes.len() && bytes[exponent].is_ascii_digit() {
+                has_exponent = true;
+                exponent += 1;
+            }
+            if has_exponent {
+                cursor = exponent;
+            }
+        }
+        if cursor + 3 > bytes.len() || !bytes[cursor..cursor + 3].eq_ignore_ascii_case(b"rem") {
+            index += 1;
+            continue;
+        }
+        let end = cursor + 3;
+        if bytes
+            .get(end)
+            .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_' || *next == b'-')
+        {
+            index += 1;
+            continue;
+        }
+        ranges.push(RemUnitRange {
+            number: number_start..cursor,
+            start,
+            end,
+        });
+        index = end;
+    }
+    ranges.into_iter()
+}
+
+fn is_number_start(bytes: &[u8], index: usize) -> bool {
+    let byte = bytes[index];
+    let starts_number = byte.is_ascii_digit()
+        || byte == b'.'
+        || ((byte == b'+' || byte == b'-')
+            && bytes
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_digit() || *next == b'.'));
+    if !starts_number {
+        return false;
+    }
+    match index.checked_sub(1).map(|previous| bytes[previous]) {
+        Some(previous) => {
+            !(previous.is_ascii_alphanumeric() || previous == b'_' || previous == b'-')
+        }
+        None => true,
+    }
 }
 
 fn split_important(raw: &str) -> (String, bool) {
@@ -1022,9 +1182,177 @@ fn parse_edge_value(input: &mut Parser<'_>, non_negative: bool) -> Result<f32, P
 }
 
 fn parse_length(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    if let Ok(value) = input.try_parse(parse_calc_px) {
+        return Ok(value);
+    }
     match input.next()? {
         Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => Ok(*value),
         Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses a `calc()` expression and converts it to pixels.
+///
+/// Percentages are rejected because the reference length is unknown while
+/// parsing. Properties that accept percentages use [`parse_calc_dimension`].
+fn parse_calc_px(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match parse_calc(input)? {
+        CalcValue::Length { px, percent } if percent.abs() <= f32::EPSILON => Ok(px),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_calc_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    match parse_calc(input)? {
+        CalcValue::Length { px, percent } if percent.abs() <= f32::EPSILON => Ok(Dimension::Px(px)),
+        CalcValue::Length { px, percent } if px.abs() <= f32::EPSILON => {
+            Ok(Dimension::Percent(percent))
+        }
+        CalcValue::Length { px, percent } => Ok(Dimension::Calc { px, percent }),
+        CalcValue::Number(_) => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_calc(input: &mut Parser<'_>) -> Result<CalcValue, ParseError<()>> {
+    input.expect_function_matching("calc")?;
+    input.parse_nested_block(parse_calc_sum)
+}
+
+/// A value inside `calc()`.
+///
+/// Numbers are kept separate from lengths so multiplications such as
+/// `calc(2 * 10px)` stay well typed.
+#[derive(Clone, Copy, Debug)]
+enum CalcValue {
+    Number(f32),
+    Length { px: f32, percent: f32 },
+}
+
+impl CalcValue {
+    fn add(self, other: Self) -> Result<Self, ParseError<()>> {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a + b)),
+            (
+                Self::Length {
+                    px: ap,
+                    percent: ac,
+                },
+                Self::Length {
+                    px: bp,
+                    percent: bc,
+                },
+            ) => Ok(Self::Length {
+                px: ap + bp,
+                percent: ac + bc,
+            }),
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+
+    fn sub(self, other: Self) -> Result<Self, ParseError<()>> {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a - b)),
+            (
+                Self::Length {
+                    px: ap,
+                    percent: ac,
+                },
+                Self::Length {
+                    px: bp,
+                    percent: bc,
+                },
+            ) => Ok(Self::Length {
+                px: ap - bp,
+                percent: ac - bc,
+            }),
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+
+    fn mul(self, other: Self) -> Result<Self, ParseError<()>> {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a * b)),
+            (Self::Number(factor), Self::Length { px, percent })
+            | (Self::Length { px, percent }, Self::Number(factor)) => Ok(Self::Length {
+                px: px * factor,
+                percent: percent * factor,
+            }),
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+
+    fn div(self, other: Self) -> Result<Self, ParseError<()>> {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) if b != 0.0 => Ok(Self::Number(a / b)),
+            (Self::Length { px, percent }, Self::Number(b)) if b != 0.0 => Ok(Self::Length {
+                px: px / b,
+                percent: percent / b,
+            }),
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }
+}
+
+fn parse_calc_sum(input: &mut Parser<'_>) -> Result<CalcValue, ParseError<()>> {
+    let mut value = parse_calc_product(input)?;
+    while let Some(operator) = parse_calc_add_operator(input) {
+        let rhs = parse_calc_product(input)?;
+        value = match operator {
+            '+' => value.add(rhs)?,
+            '-' => value.sub(rhs)?,
+            _ => unreachable!(),
+        };
+    }
+    Ok(value)
+}
+
+fn parse_calc_add_operator(input: &mut Parser<'_>) -> Option<char> {
+    if input.try_parse(|input| input.expect_delim('+')).is_ok() {
+        Some('+')
+    } else if input.try_parse(|input| input.expect_delim('-')).is_ok() {
+        Some('-')
+    } else {
+        None
+    }
+}
+
+fn parse_calc_product(input: &mut Parser<'_>) -> Result<CalcValue, ParseError<()>> {
+    let mut value = parse_calc_value(input)?;
+    loop {
+        if input.try_parse(|input| input.expect_delim('*')).is_ok() {
+            value = value.mul(parse_calc_value(input)?)?;
+        } else if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+            value = value.div(parse_calc_value(input)?)?;
+        } else {
+            break;
+        }
+    }
+    Ok(value)
+}
+
+fn parse_calc_value(input: &mut Parser<'_>) -> Result<CalcValue, ParseError<()>> {
+    if let Ok(value) = input.try_parse(parse_calc) {
+        return Ok(value);
+    }
+    if input
+        .try_parse(|input| input.expect_parenthesis_block())
+        .is_ok()
+    {
+        return input.parse_nested_block(parse_calc_sum);
+    }
+    match input.next()? {
+        Token::Number { value, .. } => Ok(CalcValue::Number(*value)),
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+            Ok(CalcValue::Length {
+                px: *value,
+                percent: 0.0,
+            })
+        }
+        Token::Percentage { unit_value, .. } => Ok(CalcValue::Length {
+            px: 0.0,
+            percent: *unit_value * 100.0,
+        }),
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -1039,6 +1367,9 @@ fn parse_non_negative_length(input: &mut Parser<'_>) -> Result<f32, ParseError<(
 }
 
 fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    if let Ok(dimension) = input.try_parse(parse_calc_dimension) {
+        return Ok(dimension);
+    }
     if input
         .try_parse(|input| input.expect_ident_matching("auto"))
         .is_ok()
@@ -1053,10 +1384,15 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
 
 fn parse_non_negative_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
     let dimension = parse_dimension(input)?;
-    if matches!(dimension, Dimension::Px(value) if value < 0.0) {
-        return Err(ParseError::unexpected_token());
+    let valid = match dimension {
+        Dimension::Px(value) | Dimension::Percent(value) => value >= 0.0,
+        Dimension::Calc { .. } | Dimension::Auto => true,
+    };
+    if valid {
+        Ok(dimension)
+    } else {
+        Err(ParseError::unexpected_token())
     }
-    Ok(dimension)
 }
 
 fn parse_max_width(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
@@ -1079,6 +1415,13 @@ fn parse_max_height(input: &mut Parser<'_>) -> Result<MaxHeight, ParseError<()>>
         .is_ok()
     {
         return Ok(MaxHeight::None);
+    }
+    if let Ok(value) = input.try_parse(parse_calc_px) {
+        return if value >= 0.0 {
+            Ok(MaxHeight::Px(value))
+        } else {
+            Err(ParseError::unexpected_token())
+        };
     }
     match input.next()? {
         Token::Dimension { value, unit, .. }
@@ -1308,6 +1651,7 @@ fn parse_flex_basis(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>>
     let basis = parse_dimension(input)?;
     let valid = match basis {
         Dimension::Px(value) | Dimension::Percent(value) => value >= 0.0,
+        Dimension::Calc { px, percent } => px >= 0.0 || percent > 0.0,
         Dimension::Auto => true,
     };
     if valid {

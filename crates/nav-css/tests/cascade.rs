@@ -1559,3 +1559,120 @@ fn ignores_layer_statements_without_dropping_following_rules() {
     assert_eq!(style(&tree, body).color, Color::rgb(10, 20, 30));
     assert_eq!(style(&tree, div).background_color, Color::rgb(1, 2, 3));
 }
+
+#[test]
+fn parses_calc_dimensions_and_pixel_lengths() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:calc(50% + 20px);height:calc(100px - 2 * 20px);margin-left:calc(7px + 3px);padding:calc(2px * 3);max-width:calc(75% - 5px)",
+        )],
+    );
+    let invalid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "padding:calc(50% + 2px);margin-top:calc(1px * 2px)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    assert_eq!(
+        computed.width,
+        Dimension::Calc {
+            px: 20.0,
+            percent: 50.0
+        }
+    );
+    assert_eq!(computed.height, Dimension::Px(60.0));
+    assert_eq!(computed.margin.left, MarginValue::Px(10.0));
+    assert_eq!(computed.padding.left, 6.0);
+    assert_eq!(
+        computed.max_width,
+        Dimension::Calc {
+            px: -5.0,
+            percent: 75.0
+        }
+    );
+
+    let computed = style(&tree, invalid);
+    assert_eq!(computed.padding, Edges::ZERO);
+    assert_eq!(computed.margin.top, MarginValue::Px(0.0));
+}
+
+#[test]
+fn accepts_nested_parentheses_in_calc() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:calc((100px - (2 * 20px)) / 2)")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, sized).height, Dimension::Px(30.0));
+}
+
+#[test]
+fn resolves_rem_units_in_calc_and_variables() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "--spacing:0.25rem;width:calc(100% - 2rem);padding:calc(var(--spacing) * 3);margin-left:calc(1rem + 8px);margin-right:var(--spacing)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    assert_eq!(
+        computed.width,
+        Dimension::Calc {
+            px: -32.0,
+            percent: 100.0
+        }
+    );
+    assert_eq!(computed.padding.left, 12.0);
+    assert_eq!(computed.margin.left, MarginValue::Px(24.0));
+    assert_eq!(computed.margin.right, MarginValue::Px(4.0));
+}
+
+#[test]
+fn uses_the_root_font_size_for_rem_lengths() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "font-size:20px")]);
+    let body = element(&mut document, html, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "padding:1rem;margin:calc(2rem - 4px)")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    assert_eq!(computed.padding.top, 20.0);
+    assert_eq!(computed.margin.top, MarginValue::Px(36.0));
+}
