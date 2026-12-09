@@ -151,7 +151,8 @@ impl ViewerApp {
                 self.page = page;
                 self.layout = None;
                 self.layout_size = (0, 0);
-                // Node identifiers belong to the old document.
+                // Content and node identifiers belong to the old document.
+                self.scroll_y = 0.0;
                 self.scroll_x.clear();
                 if let Some(window) = &self.window {
                     window.set_title(&window_title(&self.page));

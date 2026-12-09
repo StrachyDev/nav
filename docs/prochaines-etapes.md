@@ -217,9 +217,10 @@ Fait :
 - le titre de la fenêtre affiche le nom du fichier ;
 - la taille de fenêtre initiale est configurable avec `--width`/`--height` ;
 - `R` ou `F5` recharge le fichier depuis le disque, vide le cache de layout et
-  reconstruit les styles au prochain rendu ;
+  reconstruit les styles au prochain rendu ; le scroll vertical revient en haut
+  et les offsets horizontaux par conteneur sont réinitialisés ;
 - un rechargement en échec journalise l'erreur et conserve la dernière frame
-  affichée ; les offsets de scroll par nœud sont réinitialisés au rechargement
+  affichée ; les offsets de scroll ne sont modifiés qu'après un rechargement
   réussi car les `NodeId` appartiennent à l'ancien document.
 
 ### 5. Texte réel (avant GPU) — terminé (spike intégré)
