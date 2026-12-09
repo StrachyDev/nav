@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, Position, StyleTree, TextAlign,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, Overflow, Position, StyleTree,
+    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -1288,17 +1288,30 @@ impl LayoutTree {
     }
 
     fn layout_block(&mut self, box_id: BoxId, containing: Rect, y: f32) {
+        let top_margin = self.boxes[box_id.index()].style.margin.top.px();
+        self.layout_block_with_margin(box_id, containing, y, top_margin);
+    }
+
+    /// Lays out a block-level box using an explicit used top margin, so that
+    /// margins collapsed with a parent can be positioned outside of it.
+    fn layout_block_with_margin(
+        &mut self,
+        box_id: BoxId,
+        containing: Rect,
+        y: f32,
+        top_margin: f32,
+    ) {
         if matches!(self.boxes[box_id.index()].kind, BoxKind::Image(_)) {
             self.layout_replaced(box_id, containing, y, false);
             return;
         }
-        self.layout_block_box(box_id, containing, y);
+        self.layout_block_box(box_id, containing, y, top_margin);
     }
 
     /// Lays out a block-level box in normal flow.
-    fn layout_block_box(&mut self, box_id: BoxId, containing: Rect, y: f32) {
+    fn layout_block_box(&mut self, box_id: BoxId, containing: Rect, y: f32, top_margin: f32) {
         self.calculate_block_width(box_id, containing);
-        self.calculate_block_position(box_id, containing, y);
+        self.calculate_block_position(box_id, containing, y, top_margin);
         if self.boxes[box_id.index()].is_flex() {
             self.layout_flex_children(box_id);
         } else if self.boxes[box_id.index()].is_grid() {
@@ -1352,10 +1365,19 @@ impl LayoutTree {
         b.margin = margin;
     }
 
-    fn calculate_block_position(&mut self, box_id: BoxId, containing: Rect, y: f32) {
+    fn calculate_block_position(
+        &mut self,
+        box_id: BoxId,
+        containing: Rect,
+        y: f32,
+        top_margin: f32,
+    ) {
         let b = &mut self.boxes[box_id.index()];
         b.content.x = containing.x + b.margin.left + b.border.left + b.padding.left;
-        b.content.y = y + b.margin.top + b.border.top + b.padding.top;
+        // Use the collapsed margin for positioning while keeping `b.margin`
+        // as the box's own computed margins, so the margin box keeps its
+        // usual meaning for positioned and replaced boxes.
+        b.content.y = y + top_margin + b.border.top + b.padding.top;
     }
 
     fn layout_block_children(&mut self, box_id: BoxId) {
@@ -1371,6 +1393,8 @@ impl LayoutTree {
             .partition(|child| !self.is_out_of_flow(*child));
 
         let has_block = in_flow.iter().any(|id| self.boxes[id.index()].is_block());
+        let suppress_first_top = self.collapses_top_with_first_child(box_id);
+        let collapse_bottom = self.collapses_bottom_with_last_child(box_id);
         let laid_out = if has_block {
             let mut laid_out = Vec::new();
             let mut inline_run = Vec::new();
@@ -1378,9 +1402,12 @@ impl LayoutTree {
             // edge. Adjacent block-level margins (and the margins of empty
             // blocks they pass through) collapse into this value.
             let mut pending_margin = 0.0;
+            // Whether the next block still touches the parent's content top.
+            let mut at_top = true;
             for child in in_flow {
                 if !self.boxes[child.index()].is_block() {
                     inline_run.push(child);
+                    at_top = false;
                     continue;
                 }
                 if !inline_run.is_empty() {
@@ -1396,11 +1423,18 @@ impl LayoutTree {
                     // A line box separates the margins on either side.
                     pending_margin = 0.0;
                 }
-                let top_margin = self.boxes[child.index()].style.margin.top.px();
+                // When the parent's top margin already collapsed with its
+                // first child, that child starts flush with the content top.
+                let top_margin = if at_top && suppress_first_top {
+                    0.0
+                } else {
+                    self.effective_top_margin(child)
+                };
+                at_top = false;
                 pending_margin = collapse_margins(pending_margin, top_margin);
-                // `layout_block` expects the top of the margin box and adds
-                // `margin.top` itself, so shift by the difference between the
-                // collapsed gap and the box's own top margin.
+                // `layout_block_with_margin` expects the top of the margin box
+                // and adds `top_margin` itself, so shift by the difference
+                // between the collapsed gap and the box's used top margin.
                 let child_y = cursor_y + pending_margin - top_margin;
                 let child_containing = Rect {
                     x: content_x,
@@ -1408,8 +1442,8 @@ impl LayoutTree {
                     width: content_width,
                     height: 0.0,
                 };
-                self.layout_block(child, child_containing, child_y);
-                let bottom_margin = self.boxes[child.index()].style.margin.bottom.px();
+                self.layout_block_with_margin(child, child_containing, child_y, top_margin);
+                let bottom_margin = self.effective_bottom_margin(child);
                 if self.collapses_through_margins(child) {
                     // The box has no height and no border or padding, so its
                     // bottom margin joins the pending margin instead of
@@ -1434,9 +1468,12 @@ impl LayoutTree {
                 cursor_y = end_y;
                 pending_margin = 0.0;
             }
-            // The last bottom margin still contributes to the parent's
-            // automatic height, matching the pre-collapsing behaviour.
-            cursor_y += pending_margin;
+            // When the parent can collapse its bottom margin with its last
+            // child's, that margin lives below the parent and is not part of
+            // its content height.
+            if !collapse_bottom {
+                cursor_y += pending_margin;
+            }
             laid_out
         } else {
             let (new_children, end_y) = self.layout_inline_children(
@@ -1462,6 +1499,101 @@ impl LayoutTree {
 
     fn is_out_of_flow(&self, box_id: BoxId) -> bool {
         self.boxes[box_id.index()].style.position.is_out_of_flow()
+    }
+
+    /// Returns the first in-flow child, skipping absolutely positioned ones.
+    fn first_in_flow_child(&self, box_id: BoxId) -> Option<BoxId> {
+        self.boxes[box_id.index()]
+            .children
+            .iter()
+            .copied()
+            .find(|child| !self.is_out_of_flow(*child))
+    }
+
+    /// Returns the last in-flow child, skipping absolutely positioned ones.
+    fn last_in_flow_child(&self, box_id: BoxId) -> Option<BoxId> {
+        self.boxes[box_id.index()]
+            .children
+            .iter()
+            .rev()
+            .copied()
+            .find(|child| !self.is_out_of_flow(*child))
+    }
+
+    /// Returns whether a box establishes a new block formatting context, which
+    /// prevents its margins from collapsing with its children's.
+    fn establishes_formatting_context(&self, box_id: BoxId) -> bool {
+        let b = &self.boxes[box_id.index()];
+        b.style.position.is_out_of_flow()
+            || !matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
+            || b.style.overflow != Overflow::Visible
+            || b.style.overflow_x != Overflow::Visible
+            || b.style.overflow_y != Overflow::Visible
+    }
+
+    /// Returns whether the box's top margin collapses with its first child's.
+    fn collapses_top_with_first_child(&self, box_id: BoxId) -> bool {
+        if Some(box_id) == self.root || self.establishes_formatting_context(box_id) {
+            return false;
+        }
+        let b = &self.boxes[box_id.index()];
+        if b.padding.top != 0.0 || b.border.top != 0.0 {
+            return false;
+        }
+        // `padding`/`border` are only known once the box has been laid out;
+        // fall back to the style before that.
+        let edges = UsedEdges::from_style(&b.style);
+        if edges.padding.top != 0.0 || edges.border.top != 0.0 {
+            return false;
+        }
+        self.first_in_flow_child(box_id)
+            .is_some_and(|child| self.boxes[child.index()].is_block())
+    }
+
+    /// Returns whether the box's bottom margin collapses with its last child's.
+    fn collapses_bottom_with_last_child(&self, box_id: BoxId) -> bool {
+        if Some(box_id) == self.root || self.establishes_formatting_context(box_id) {
+            return false;
+        }
+        let b = &self.boxes[box_id.index()];
+        if b.style.height != Dimension::Auto {
+            return false;
+        }
+        if b.padding.bottom != 0.0 || b.border.bottom != 0.0 {
+            return false;
+        }
+        let edges = UsedEdges::from_style(&b.style);
+        if edges.padding.bottom != 0.0 || edges.border.bottom != 0.0 {
+            return false;
+        }
+        self.last_in_flow_child(box_id)
+            .is_some_and(|child| self.boxes[child.index()].is_block())
+    }
+
+    /// The margin actually applied above a box, including margins collapsed
+    /// from its first-child chain.
+    fn effective_top_margin(&self, box_id: BoxId) -> f32 {
+        let own = self.boxes[box_id.index()].style.margin.top.px();
+        if !self.collapses_top_with_first_child(box_id) {
+            return own;
+        }
+        match self.first_in_flow_child(box_id) {
+            Some(child) => collapse_margins(own, self.effective_top_margin(child)),
+            None => own,
+        }
+    }
+
+    /// The margin actually applied below a box, including margins collapsed
+    /// from its last-child chain.
+    fn effective_bottom_margin(&self, box_id: BoxId) -> f32 {
+        let own = self.boxes[box_id.index()].style.margin.bottom.px();
+        if !self.collapses_bottom_with_last_child(box_id) {
+            return own;
+        }
+        match self.last_in_flow_child(box_id) {
+            Some(child) => collapse_margins(own, self.effective_bottom_margin(child)),
+            None => own,
+        }
     }
 
     /// Returns whether a block's top and bottom margins collapse through it.
@@ -2009,7 +2141,10 @@ impl LayoutTree {
         match kind {
             BoxKind::Text(_) => self.layout_grid_text(id, cell),
             BoxKind::Image(_) => self.layout_replaced(id, cell, cell.y, false),
-            _ => self.layout_block_box(id, cell, cell.y),
+            _ => {
+                let top_margin = self.boxes[id.index()].style.margin.top.px();
+                self.layout_block_box(id, cell, cell.y, top_margin);
+            }
         }
         self.boxes[id.index()].margin_box().height
     }

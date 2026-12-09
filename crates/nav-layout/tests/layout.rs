@@ -3659,3 +3659,106 @@ fn empties_collapse_their_own_margins_and_neighbours() {
     // The empty box does not advance the flow.
     assert_eq!(second_box.content().y, first_box.content().height + 20.0);
 }
+
+#[test]
+fn collapses_parent_top_margin_with_first_child() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(&mut document, body, "div", &[("style", "margin-top:10px")]);
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-top:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent box");
+    let child_box = find_box_for_node(&layout, child).expect("child box");
+    // max(10, 20) applies above the parent and the child sits flush inside.
+    assert_eq!(parent_box.content().y, 20.0);
+    assert_eq!(child_box.content().y, 20.0);
+}
+
+#[test]
+fn padding_prevents_parent_top_margin_collapsing() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin-top:10px;padding-top:5px")],
+    );
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-top:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent box");
+    let child_box = find_box_for_node(&layout, child).expect("child box");
+    assert_eq!(parent_box.content().y, 15.0);
+    assert_eq!(child_box.content().y, 35.0);
+}
+
+#[test]
+fn collapses_parent_bottom_margin_with_last_child() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(&mut document, body, "div", &[]);
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-bottom:20px")],
+    );
+    let sibling = element(&mut document, body, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent box");
+    let child_box = find_box_for_node(&layout, child).expect("child box");
+    let sibling_box = find_box_for_node(&layout, sibling).expect("sibling box");
+    // The child's bottom margin moves outside the auto-height parent.
+    assert_eq!(parent_box.content().height, 10.0);
+    assert_eq!(child_box.content().y, parent_box.content().y);
+    assert_eq!(sibling_box.content().y, 30.0);
+}
+
+#[test]
+fn definite_parent_height_keeps_last_child_bottom_margin_inside() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(&mut document, body, "div", &[("style", "height:40px")]);
+    element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-bottom:20px")],
+    );
+    let sibling = element(&mut document, body, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent box");
+    let sibling_box = find_box_for_node(&layout, sibling).expect("sibling box");
+    assert_eq!(parent_box.content().height, 40.0);
+    assert_eq!(sibling_box.content().y, 40.0);
+}

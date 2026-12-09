@@ -1,4 +1,4 @@
-fill rect=(0.00, 0.00, 320.00, 152.80) color=#fafafa clip=none
+fill rect=(0.00, 12.00, 320.00, 128.80) color=#fafafa clip=none
 fill rect=(12.00, 12.00, 240.00, 128.80) color=#eef4ff clip=none
 fill rect=(12.00, 12.00, 240.00, 2.00) color=#336699 clip=none
 fill rect=(12.00, 138.80, 240.00, 2.00) color=#336699 clip=none
