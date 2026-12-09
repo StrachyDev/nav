@@ -20,6 +20,8 @@ mesure reproductible et d'une fixture connue.
 | Tous les benchmarks | `cargo bench -p nav-engine` |
 | Un benchmark précis | `cargo bench -p nav-engine -- page_load` |
 | Phases de la CLI | `cargo run -p nav-cli --release -- examples/demo.html --out /tmp/demo.ppm --timings` |
+| Audit d'un viewport | `cargo run -p nav-cli --release -- examples/shaped.html --width 360 --height 800 --out /tmp/shaped-360.ppm` |
+| Capture d'une zone défilante | ajouter `--scroll-x .scroll_x=400` |
 | Temps mural et mémoire | `/usr/bin/time -v target/release/nav examples/youtube.html --out /tmp/youtube.ppm` |
 | Compteurs CPU | `perf stat -d target/release/nav examples/demo.html > /dev/null` |
 | Profil d'appels | `perf record -g target/release/nav examples/demo.html > /dev/null` puis `perf report` |
@@ -94,6 +96,17 @@ timings: load 28.500 ms, layout 0.040 ms, render 2.100 ms
 Pour une mesure système complète, préférer `/usr/bin/time -v` et `perf stat` à
 une mesure interne, car ils incluent le démarrage du processus et les appels
 système.
+
+La CLI accepte `--width` et `--height` pour construire les styles et le layout
+au viewport choisi. `--scroll-x selector=pixels` applique un offset horizontal
+à une zone identifiée par balise, `#id` ou `.classe`, borné à sa plage valide.
+Le fond de canvas est calculé avec les styles du même viewport que le layout.
+Exemple pour les deux slides de `shaped.html` :
+
+```sh
+cargo run -p nav-cli --release -- examples/shaped.html --width 360 --height 800 \
+  --scroll-x .scroll_x=400 --out /tmp/shaped-second-slide.ppm --timings
+```
 
 ## Lecture d'une baseline
 

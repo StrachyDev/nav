@@ -384,6 +384,9 @@ Responsabilité actuelle :
   border box, avec coins arrondis simples sur fonds et images ;
 - couleur d'effacement du canvas issue du fond calculé de `html`, ou de `body`
   si celui de `html` est transparent ;
+- API `Page::render_layout_with_background` pour peindre un layout construit
+  avec un viewport CSS non standard en conservant la couleur de canvas calculée
+  pour ce même viewport ;
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`

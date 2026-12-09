@@ -154,14 +154,31 @@ impl Page {
         scroll_y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Canvas {
-        let list = build_display_list_with_scroll(layout, scroll_x);
-        render_to_canvas_scrolled(
-            &list,
+        self.render_layout_with_background(
+            layout,
             viewport_width,
             viewport_height,
-            canvas_background(self.document(), &self.styles),
             scroll_y,
+            scroll_x,
+            canvas_background(self.document(), &self.styles),
         )
+    }
+
+    /// Renders a previously built layout with an explicit canvas background.
+    ///
+    /// This is useful when the caller computed styles for a non-default
+    /// viewport and needs the root/body background to match that viewport.
+    pub fn render_layout_with_background(
+        &self,
+        layout: &LayoutTree,
+        viewport_width: u32,
+        viewport_height: u32,
+        scroll_y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        background: nav_css::Color,
+    ) -> Canvas {
+        let list = build_display_list_with_scroll(layout, scroll_x);
+        render_to_canvas_scrolled(&list, viewport_width, viewport_height, background, scroll_y)
     }
 
     /// Returns horizontal scroll containers for this viewport.

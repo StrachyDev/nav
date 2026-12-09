@@ -88,6 +88,16 @@ Afficher les durées de chargement, de layout et de rendu :
 cargo run -p nav-cli --release -- chemin/vers/page.html --out rendu.ppm --timings
 ```
 
+Auditer une page à un viewport précis et capturer un carrousel horizontal :
+
+```sh
+cargo run -p nav-cli --release -- examples/shaped.html --width 360 --height 800 \
+  --scroll-x .scroll_x=400 --out /tmp/shaped-360.ppm --timings
+```
+
+`--scroll-x` accepte un sélecteur simple par nom de balise, `#id` ou `.classe`
+et borne l'offset à la plage de défilement du conteneur.
+
 Ouvrir la page dans une fenêtre (rendu logiciel) :
 
 ```sh

@@ -2736,14 +2736,8 @@ impl LayoutTree {
         } else {
             let preferred = self.max_content_width(&children);
             let available = (container.width - edges.horizontal()).max(0.0);
-            let width = if is_row {
-                forced_content.map_or_else(
-                    || {
-                        let auto_width = if stretch_width { available } else { preferred };
-                        resolve_content_width(&style, container.width, available, auto_width)
-                    },
-                    |main| clamp_width(&style, main, container.width, edges.horizontal_extra()),
-                )
+            let width = if let Some(main) = forced_content {
+                clamp_width(&style, main, container.width, edges.horizontal_extra())
             } else {
                 let auto_width = if stretch_width { available } else { preferred };
                 resolve_content_width(&style, container.width, available, auto_width)
@@ -3306,7 +3300,14 @@ impl LayoutTree {
                         }
                         let child_box = &self.boxes[child.index()];
                         let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
-                        let child_width = self.preferred_content_width(child) + child_extras;
+                        let child_style = &child_box.style;
+                        let child_width = if child_style.flex_basis == Dimension::Percent(0.0)
+                            && child_style.flex_grow > 0.0
+                        {
+                            child_extras
+                        } else {
+                            self.preferred_content_width(child) + child_extras
+                        };
                         if is_row {
                             if count > 0 {
                                 inner += b.style.column_gap;

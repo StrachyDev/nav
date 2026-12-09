@@ -204,3 +204,35 @@ fn renders_to_ppm_output() {
     let ppm = fs::read(&out).expect("ppm exists");
     assert!(ppm.starts_with(b"P6\n800 600\n255\n"));
 }
+
+#[test]
+fn renders_a_horizontal_scroll_container_at_a_requested_offset() {
+    let directory = test_dir("cli-horizontal-scroll");
+    let path = directory.join("scroll.html");
+    let output_path = directory.join("scroll.ppm");
+    fs::write(
+        &path,
+        "<!doctype html><style>.track{display:flex;width:100%;overflow-x:auto}.slide{flex:0 0 100%;height:20px}</style><div class='track'><section class='slide'>one</section><section class='slide'>two</section></div>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--width"),
+        std::ffi::OsStr::new("360"),
+        std::ffi::OsStr::new("--scroll-x"),
+        std::ffi::OsStr::new(".track=360"),
+        std::ffi::OsStr::new("--out"),
+        output_path.as_os_str(),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ppm = fs::read(output_path).expect("rendered PPM");
+    assert!(ppm.starts_with(b"P6\n360 600\n255\n"));
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("rendered 360x600"));
+}

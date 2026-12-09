@@ -813,6 +813,50 @@ fn sizes_images_from_intrinsic_and_css_dimensions() {
 }
 
 #[test]
+fn flex_growing_images_shrink_into_narrow_rows() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px;gap:16px")],
+    );
+    let first = element(
+        &mut document,
+        row,
+        "img",
+        &[("style", "flex:1;max-width:100%")],
+    );
+    let second = element(
+        &mut document,
+        row,
+        "img",
+        &[("style", "flex:1;max-width:100%")],
+    );
+    let image = || {
+        Arc::new(ImageData {
+            width: 900,
+            height: 1900,
+            pixels: Arc::from(vec![0u8; 900 * 1900 * 4]),
+        })
+    };
+    let images = HashMap::from([(first, image()), (second, image())]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 300.0, &images);
+    let first_box = find_box_for_node(&layout, first).expect("first image");
+    let second_box = find_box_for_node(&layout, second).expect("second image");
+
+    assert!((first_box.content().width - 142.0).abs() < 0.1);
+    assert!((second_box.content().width - 142.0).abs() < 0.1);
+    assert!(second_box.content().x + second_box.content().width <= 300.1);
+    assert!((first_box.content().height - (142.0 * 1900.0 / 900.0)).abs() < 0.1);
+}
+
+#[test]
 fn images_participate_in_line_height() {
     let mut document = Document::new();
     let root = document.root();
