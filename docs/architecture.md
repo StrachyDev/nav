@@ -304,11 +304,11 @@ Responsabilité actuelle :
 - conteneurs `display: grid` : `grid-template-columns` et
   `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
   `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` et `minmax(min, max)` (le
-  minimum est réservé) ; les items sont placés automatiquement
-  ligne par ligne, `grid-column`/`grid-row` peuvent demander `span N` ou des
-  numéros de ligne explicites (négatifs compris, `1 / -1` couvrant toute la
-  grille), `gap` espace les pistes, les colonnes `fr` et `auto` se partagent
-  l'espace libre,
+  minimum est réservé), le raccourci `grid-area` ; les items sont placés
+  automatiquement ligne par ligne, `grid-column`/`grid-row` peuvent demander
+  `span N` ou des numéros de ligne explicites (négatifs compris, `1 / -1`
+  couvrant toute la grille), `gap` espace les pistes, les colonnes `fr` et
+  `auto` se partagent l'espace libre,
   les lignes `fr` se partagent la hauteur définie du conteneur et les lignes
   automatiques prennent la hauteur de leur contenu ; les items à hauteur
   automatique sont étirés à la hauteur de leur cellule ;

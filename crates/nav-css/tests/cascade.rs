@@ -1972,6 +1972,40 @@ fn parses_grid_line_placement_and_spans() {
 }
 
 #[test]
+fn parses_grid_area_shorthand() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let pinned = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-area:1 / 2 / 3 / -1")],
+    );
+    let corner = element(&mut document, body, "div", &[("style", "grid-area:1/1")]);
+    let named = element(&mut document, body, "div", &[("style", "grid-area:header")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    let computed = style(&tree, pinned);
+    assert_eq!(computed.grid_row_start, Some(1));
+    assert_eq!(computed.grid_row_end, Some(3));
+    assert_eq!(computed.grid_column_start, Some(2));
+    assert_eq!(computed.grid_column_end, Some(-1));
+
+    let computed = style(&tree, corner);
+    assert_eq!(computed.grid_row_start, Some(1));
+    assert_eq!(computed.grid_row_end, None);
+    assert_eq!(computed.grid_column_start, Some(1));
+    assert_eq!(computed.grid_column_end, None);
+
+    // Named areas are not interpreted yet, so the declaration is dropped.
+    let computed = style(&tree, named);
+    assert_eq!(computed.grid_row_start, None);
+    assert_eq!(computed.grid_column_start, None);
+}
+
+#[test]
 fn parses_auto_repeat_and_minmax_tracks() {
     let mut document = Document::new();
     let root = document.root();

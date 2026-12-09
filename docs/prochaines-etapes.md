@@ -117,7 +117,8 @@ Fait :
   `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` (compte calculé sur la
   dimension du conteneur), `minmax(min, max)` avec minimum réservé,
   `grid-column`/`grid-row` avec `span N`, numéros de ligne explicites (y
-  compris négatifs comme `1 / -1`) et paires `début / fin`, `gap`, placement
+  compris négatifs comme `1 / -1`) et paires `début / fin`, le raccourci
+  `grid-area`, `gap`, placement
   automatique ligne par ligne, lignes `fr` réparties dans une hauteur définie,
   lignes automatiques dimensionnées par leur contenu et étirement vertical des
   items à hauteur automatique ;

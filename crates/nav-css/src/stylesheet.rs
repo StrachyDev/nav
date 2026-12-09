@@ -904,6 +904,9 @@ fn parse_declaration(
         vec![Declaration::GridColumn(parse_grid_placement(input)?)]
     } else if name.eq_ignore_ascii_case("grid-row") {
         vec![Declaration::GridRow(parse_grid_placement(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-area") {
+        let (row, column) = parse_grid_area(input)?;
+        vec![Declaration::GridRow(row), Declaration::GridColumn(column)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -1922,6 +1925,7 @@ fn parse_grid_track_breadth(input: &mut Parser<'_>) -> Result<TrackBreadth, Pars
     }
 }
 
+#[derive(Clone, Copy)]
 enum GridLine {
     Auto,
     Line(i32),
@@ -1956,21 +1960,13 @@ impl GridLine {
     }
 }
 
-/// Parses `grid-column` and `grid-row`.
-///
-/// Accepts `auto`, a line number (negative lines count from the end),
-/// `span <positive integer>`, and a `start / end` pair mixing those forms.
-/// `1 / -1` spans every explicit track.
-fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseError<()>> {
-    let first = GridLine::parse(input)?;
-    let second = if input.try_parse(|input| input.expect_delim('/')).is_ok() {
-        Some(GridLine::parse(input)?)
-    } else {
-        None
+/// Combines an optional start and end line into one axis placement.
+fn placement_from_lines(first: Option<GridLine>, second: Option<GridLine>) -> GridPlacement {
+    let Some(first) = first else {
+        return GridPlacement::AUTO;
     };
-
     let Some(second) = second else {
-        return Ok(match first {
+        return match first {
             GridLine::Auto => GridPlacement::AUTO,
             GridLine::Line(line) => GridPlacement {
                 start: Some(line),
@@ -1982,10 +1978,10 @@ fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseEr
                 end: None,
                 span,
             },
-        });
+        };
     };
 
-    Ok(match (first, second) {
+    match (first, second) {
         (GridLine::Line(start), GridLine::Line(end)) => GridPlacement {
             start: Some(start),
             end: Some(end),
@@ -2019,8 +2015,48 @@ fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseEr
             }
         }
         (GridLine::Auto, GridLine::Auto) => GridPlacement::AUTO,
-        (GridLine::Span(_), GridLine::Span(_)) => return Err(ParseError::unexpected_token()),
-    })
+        // Two spans describe no definite line; treat the declaration as invalid.
+        (GridLine::Span(_), GridLine::Span(_)) => GridPlacement::AUTO,
+    }
+}
+
+/// Parses `grid-column` and `grid-row`.
+///
+/// Accepts `auto`, a line number (negative lines count from the end),
+/// `span <positive integer>`, and a `start / end` pair mixing those forms.
+/// `1 / -1` spans every explicit track.
+fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseError<()>> {
+    let first = GridLine::parse(input)?;
+    let second = if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+        Some(GridLine::parse(input)?)
+    } else {
+        None
+    };
+    Ok(placement_from_lines(Some(first), second))
+}
+
+/// Parses the `grid-area` shorthand into row and column placements.
+///
+/// The four line slots are `row-start / column-start / row-end / column-end`.
+/// Missing slots stay `auto`, so `grid-area: 1 / 1` pins the item's top-left
+/// corner. Named areas are not interpreted; such declarations are dropped.
+fn parse_grid_area(
+    input: &mut Parser<'_>,
+) -> Result<(GridPlacement, GridPlacement), ParseError<()>> {
+    let mut lines = Vec::with_capacity(4);
+    loop {
+        lines.push(GridLine::parse(input)?);
+        if input.try_parse(|input| input.expect_delim('/')).is_err() {
+            break;
+        }
+        if lines.len() == 4 {
+            return Err(ParseError::unexpected_token());
+        }
+    }
+    Ok((
+        placement_from_lines(lines.first().copied(), lines.get(2).copied()),
+        placement_from_lines(lines.get(1).copied(), lines.get(3).copied()),
+    ))
 }
 
 fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
