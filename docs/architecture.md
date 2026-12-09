@@ -174,8 +174,10 @@ Responsabilité actuelle :
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`,
   `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` (notation
-  *An+B* via `cssparser::parse_nth`) et `:not(...)` (argument limité à un
-  composé simple) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
+  *An+B* via `cssparser::parse_nth`), `:not(...)` (argument limité à un composé
+  simple), `:is(...)` et `:where(...)` (listes de sélecteurs complets, entrées
+  invalides ignorées, spécificité du meilleur argument pour `:is()` et nulle
+  pour `:where()`) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
   matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,

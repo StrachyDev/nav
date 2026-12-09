@@ -1142,6 +1142,72 @@ fn pseudo_class_specificity_counts_negated_selector() {
 }
 
 #[test]
+fn matches_is_and_where_pseudo_classes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let section = element(&mut document, body, "section", &[("class", "dark")]);
+    let paragraph = element(&mut document, section, "p", &[("class", "target")]);
+    let span = element(&mut document, body, "span", &[]);
+    let other = element(&mut document, body, "div", &[("class", "other")]);
+    let plain = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        ":is(p, span) { color: red; } \
+         :where(section .target) { background-color: blue; } \
+         div:is(.missing, .other) { color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+    assert_eq!(style(&tree, span).color, Color::RED);
+    assert_eq!(style(&tree, paragraph).background_color, Color::BLUE);
+    assert_eq!(style(&tree, other).color, Color::GREEN);
+    assert_ne!(style(&tree, plain).color, Color::GREEN);
+}
+
+#[test]
+fn is_takes_argument_specificity_and_where_is_zero() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("class", "note"), ("id", "main")],
+    );
+    let sheets = [StyleSheet::parse(
+        "p { color: red; } \
+         :where(#main) { color: blue; } \
+         :is(#main) { background-color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+    assert_eq!(style(&tree, paragraph).background_color, Color::GREEN);
+}
+
+#[test]
+fn is_ignores_invalid_selector_list_entries() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[("class", "note")]);
+    let div = element(&mut document, body, "div", &[("class", "note")]);
+    let sheets = [StyleSheet::parse(
+        ":is(p, > .broken, .note) { color: red; } \
+         :is(.missing, > .also-broken) { color: blue; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::RED);
+    assert_eq!(style(&tree, div).color, Color::RED);
+}
+
+#[test]
 fn matches_empty_pseudo_class() {
     let mut document = Document::new();
     let root = document.root();

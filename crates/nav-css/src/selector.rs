@@ -70,6 +70,50 @@ impl Selector {
         input.parse_comma_separated(|input| Self::parse(input))
     }
 
+    /// Parses a forgiving selector list, as used by `:is()` and `:where()`.
+    ///
+    /// Invalid entries are skipped instead of rejecting the whole list, matching
+    /// the forgiving-list behaviour of those pseudo-classes.
+    fn parse_forgiving_list(input: &mut Parser<'_>) -> Result<Vec<Self>, ParseError<()>> {
+        let mut selectors = Vec::new();
+        loop {
+            input.skip_whitespace();
+            if input.is_exhausted() {
+                break;
+            }
+            match input.try_parse(|input| Self::parse(input)) {
+                Ok(selector) => {
+                    input.skip_whitespace();
+                    if input.is_exhausted() {
+                        selectors.push(selector);
+                        break;
+                    }
+                    if input
+                        .try_parse(|input| -> Result<(), ParseError<()>> {
+                            input.expect_comma()?;
+                            Ok(())
+                        })
+                        .is_ok()
+                    {
+                        selectors.push(selector);
+                    } else {
+                        Self::skip_to_comma(input);
+                    }
+                }
+                Err(_) => Self::skip_to_comma(input),
+            }
+        }
+        Ok(selectors)
+    }
+
+    fn skip_to_comma(input: &mut Parser<'_>) {
+        while let Ok(token) = input.next_including_whitespace() {
+            if matches!(token, Token::Comma) {
+                break;
+            }
+        }
+    }
+
     fn parse(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
         input.skip_whitespace();
         let mut compounds = vec![CompoundSelector::parse(input)?];
@@ -79,6 +123,9 @@ impl Selector {
             let had_whitespace = matches!(peek_token(input), Some(Token::WhiteSpace(_)));
             input.skip_whitespace();
             if input.is_exhausted() {
+                break;
+            }
+            if matches!(peek_token(input), Some(Token::Comma)) {
                 break;
             }
             let combinator = match peek_token(input) {
@@ -210,6 +257,8 @@ enum PseudoClass {
     NthOfType(i32, i32),
     NthLastOfType(i32, i32),
     Not(Box<CompoundSelector>),
+    Is(Vec<Selector>),
+    Where(Vec<Selector>),
     Never,
 }
 
@@ -230,6 +279,12 @@ impl PseudoClass {
     fn specificity(&self) -> u32 {
         match self {
             Self::Not(inner) => inner.specificity(),
+            Self::Is(selectors) => selectors
+                .iter()
+                .map(Selector::specificity)
+                .max()
+                .unwrap_or(0),
+            Self::Where(_) => 0,
             _ => CLASS_SPECIFICITY,
         }
     }
@@ -268,6 +323,9 @@ impl PseudoClass {
                 nth_matches(*a, *b, sibling_position(document, node, true, true))
             }
             Self::Not(inner) => !inner.matches(document, node),
+            Self::Is(selectors) | Self::Where(selectors) => selectors
+                .iter()
+                .any(|selector| selector.matches(document, node)),
             Self::Never => false,
         }
     }
@@ -435,7 +493,10 @@ impl CompoundSelector {
 
         loop {
             match peek_token(input) {
-                Some(Token::WhiteSpace(_)) | Some(Token::Delim('>' | '+' | '~')) | None => break,
+                Some(Token::WhiteSpace(_))
+                | Some(Token::Delim('>' | '+' | '~'))
+                | Some(Token::Comma)
+                | None => break,
                 _ => {}
             }
             match input.next_including_whitespace() {
@@ -490,6 +551,17 @@ impl CompoundSelector {
                     Ok(compound)
                 })?;
                 Ok(PseudoClass::Not(Box::new(inner)))
+            }
+            Token::Function(name)
+                if name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") =>
+            {
+                let is_where = name.eq_ignore_ascii_case("where");
+                let selectors = input.parse_nested_block(Selector::parse_forgiving_list)?;
+                Ok(if is_where {
+                    PseudoClass::Where(selectors)
+                } else {
+                    PseudoClass::Is(selectors)
+                })
             }
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
