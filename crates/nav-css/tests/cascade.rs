@@ -6,8 +6,8 @@ use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Clear, Color, ComputedStyle,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight, GradientDirection,
     GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow,
-    Position, StyleSheet, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
-    stylesheets_from_document,
+    Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree, TextAlign, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -418,6 +418,29 @@ fn parses_overflow_axes_independently() {
     assert_eq!(style(&tree, container).overflow_x, Overflow::Hidden);
     assert_eq!(style(&tree, container).overflow_y, Overflow::Hidden);
     assert_eq!(style(&tree, body).overflow_x, Overflow::Visible);
+}
+
+#[test]
+fn parses_scroll_snap_type_and_alignment() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let container = element(&mut document, body, "div", &[]);
+    let child = element(&mut document, container, "section", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { scroll-snap-type: x mandatory; } section { scroll-snap-align: center; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(
+        style(&tree, container).scroll_snap_type,
+        ScrollSnapType::XMandatory
+    );
+    assert_eq!(
+        style(&tree, child).scroll_snap_align,
+        ScrollSnapAlign::Center
+    );
 }
 
 #[test]

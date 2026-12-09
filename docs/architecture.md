@@ -389,6 +389,7 @@ Responsabilité actuelle :
   pour ce même viewport ;
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
+- calcul des positions de snap horizontales pour `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start | center | end` sur enfants directs des conteneurs scrollables ; le viewer applique le snap après le geste ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`
   (TrueType par défaut, bitmap 5x7 pour les tests), repositionnés sur la ligne
   de base avec un demi-interligne dérivé de `line-height` ;
@@ -398,7 +399,9 @@ Responsabilité actuelle :
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
 
-Limites volontaires : pas de shaping/bidi, pas de `srcset` ni
+Limites volontaires : scroll snap limité à l'axe horizontal, enfants directs,
+alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
+vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas de `srcset` ni
 d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
 couches, pas de SVG, pas de style de bordure autre que `solid`,
 `scroll`/`auto` traités comme `hidden` sans barres de défilement, pas de

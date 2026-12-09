@@ -15,7 +15,7 @@ Fonctionnel :
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
-- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement.
+- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; snap horizontal `mandatory`/`proximity` sur enfants directs.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
@@ -280,6 +280,11 @@ Fait :
   `scroll-snap-type`, `scroll-snap-align`, `outline`, `text-decoration`,
   `font-family`, `font-style`, `letter-spacing`, `text-transform` et
   `user-select`. La feuille ne contient pas de `@media`.
+- `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start |
+  center | end` : points d'accroche horizontaux sur enfants directs dans les
+  zones scrollables ; le viewer cale les offsets après le geste et la CLI
+  applique le point le plus proche à `--scroll-x` ; la proximité est un seuil
+  fixe de 24 px dans ce MVP.
 
 Baseline indicative sur la machine de développement (release, démo `demo.html`) :
 parsing ~45 µs, cascade ~16 µs, layout TrueType ~25 µs, display list ~0,5 µs,
@@ -295,9 +300,9 @@ représenterait qu'environ 5 % de la frame actuelle.
 
 ### 7. Étape suivante “grosse” (après 1-6)
 
-- Pour le cas concret shaped, implémenter `scroll-snap` autour des offsets
-  horizontaux existants et valider le carrousel à 360 px et 1280 px ; ensuite
-  ajouter les propriétés typographiques manquantes selon l'écart visuel mesuré.
+- Pour le cas concret shaped, vérifier visuellement les points d'accroche dans
+  le viewer à 360 px et 1280 px ; ensuite ajouter les propriétés typographiques
+  manquantes selon l'écart visuel mesuré.
 - Spike `wgpu` isolé pour présenter le framebuffer / primitives 2D (sans coupler au moteur trop tôt).
 - Continuer selon `docs/architecture.md` (display list plus riche, puis backend fenêtre/GPU).
 
@@ -306,7 +311,7 @@ représenterait qu'environ 5 % de la frame actuelle.
 - Police unique DejaVu Sans embarquée ; pas de sélection par famille, pas de `font-weight` réel ni d'italique. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
-- Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette, capture d'un offset dans la CLI ; pas de barres de défilement visibles ni de scroll-snap.
+- Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette, capture d'un offset dans la CLI ; snap horizontal limité aux enfants directs et alignements start/center/end ; pas de barres de défilement visibles.
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Effondrement des marges verticales limité aux frères adjacents, aux blocs
   vides et au premier/dernier enfant d'un parent ; il ne traverse pas encore un

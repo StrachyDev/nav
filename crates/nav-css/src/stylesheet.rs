@@ -17,7 +17,8 @@ use crate::style::{
     Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
     FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
     LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow,
-    Position, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    Position, ScrollSnapAlign, ScrollSnapType, TextAlign, TrackBreadth, TrackSize, VerticalAlign,
+    WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -957,6 +958,12 @@ fn parse_declaration(
         vec![Declaration::OverflowX(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("overflow-y") {
         vec![Declaration::OverflowY(parse_overflow(input)?)]
+    } else if name.eq_ignore_ascii_case("scroll-snap-type") {
+        vec![Declaration::ScrollSnapType(parse_scroll_snap_type(input)?)]
+    } else if name.eq_ignore_ascii_case("scroll-snap-align") {
+        vec![Declaration::ScrollSnapAlign(parse_scroll_snap_align(
+            input,
+        )?)]
     } else if name.eq_ignore_ascii_case("text-align") {
         vec![Declaration::TextAlign(parse_text_align(input)?)]
     } else if name.eq_ignore_ascii_case("box-sizing") {
@@ -1981,6 +1988,52 @@ fn parse_overflow(input: &mut Parser<'_>) -> Result<Overflow, ParseError<()>> {
     match name.as_str() {
         "visible" => Ok(Overflow::Visible),
         "hidden" | "scroll" | "auto" => Ok(Overflow::Hidden),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_scroll_snap_type(input: &mut Parser<'_>) -> Result<ScrollSnapType, ParseError<()>> {
+    let axis = input.expect_ident()?.to_ascii_lowercase();
+    if axis == "none" {
+        return Ok(ScrollSnapType::None);
+    }
+    let strictness = if input
+        .try_parse(|input| input.expect_ident_matching("mandatory"))
+        .is_ok()
+    {
+        true
+    } else if input
+        .try_parse(|input| input.expect_ident_matching("proximity"))
+        .is_ok()
+    {
+        false
+    } else {
+        return Err(ParseError::unexpected_token());
+    };
+    match (axis.as_str(), strictness) {
+        ("x", true) => Ok(ScrollSnapType::XMandatory),
+        ("x", false) => Ok(ScrollSnapType::XProximity),
+        ("y", true) => Ok(ScrollSnapType::YMandatory),
+        ("y", false) => Ok(ScrollSnapType::YProximity),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_scroll_snap_align(input: &mut Parser<'_>) -> Result<ScrollSnapAlign, ParseError<()>> {
+    let first = input.expect_ident()?.to_ascii_lowercase();
+    if first == "none" {
+        return Ok(ScrollSnapAlign::None);
+    }
+    // The second alignment axis is parsed but this MVP currently stores the
+    // inline-axis alignment only; shaped uses a single value.
+    let second = input
+        .try_parse(|input| input.expect_ident().map(|value| value.to_ascii_lowercase()))
+        .ok();
+    let value = second.as_deref().unwrap_or(&first);
+    match value {
+        "start" => Ok(ScrollSnapAlign::Start),
+        "center" => Ok(ScrollSnapAlign::Center),
+        "end" => Ok(ScrollSnapAlign::End),
         _ => Err(ParseError::unexpected_token()),
     }
 }

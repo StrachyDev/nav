@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use nav_engine::{Color, LayoutTree, NodeData, NodeId, Page, StyleTree};
+use nav_engine::{Color, LayoutTree, NodeData, NodeId, Page, ScrollSnapType, StyleTree};
 
 mod layout;
 mod styles;
@@ -127,7 +127,28 @@ fn main() -> ExitCode {
                             .into_iter()
                             .find(|area| area.node == node)
                             .expect("scrollable area was matched");
-                        scroll_x.insert(node, scroll_x_offset.min(area.max_scroll_x));
+                        let requested = scroll_x_offset.min(area.max_scroll_x);
+                        let offset = match area.snap_type {
+                            ScrollSnapType::XMandatory => area
+                                .snap_points
+                                .iter()
+                                .copied()
+                                .min_by(|a, b| {
+                                    (a - requested).abs().total_cmp(&(b - requested).abs())
+                                })
+                                .unwrap_or(requested),
+                            ScrollSnapType::XProximity => area
+                                .snap_points
+                                .iter()
+                                .copied()
+                                .min_by(|a, b| {
+                                    (a - requested).abs().total_cmp(&(b - requested).abs())
+                                })
+                                .filter(|snap| (snap - requested).abs() <= 24.0)
+                                .unwrap_or(requested),
+                            _ => requested,
+                        };
+                        scroll_x.insert(node, offset);
                     }
                     Some(_) => {
                         return usage_error("--scroll-x target is not horizontally scrollable");

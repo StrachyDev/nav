@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nav_css::{Overflow, StyleSheet, StyleTree};
+use nav_css::{Overflow, ScrollSnapType, StyleSheet, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{Edges, ImageData, LayoutTree};
 use nav_text::TextEngine;
@@ -854,6 +854,57 @@ fn flex_growing_images_shrink_into_narrow_rows() {
     assert!((second_box.content().width - 142.0).abs() < 0.1);
     assert!(second_box.content().x + second_box.content().width <= 300.1);
     assert!((first_box.content().height - (142.0 * 1900.0 / 900.0)).abs() < 0.1);
+}
+
+#[test]
+fn collects_horizontal_scroll_snap_points_from_aligned_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let track = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;width:300px;overflow-x:auto;scroll-snap-type:x mandatory",
+        )],
+    );
+    let first = element(
+        &mut document,
+        track,
+        "section",
+        &[(
+            "style",
+            "flex:0 0 100%;height:20px;scroll-snap-align:center",
+        )],
+    );
+    let second = element(
+        &mut document,
+        track,
+        "section",
+        &[(
+            "style",
+            "flex:0 0 100%;height:20px;scroll-snap-align:center",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 300.0);
+    let area = layout
+        .scrollable_areas()
+        .into_iter()
+        .find(|area| area.node == track)
+        .expect("scroll area");
+    let first_box = find_box_for_node(&layout, first).expect("first slide");
+    let second_box = find_box_for_node(&layout, second).expect("second slide");
+
+    assert_eq!(area.snap_type, ScrollSnapType::XMandatory);
+    assert_eq!(area.max_scroll_x, 300.0);
+    assert_eq!(area.snap_points, vec![0.0, 300.0]);
+    assert_eq!(first_box.content().width, 300.0);
+    assert_eq!(second_box.content().x, 300.0);
 }
 
 #[test]

@@ -385,6 +385,27 @@ pub enum Overflow {
     Hidden,
 }
 
+/// Axis and strictness for scroll snap containers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollSnapType {
+    #[default]
+    None,
+    XMandatory,
+    XProximity,
+    YMandatory,
+    YProximity,
+}
+
+/// Alignment requested by a child in a scroll snap container.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollSnapAlign {
+    #[default]
+    None,
+    Start,
+    Center,
+    End,
+}
+
 /// Side on which a block floats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FloatSide {
@@ -711,6 +732,8 @@ pub struct ComputedStyle {
     pub overflow: Overflow,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    pub scroll_snap_type: ScrollSnapType,
+    pub scroll_snap_align: ScrollSnapAlign,
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
@@ -775,6 +798,8 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            scroll_snap_type: ScrollSnapType::None,
+            scroll_snap_align: ScrollSnapAlign::None,
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
@@ -839,6 +864,8 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            scroll_snap_type: ScrollSnapType::None,
+            scroll_snap_align: ScrollSnapAlign::None,
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
@@ -940,6 +967,8 @@ impl ComputedStyle {
             }
             Declaration::OverflowX(value) => self.overflow_x = *value,
             Declaration::OverflowY(value) => self.overflow_y = *value,
+            Declaration::ScrollSnapType(value) => self.scroll_snap_type = *value,
+            Declaration::ScrollSnapAlign(value) => self.scroll_snap_align = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
@@ -1070,6 +1099,8 @@ pub(crate) enum Declaration {
     Overflow(Overflow),
     OverflowX(Overflow),
     OverflowY(Overflow),
+    ScrollSnapType(ScrollSnapType),
+    ScrollSnapAlign(ScrollSnapAlign),
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),

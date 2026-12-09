@@ -14,7 +14,7 @@ mod source;
 pub use nav_css::{Clear, FloatSide};
 pub use nav_css::{
     Color, ComputedStyle, Dimension, Display, Edges, FontWeight, LineHeight, MarginValue, Margins,
-    StyleSheet, StyleTree,
+    ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree,
 };
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;

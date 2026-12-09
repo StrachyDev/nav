@@ -238,7 +238,23 @@ impl ApplicationHandler for ViewerApp {
                             });
                         if let Some(area) = area {
                             let offset = self.scroll_x.entry(area.node).or_default();
-                            *offset = (*offset + horizontal_delta).clamp(0.0, area.max_scroll_x);
+                            let next = (*offset + horizontal_delta).clamp(0.0, area.max_scroll_x);
+                            *offset = match area.snap_type {
+                                nav_engine::ScrollSnapType::XMandatory => area
+                                    .snap_points
+                                    .iter()
+                                    .copied()
+                                    .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
+                                    .unwrap_or(next),
+                                nav_engine::ScrollSnapType::XProximity => area
+                                    .snap_points
+                                    .iter()
+                                    .copied()
+                                    .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
+                                    .filter(|snap| (snap - next).abs() <= 24.0)
+                                    .unwrap_or(next),
+                                _ => next,
+                            };
                         }
                     }
                 } else {

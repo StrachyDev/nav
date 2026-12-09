@@ -8,7 +8,8 @@ use std::sync::Arc;
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
     FlexWrap, FloatSide, GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight,
-    Overflow, Position, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree, TextAlign, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -950,11 +951,13 @@ pub struct LayoutTree {
 }
 
 /// A horizontally scrollable box and its current scroll range.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScrollableArea {
     pub node: NodeId,
     pub rect: Rect,
     pub max_scroll_x: f32,
+    pub snap_type: ScrollSnapType,
+    pub snap_points: Vec<f32>,
 }
 
 /// A positioned box collected during normal flow.
@@ -1099,6 +1102,40 @@ impl LayoutTree {
             )
         }
 
+        fn snap_points(tree: &LayoutTree, container: &LayoutBox, rect: Rect) -> Vec<f32> {
+            let mut points = Vec::new();
+            let snap_type = container.style.scroll_snap_type;
+            if !matches!(
+                snap_type,
+                ScrollSnapType::XMandatory | ScrollSnapType::XProximity
+            ) {
+                return points;
+            }
+            for &child in container.children() {
+                let Some(child_box) = tree.get(child) else {
+                    continue;
+                };
+                let align = child_box.style.scroll_snap_align;
+                if align == ScrollSnapAlign::None {
+                    continue;
+                }
+                let snapport_x = rect.x;
+                let child_rect = child_box.border_box();
+                let target = match align {
+                    ScrollSnapAlign::None => continue,
+                    ScrollSnapAlign::Start => child_rect.x - snapport_x,
+                    ScrollSnapAlign::Center => {
+                        child_rect.x + child_rect.width / 2.0 - (snapport_x + rect.width / 2.0)
+                    }
+                    ScrollSnapAlign::End => {
+                        child_rect.x + child_rect.width - (snapport_x + rect.width)
+                    }
+                };
+                points.push(target.max(0.0));
+            }
+            points
+        }
+
         self.boxes
             .iter()
             .filter_map(|box_| {
@@ -1117,6 +1154,8 @@ impl LayoutTree {
                     node,
                     rect,
                     max_scroll_x: (right - rect.x - rect.width).max(0.0),
+                    snap_type: box_.style.scroll_snap_type,
+                    snap_points: snap_points(self, box_, rect),
                 })
             })
             .collect()
