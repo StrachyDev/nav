@@ -137,20 +137,35 @@ le premier chargement de police dans `load`.
 
 `examples/chatprime.html` sert de smoke test extrême : environ 1,2 Mo de HTML,
 23 feuilles CSS pour ~2,9 Mo, 13 559 éléments stylés et ~18 000 boîtes de
-layout. Avant optimisation, la CLI atteignait un pic d'environ 1,19 Go et un mur
-d'environ 4,6 s. Une sonde par étape a montré que le pic était déjà atteint dans
-`Page::load` et, plus précisément, dans `StyleTree::compute` : les propriétés
-personnalisées étaient recopiées dans une `HashMap` plate pour chaque élément.
-Les valeurs sont maintenant stockées en deltas chaînés (un parent partagé et
-les seules valeurs définies localement), et le rendu réutilise le layout déjà
-calculé.
+layout. Une sonde par étape montre que le pic est atteint dans `Page::load` et,
+plus précisément, dans `StyleTree::compute` : lecture de la source ~4 Mo,
+parsing HTML ~10 Mo, parsing CSS ~30 Mo, puis calcul des styles.
+
+Le CSS de cette page s'appuie massivement sur `:is()` et `:where()`. Tant que
+ces pseudo-classes n'étaient pas évaluées, leurs règles ne matchaient jamais :
+la page restait claire et une grande partie du travail de cascade était
+évitée. Elles sont maintenant prises en charge, ce qui applique le vrai thème
+sombre et augmente le nombre de déclarations retenues par élément.
+
+Les propriétés personnalisées sont stockées en deltas chaînés : chaque style
+partage le parent et n'ajoute qu'une petite couche locale. Une première version
+recopiait la table héritée entière dès qu'un élément surchargeait une seule
+variable (`Arc::make_mut` aplatissait le delta). Avec des milliers de variables
+`--tw-*` héritées, cela faisait gonfler `StyleTree::compute` jusqu'à ~400 Mo.
+La surcharge crée désormais une nouvelle couche au lieu de copier la table
+parente, ce qui ramène le pic autour de ~90 Mo. Le rendu réutilise par ailleurs
+le layout déjà calculé.
 
 Mesures release sur la machine de développement, CLI avec layout réutilisé :
 
 | Page | `load` | `layout` | `render` | Pic RSS | Mur |
 | --- | --- | --- | --- | --- | --- |
-| `examples/chatprime.html` | ~2,0 s | ~0,41 s | ~0,05 s | ~192 Mo | ~2,6 s |
-| `examples/youtube.html` | ~0,59 s | ~0,05 s | ~0,02 s | ~152 Mo | ~0,77 s |
+| `examples/chatprime.html` | ~3,9 s | ~0,41 s | ~0,06 s | ~89 Mo | ~4,5 s |
+| `examples/youtube.html` | ~0,56 s | ~0,04 s | ~0,02 s | ~95 Mo | ~0,70 s |
+
+Le temps de `load` de la page extrême est aujourd'hui dominé par le matching
+des sélecteurs et la cascade sur 23 feuilles CSS. La mémoire, elle, n'est plus
+le facteur limitant.
 
 Pour refaire l'analyse, isoler les étapes de `Page::load` avec une sonde locale
 (lecture de la source, parsing HTML, parsing CSS, `StyleTree::compute`,

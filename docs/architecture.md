@@ -177,8 +177,10 @@ Responsabilité actuelle :
   *An+B* via `cssparser::parse_nth`), `:not(...)` (argument limité à un composé
   simple), `:is(...)` et `:where(...)` (listes de sélecteurs complets, entrées
   invalides ignorées, spécificité du meilleur argument pour `:is()` et nulle
-  pour `:where()`) ; les pseudo-classes d'état et pseudo-éléments non gérés ne
-  matchent jamais, ce qui laisse `:not(:hover)` utilisable ;
+  pour `:where()`), et `:has(...)` (sélecteurs relatifs ancrés sur l'élément,
+  combinateurs descendant/enfant/frère) ; les pseudo-classes d'état et
+  pseudo-éléments non gérés ne matchent jamais, ce qui laisse `:not(:hover)`
+  utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
   `background-color` et le raccourci `background` limité aux couleurs unies,
@@ -794,11 +796,13 @@ suivants restent volontairement dans le backlog jusqu'à ce qu'un déclencheur
 les rende utiles.
 
 Sur une page extrême (`examples/chatprime.html`, ~1,2 Mo de HTML et ~2,9 Mo de
-CSS), le pic de ~1,19 Go venait de `Page::load`, plus précisément de la copie
-d'une `HashMap` de propriétés personnalisées par élément dans
-`StyleTree::compute`. Le stockage en deltas chaînés et la réutilisation du
-layout au rendu ramènent la page à ~192 Mo et ~2,6 s. Les autres postes de
-chargement (parsing HTML, parsing CSS) restent faibles en comparaison.
+CSS), `Page::load` et `StyleTree::compute` portent l'essentiel du pic. Les
+propriétés personnalisées y sont stockées en deltas chaînés : une surcharge
+ajoute une petite couche locale et partage la table héritée au lieu de la
+recopier. Le pic reste ainsi autour de ~89 Mo. `:is()` et `:where()` étant
+désormais évalués, la page rend son vrai thème sombre et le temps de chargement
+(~3,9 s) est dominé par le matching des sélecteurs et la cascade ; le parsing
+HTML et le parsing CSS restent faibles en comparaison.
 
 | Optimisation | Gain attendu aujourd'hui | Coût / risque | Déclencheur |
 |---|---|---|---|

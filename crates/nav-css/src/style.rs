@@ -512,7 +512,9 @@ pub(crate) fn apply_math(op: MathOp, values: &[f32]) -> f32 {
 /// Values are stored in scoped deltas rather than copied into a flat map for
 /// every element. Large pages often set dozens of custom properties on the
 /// universal selector; copying the accumulated map per element would multiply
-/// memory use by the number of nodes.
+/// memory use by the number of nodes. A local override pushes a new layer whose
+/// parent is the inherited table, so overriding one variable stays cheap even
+/// when the parent defines thousands of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CustomProperties {
     parent: Option<Arc<Self>>,
@@ -775,7 +777,20 @@ impl ComputedStyle {
             Declaration::Order(value) => self.order = *value,
             Declaration::Custom { name, value } => {
                 if self.custom_properties.get(name) != Some(value.as_str()) {
-                    Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
+                    // Inherited maps are shared with the parent style. When the
+                    // map is shared, add a small local layer instead of cloning
+                    // the whole inherited table: `--tw-*`-style stylesheets can
+                    // define thousands of variables on the root, and copying
+                    // them into every element that overrides one is costly.
+                    if let Some(props) = Arc::get_mut(&mut self.custom_properties) {
+                        props.insert(name.clone(), value.clone());
+                    } else {
+                        let parent = Arc::clone(&self.custom_properties);
+                        self.custom_properties = Arc::new(CustomProperties {
+                            parent: Some(parent),
+                            own: HashMap::from([(name.clone(), value.clone())]),
+                        });
+                    }
                 }
             }
             Declaration::Pending { name, value } => {

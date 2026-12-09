@@ -30,6 +30,18 @@ enum Combinator {
     SubsequentSibling,
 }
 
+/// A selector whose leftmost end is anchored to a reference element, as used by
+/// `:has(...)`.
+///
+/// `:has(> img)` stores a [`Combinator::Child`] leading combinator and the
+/// `img` selector. Without an explicit leading combinator, the relationship is
+/// a descendant one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RelativeSelector {
+    leading: Combinator,
+    selector: Selector,
+}
+
 /// Looks at the next token without consuming it.
 fn peek_token<'i>(input: &mut Parser<'i>) -> Option<Token<'i>> {
     let mut token = None;
@@ -157,6 +169,34 @@ impl Selector {
         })
     }
 
+    /// Parses a comma-separated list of relative selectors.
+    fn parse_relative_list(
+        input: &mut Parser<'_>,
+    ) -> Result<Vec<RelativeSelector>, ParseError<()>> {
+        input.parse_comma_separated(Self::parse_relative)
+    }
+
+    fn parse_relative(input: &mut Parser<'_>) -> Result<RelativeSelector, ParseError<()>> {
+        input.skip_whitespace();
+        let leading = match peek_token(input) {
+            Some(Token::Delim('>')) => Combinator::Child,
+            Some(Token::Delim('+')) => Combinator::NextSibling,
+            Some(Token::Delim('~')) => Combinator::SubsequentSibling,
+            _ => Combinator::Descendant,
+        };
+        if leading != Combinator::Descendant {
+            let _ = input.next_including_whitespace();
+            input.skip_whitespace();
+            if input.is_exhausted() {
+                return Err(ParseError::unexpected_token());
+            }
+        }
+        Ok(RelativeSelector {
+            leading,
+            selector: Self::parse(input)?,
+        })
+    }
+
     pub(crate) fn specificity(&self) -> u32 {
         self.specificity
     }
@@ -228,6 +268,60 @@ impl Selector {
     }
 }
 
+impl RelativeSelector {
+    /// Matches this relative selector against elements connected to `anchor`
+    /// through its leading combinator.
+    fn matches_anchor(&self, document: &Document, anchor: NodeId) -> bool {
+        match self.leading {
+            Combinator::Child => self.matches_children(document, anchor),
+            Combinator::NextSibling => next_element_sibling(document, anchor)
+                .is_some_and(|sibling| self.selector.matches(document, sibling)),
+            Combinator::SubsequentSibling => {
+                let mut current = anchor;
+                while let Some(sibling) = next_element_sibling(document, current) {
+                    if self.selector.matches(document, sibling) {
+                        return true;
+                    }
+                    current = sibling;
+                }
+                false
+            }
+            Combinator::Descendant => self.matches_descendants(document, anchor),
+        }
+    }
+
+    fn matches_children(&self, document: &Document, anchor: NodeId) -> bool {
+        document
+            .children(anchor)
+            .filter(|&child| element_data(document, child).is_some())
+            .any(|child| self.selector.matches(document, child))
+    }
+
+    fn matches_descendants(&self, document: &Document, anchor: NodeId) -> bool {
+        for child in document.children(anchor) {
+            if element_data(document, child).is_none() {
+                continue;
+            }
+            if self.selector.matches(document, child) || self.matches_descendants(document, child) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Returns the next sibling that is an element.
+fn next_element_sibling(document: &Document, node: NodeId) -> Option<NodeId> {
+    let mut current = document.node(node).and_then(Node::next_sibling);
+    while let Some(sibling) = current {
+        if element_data(document, sibling).is_some() {
+            return Some(sibling);
+        }
+        current = document.node(sibling).and_then(Node::next_sibling);
+    }
+    None
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CompoundSelector {
     tag: Option<Box<str>>,
@@ -259,6 +353,7 @@ enum PseudoClass {
     Not(Box<CompoundSelector>),
     Is(Vec<Selector>),
     Where(Vec<Selector>),
+    Has(Vec<RelativeSelector>),
     Never,
 }
 
@@ -282,6 +377,11 @@ impl PseudoClass {
             Self::Is(selectors) => selectors
                 .iter()
                 .map(Selector::specificity)
+                .max()
+                .unwrap_or(0),
+            Self::Has(selectors) => selectors
+                .iter()
+                .map(|relative| relative.selector.specificity())
                 .max()
                 .unwrap_or(0),
             Self::Where(_) => 0,
@@ -326,6 +426,9 @@ impl PseudoClass {
             Self::Is(selectors) | Self::Where(selectors) => selectors
                 .iter()
                 .any(|selector| selector.matches(document, node)),
+            Self::Has(selectors) => selectors
+                .iter()
+                .any(|relative| relative.matches_anchor(document, node)),
             Self::Never => false,
         }
     }
@@ -562,6 +665,10 @@ impl CompoundSelector {
                 } else {
                     PseudoClass::Is(selectors)
                 })
+            }
+            Token::Function(name) if name.eq_ignore_ascii_case("has") => {
+                let selectors = input.parse_nested_block(Selector::parse_relative_list)?;
+                Ok(PseudoClass::Has(selectors))
             }
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();

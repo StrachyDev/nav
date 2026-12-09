@@ -1208,6 +1208,54 @@ fn is_ignores_invalid_selector_list_entries() {
 }
 
 #[test]
+fn matches_has_with_relative_combinators() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let direct = element(&mut document, body, "div", &[("class", "direct")]);
+    let _child = element(&mut document, direct, "p", &[]);
+    let nested = element(&mut document, body, "div", &[("class", "nested")]);
+    let wrapper = element(&mut document, nested, "section", &[]);
+    let _grandchild = element(&mut document, wrapper, "p", &[]);
+    let anchor = element(&mut document, body, "div", &[("class", "anchor")]);
+    let _next = element(&mut document, anchor, "span", &[]);
+    let followed = element(&mut document, body, "div", &[("class", "followed")]);
+    let _sibling = element(&mut document, followed, "p", &[]);
+    let plain = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div:has(> p) { color: red; } \
+         div:has(p) { background-color: blue; } \
+         div:has(+ div) { border-width: 2px; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, direct).color, Color::RED);
+    assert_ne!(style(&tree, nested).color, Color::RED);
+    assert_eq!(style(&tree, nested).background_color, Color::BLUE);
+    assert_ne!(style(&tree, plain).background_color, Color::BLUE);
+    assert_eq!(style(&tree, anchor).border_width.top, 2.0);
+    assert_ne!(style(&tree, plain).border_width.top, 2.0);
+}
+
+#[test]
+fn has_takes_argument_specificity() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let container = element(&mut document, body, "div", &[]);
+    let _child = element(&mut document, container, "span", &[("id", "main")]);
+    let sheets = [StyleSheet::parse(
+        "div { color: red; } \
+         div:has(#main) { color: blue; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, container).color, Color::BLUE);
+}
+
+#[test]
 fn matches_empty_pseudo_class() {
     let mut document = Document::new();
     let root = document.root();
@@ -1941,4 +1989,25 @@ fn inherited_custom_properties_resolve_in_the_inheriting_scope() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, paragraph).margin.top.px(), 2.0);
+}
+
+#[test]
+fn layered_custom_properties_keep_inherited_values() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "body { --a: 1px; --b: 2px; --c: 3px; } \
+         p { --a: 10px; --b: 20px; \
+             margin: var(--a) var(--b) var(--c) var(--a); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let margin = style(&tree, paragraph).margin;
+    assert_eq!(margin.top.px(), 10.0);
+    assert_eq!(margin.right.px(), 20.0);
+    assert_eq!(margin.bottom.px(), 3.0);
+    assert_eq!(margin.left.px(), 10.0);
 }
