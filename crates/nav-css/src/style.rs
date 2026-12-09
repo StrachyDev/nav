@@ -114,6 +114,9 @@ pub enum Display {
     Block,
     /// The element generates an inline-level box.
     Inline,
+    /// The element does not generate a box; its children participate in the
+    /// parent formatting context.
+    Contents,
     /// The element generates an inline-level block container whose contents
     /// are laid out in a block formatting context.
     InlineBlock,

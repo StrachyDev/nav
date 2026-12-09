@@ -253,6 +253,35 @@ fn clips_only_the_requested_overflow_axis() {
 }
 
 #[test]
+fn body_overflow_propagates_to_viewport_for_fixed_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;height:12px;overflow-y:scroll")],
+    );
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:fixed;top:20px;left:0;width:20px;height:20px;background-color:#ff0000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 40.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 40, 40, Color::WHITE);
+    let offset = (25 * canvas.width() as usize + 5) * 4;
+    assert_eq!(&canvas.pixels()[offset..offset + 4], &[255, 0, 0, 255]);
+}
+
+#[test]
 fn horizontal_scroll_offset_reveals_overflowing_children() {
     let mut document = Document::new();
     let root = document.root();

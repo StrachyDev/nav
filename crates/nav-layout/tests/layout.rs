@@ -66,6 +66,29 @@ fn lays_out_block_boxes_vertically() {
 }
 
 #[test]
+fn display_contents_children_participate_in_parent_flex_layout() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;flex-direction:column;width:200px")],
+    );
+    let contents = element(&mut document, flex, "div", &[("style", "display:contents")]);
+    let child = element(&mut document, contents, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let child_box = find_box_for_node(&layout, child).expect("flattened child box");
+
+    assert_eq!(child_box.content().width, 200.0);
+    assert!(find_box_for_node(&layout, contents).is_none());
+}
+
+#[test]
 fn applies_margin_padding_and_box_metrics() {
     let mut document = Document::new();
     let root = document.root();

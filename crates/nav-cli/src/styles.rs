@@ -49,6 +49,7 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
         Display::None => "none",
         Display::Block => "block",
         Display::Inline => "inline",
+        Display::Contents => "contents",
         Display::InlineBlock => "inline-block",
         Display::Flex => "flex",
         Display::Grid => "grid",

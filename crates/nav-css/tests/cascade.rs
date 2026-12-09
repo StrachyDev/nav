@@ -322,6 +322,37 @@ fn parses_min_and_max_width() {
 }
 
 #[test]
+fn parses_display_contents() {
+    let mut document = Document::new();
+    let root = document.root();
+    let div = element(&mut document, root, "div", &[("style", "display:contents")]);
+    let tree = StyleTree::compute(&document, &[]);
+    assert_eq!(style(&tree, div).display, Display::Contents);
+}
+
+#[test]
+fn resolves_variable_backed_arbitrary_max_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let shell = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "--thread-width:calc(40rem + 32px)")],
+    );
+    let content = element(
+        &mut document,
+        shell,
+        "div",
+        &[("style", "max-width:var(--thread-width)")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    assert_eq!(style(&tree, content).max_width.resolve(800.0), Some(672.0));
+}
+
+#[test]
 fn min_and_max_width_are_not_inherited() {
     let mut document = Document::new();
     let root = document.root();

@@ -939,6 +939,7 @@ fn apply_height_limits(style: &ComputedStyle, height: f32, viewport_height: f32)
 pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
+    body_node: Option<NodeId>,
     viewport_width: f32,
     viewport_height: f32,
     text: Arc<TextEngine>,
@@ -1034,6 +1035,7 @@ impl LayoutTree {
         let mut tree = Self {
             boxes: Vec::new(),
             root: None,
+            body_node: find_body_element(document, document.root()),
             viewport_width,
             viewport_height,
             text,
@@ -1063,6 +1065,12 @@ impl LayoutTree {
 
     pub fn root(&self) -> Option<BoxId> {
         self.root
+    }
+
+    /// Returns whether `node` is the HTML body whose overflow propagates to
+    /// the viewport instead of clipping its descendants as an ordinary box.
+    pub fn is_body_node(&self, node: Option<NodeId>) -> bool {
+        node.is_some() && node == self.body_node
     }
 
     /// Returns the text engine used for measurement.
@@ -1196,7 +1204,7 @@ impl LayoutTree {
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
             Display::Grid => BoxKind::Grid,
-            Display::Inline | Display::None => {
+            Display::Inline | Display::Contents | Display::None => {
                 if is_line_break(document, node) {
                     BoxKind::LineBreak
                 } else {
@@ -1243,6 +1251,10 @@ impl LayoutTree {
                         continue;
                     };
                     if style.display == Display::None {
+                        continue;
+                    }
+                    if style.display == Display::Contents {
+                        self.collect_children(document, styles, child, out, images);
                         continue;
                     }
                     let id = self.build_box(document, styles, child, style.clone(), images);
@@ -3617,6 +3629,21 @@ fn document_root_element(document: &Document) -> Option<NodeId> {
             Some(NodeData::Element(_))
         ) {
             return Some(child);
+        }
+    }
+    None
+}
+
+fn find_body_element(document: &Document, parent: NodeId) -> Option<NodeId> {
+    for child in document.children(parent) {
+        let Some(node) = document.node(child) else {
+            continue;
+        };
+        if matches!(node.data(), NodeData::Element(element) if element.name() == "body") {
+            return Some(child);
+        }
+        if let Some(body) = find_body_element(document, child) {
+            return Some(body);
         }
     }
     None

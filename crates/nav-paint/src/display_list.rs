@@ -141,8 +141,16 @@ fn paint_box(
     paint_background(layout_box, list, context.clip, context.x_offset);
     paint_border(layout_box, list, context.clip, context.x_offset);
 
-    let clip_x = !layout_box.is_text() && layout_box.overflow_x() != nav_css::Overflow::Visible;
-    let clip_y = !layout_box.is_text() && layout_box.overflow_y() != nav_css::Overflow::Visible;
+    // The HTML body propagates overflow to the viewport. The canvas already
+    // provides the viewport clip, so applying the body's own (often tiny)
+    // layout box here would hide fixed and out-of-flow page content.
+    let body_overflow = layout.is_body_node(layout_box.node());
+    let clip_x = !layout_box.is_text()
+        && !body_overflow
+        && layout_box.overflow_x() != nav_css::Overflow::Visible;
+    let clip_y = !layout_box.is_text()
+        && !body_overflow
+        && layout_box.overflow_y() != nav_css::Overflow::Visible;
     let content_clip = if clip_x || clip_y {
         intersect_overflow_clip(
             context.clip,
