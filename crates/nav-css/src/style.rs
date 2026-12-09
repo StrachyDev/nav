@@ -285,10 +285,22 @@ impl AlignSelf {
 }
 
 /// The weight of a font.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FontWeight {
+    #[default]
     Normal,
     Bold,
+}
+
+/// The slant of a font.
+///
+/// CSS distinguishes `italic` from `oblique`; Nav renders both with the bundled
+/// oblique face, so they share one computed value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontStyle {
+    #[default]
+    Normal,
+    Italic,
 }
 
 /// The computed line height of a box.
@@ -780,6 +792,7 @@ pub struct ComputedStyle {
     pub background_image: Option<Box<LinearGradient>>,
     pub font_size: f32,
     pub font_weight: FontWeight,
+    pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
     pub text_transform: TextTransform,
@@ -853,6 +866,7 @@ impl ComputedStyle {
             background_image: None,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
+            font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             text_transform: TextTransform::None,
@@ -926,6 +940,7 @@ impl ComputedStyle {
             background_image: None,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
+            font_style: parent.font_style,
             line_height: parent.line_height,
             letter_spacing: parent.letter_spacing,
             text_transform: parent.text_transform,
@@ -1016,6 +1031,7 @@ impl ComputedStyle {
                 self.font_size = value.resolve(parent_font_size, root_font_size);
             }
             Declaration::FontWeight(value) => self.font_weight = *value,
+            Declaration::FontStyle(value) => self.font_style = *value,
             Declaration::LineHeight(value) => *line_height = Some(*value),
             Declaration::LetterSpacing(value) => *letter_spacing = Some(*value),
             Declaration::TextTransform(value) => self.text_transform = *value,
@@ -1175,6 +1191,7 @@ pub(crate) enum Declaration {
     BackgroundImage(Option<Box<LinearGradient>>),
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
+    FontStyle(FontStyle),
     LineHeight(LineHeightSpec),
     LetterSpacing(LetterSpacingSpec),
     TextTransform(TextTransform),

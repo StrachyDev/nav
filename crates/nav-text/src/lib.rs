@@ -22,11 +22,24 @@ use std::sync::{Arc, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
-/// The bundled font used by [`TextEngine::embedded`].
-const EMBEDDED_FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+/// The bundled fonts used by [`TextEngine::embedded`].
+const EMBEDDED_REGULAR: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+const EMBEDDED_ITALIC: &[u8] = include_bytes!("../assets/DejaVuSans-Oblique.ttf");
+const EMBEDDED_BOLD_ITALIC: &[u8] = include_bytes!("../assets/DejaVuSans-BoldOblique.ttf");
 
-/// Parsing the embedded font is expensive, so all engines share one instance.
-static EMBEDDED_FONT_CACHE: OnceLock<Arc<Font>> = OnceLock::new();
+/// Parsing the embedded fonts is expensive, so all engines share one set.
+static EMBEDDED_FONT_CACHE: OnceLock<FontSet> = OnceLock::new();
+
+/// The font face selected by weight and style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontFace {
+    #[default]
+    Regular,
+    Bold,
+    Italic,
+    BoldItalic,
+}
 
 /// The style attributes that influence text measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +50,8 @@ pub struct TextStyle {
     pub line_height: f32,
     /// Extra advance added after each character, in pixels.
     pub letter_spacing: f32,
+    /// The face used to measure and rasterize glyphs.
+    pub face: FontFace,
 }
 
 impl TextStyle {
@@ -46,6 +61,7 @@ impl TextStyle {
             font_size,
             line_height: 0.0,
             letter_spacing: 0.0,
+            face: FontFace::Regular,
         }
     }
 
@@ -58,6 +74,12 @@ impl TextStyle {
     /// Sets the extra spacing added after each character.
     pub fn with_letter_spacing(mut self, letter_spacing: f32) -> Self {
         self.letter_spacing = letter_spacing;
+        self
+    }
+
+    /// Selects the face used for measurement and rasterization.
+    pub fn with_face(mut self, face: FontFace) -> Self {
+        self.face = face;
         self
     }
 
@@ -131,7 +153,30 @@ pub struct TextEngine {
 #[derive(Clone)]
 enum Backend {
     Bitmap,
-    TrueType(Arc<Font>),
+    TrueType(FontSet),
+}
+
+/// The four faces of the bundled family.
+///
+/// A custom font loaded with [`TextEngine::from_bytes`] fills every slot with
+/// the same face, so weight and style requests stay harmless.
+#[derive(Clone)]
+struct FontSet {
+    regular: Arc<Font>,
+    bold: Arc<Font>,
+    italic: Arc<Font>,
+    bold_italic: Arc<Font>,
+}
+
+impl FontSet {
+    fn font(&self, face: FontFace) -> &Font {
+        match face {
+            FontFace::Regular => &self.regular,
+            FontFace::Bold => &self.bold,
+            FontFace::Italic => &self.italic,
+            FontFace::BoldItalic => &self.bold_italic,
+        }
+    }
 }
 
 impl TextEngine {
@@ -142,25 +187,34 @@ impl TextEngine {
         }
     }
 
-    /// Creates an engine backed by the bundled DejaVu Sans font.
+    /// Creates an engine backed by the bundled DejaVu Sans faces.
     ///
-    /// The parsed font is cached, so creating additional engines is cheap.
+    /// The parsed fonts are cached, so creating additional engines is cheap.
     pub fn embedded() -> Self {
-        let font = EMBEDDED_FONT_CACHE.get_or_init(|| {
-            let font = Font::from_bytes(EMBEDDED_FONT, FontSettings::default())
-                .expect("the bundled DejaVu Sans font must be valid");
-            Arc::new(font)
+        let fonts = EMBEDDED_FONT_CACHE.get_or_init(|| FontSet {
+            regular: parse_embedded(EMBEDDED_REGULAR, "DejaVuSans.ttf"),
+            bold: parse_embedded(EMBEDDED_BOLD, "DejaVuSans-Bold.ttf"),
+            italic: parse_embedded(EMBEDDED_ITALIC, "DejaVuSans-Oblique.ttf"),
+            bold_italic: parse_embedded(EMBEDDED_BOLD_ITALIC, "DejaVuSans-BoldOblique.ttf"),
         });
         Self {
-            backend: Backend::TrueType(Arc::clone(font)),
+            backend: Backend::TrueType(fonts.clone()),
         }
     }
 
     /// Creates an engine backed by a TrueType/OpenType font.
+    ///
+    /// The single face serves every weight and style request.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontError> {
-        let font = Font::from_bytes(bytes, FontSettings::default()).map_err(FontError::new)?;
+        let font =
+            Arc::new(Font::from_bytes(bytes, FontSettings::default()).map_err(FontError::new)?);
         Ok(Self {
-            backend: Backend::TrueType(Arc::new(font)),
+            backend: Backend::TrueType(FontSet {
+                regular: Arc::clone(&font),
+                bold: Arc::clone(&font),
+                italic: Arc::clone(&font),
+                bold_italic: font,
+            }),
         })
     }
 
@@ -176,7 +230,11 @@ impl TextEngine {
         }
         let base = match &self.backend {
             Backend::Bitmap => style.font_size * 0.6,
-            Backend::TrueType(font) => font.metrics(ch, style.font_size).advance_width.max(0.0),
+            Backend::TrueType(fonts) => fonts
+                .font(style.face)
+                .metrics(ch, style.font_size)
+                .advance_width
+                .max(0.0),
         };
         (base + style.letter_spacing).max(0.0)
     }
@@ -192,7 +250,8 @@ impl TextEngine {
                 let count = text.chars().filter(|ch| *ch != '\n').count();
                 count as f32 * (style.font_size * 0.6 + style.letter_spacing).max(0.0)
             }
-            Backend::TrueType(font) => {
+            Backend::TrueType(fonts) => {
+                let font = fonts.font(style.face);
                 let mut width = 0.0;
                 let mut previous = None;
                 for ch in text.chars() {
@@ -231,18 +290,20 @@ impl TextEngine {
                 descent: 0.0,
                 line_gap: 0.0,
             },
-            Backend::TrueType(font) => font
-                .horizontal_line_metrics(style.font_size)
-                .map(|metrics| LineMetrics {
-                    ascent: metrics.ascent.max(0.0),
-                    descent: (-metrics.descent).max(0.0),
-                    line_gap: metrics.line_gap.max(0.0),
-                })
-                .unwrap_or(LineMetrics {
-                    ascent: style.font_size * 0.8,
-                    descent: style.font_size * 0.2,
-                    line_gap: 0.0,
-                }),
+            Backend::TrueType(fonts) => {
+                let font = fonts.font(style.face);
+                font.horizontal_line_metrics(style.font_size)
+                    .map(|metrics| LineMetrics {
+                        ascent: metrics.ascent.max(0.0),
+                        descent: (-metrics.descent).max(0.0),
+                        line_gap: metrics.line_gap.max(0.0),
+                    })
+                    .unwrap_or(LineMetrics {
+                        ascent: style.font_size * 0.8,
+                        descent: style.font_size * 0.2,
+                        line_gap: 0.0,
+                    })
+            }
         }
     }
 
@@ -255,8 +316,8 @@ impl TextEngine {
         }
         match &self.backend {
             Backend::Bitmap => rasterize_bitmap(ch, style.font_size),
-            Backend::TrueType(font) => {
-                let (metrics, coverage) = font.rasterize(ch, style.font_size);
+            Backend::TrueType(fonts) => {
+                let (metrics, coverage) = fonts.font(style.face).rasterize(ch, style.font_size);
                 if metrics.width == 0 || metrics.height == 0 {
                     return None;
                 }
@@ -288,6 +349,12 @@ impl Default for TextEngine {
     fn default() -> Self {
         Self::embedded()
     }
+}
+
+fn parse_embedded(bytes: &'static [u8], name: &str) -> Arc<Font> {
+    let font = Font::from_bytes(bytes, FontSettings::default())
+        .unwrap_or_else(|_| panic!("the bundled {name} font must be valid"));
+    Arc::new(font)
 }
 
 fn rasterize_bitmap(ch: char, font_size: f32) -> Option<GlyphBitmap> {
@@ -350,6 +417,32 @@ mod tests {
         assert_eq!(
             engine.text_width("hello", spaced),
             engine.text_width("hello", base) + 10.0
+        );
+    }
+
+    #[test]
+    fn embedded_faces_change_advances_and_glyphs() {
+        let engine = TextEngine::embedded();
+        let regular = TextStyle::new(16.0);
+        let bold = regular.with_face(FontFace::Bold);
+        let italic = regular.with_face(FontFace::Italic);
+        let bold_italic = regular.with_face(FontFace::BoldItalic);
+
+        assert_ne!(
+            engine.text_width("Hamburgefonstiv", bold),
+            engine.text_width("Hamburgefonstiv", regular)
+        );
+        let regular_glyph = engine.rasterize('l', regular).expect("regular glyph");
+        assert_ne!(
+            engine.rasterize('l', italic).expect("italic glyph"),
+            regular_glyph
+        );
+        assert_ne!(
+            engine
+                .rasterize('B', bold_italic)
+                .expect("bold italic glyph")
+                .coverage,
+            regular_glyph.coverage
         );
     }
 

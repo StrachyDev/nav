@@ -15,10 +15,10 @@ use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
-    FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
-    LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
-    MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, TextAlign, TextDecoration,
-    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
+    JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins,
+    MathOp, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, TextAlign,
+    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -888,6 +888,8 @@ fn parse_declaration(
         vec![Declaration::FontSize(parse_font_size(input)?)]
     } else if name.eq_ignore_ascii_case("font-weight") {
         vec![Declaration::FontWeight(parse_font_weight(input)?)]
+    } else if name.eq_ignore_ascii_case("font-style") {
+        vec![Declaration::FontStyle(parse_font_style(input)?)]
     } else if name.eq_ignore_ascii_case("line-height") {
         vec![Declaration::LineHeight(parse_line_height(input)?)]
     } else if name.eq_ignore_ascii_case("letter-spacing") {
@@ -1449,6 +1451,15 @@ fn parse_text_decoration(input: &mut Parser<'_>) -> Result<TextDecoration, Parse
         return Err(ParseError::unexpected_token());
     }
     Ok(decoration)
+}
+
+fn parse_font_style(input: &mut Parser<'_>) -> Result<FontStyle, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "normal" => Ok(FontStyle::Normal),
+        "italic" | "oblique" => Ok(FontStyle::Italic),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }
 
 fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()>> {

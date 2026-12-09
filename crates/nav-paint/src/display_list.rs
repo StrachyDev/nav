@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nav_css::{Color, TextDecoration};
 use nav_layout::{LayoutBox, LayoutTree, Rect};
-use nav_text::TextEngine;
+use nav_text::{FontFace, TextEngine};
 
 /// A display item to paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,7 @@ pub enum DisplayItem {
         font_size: f32,
         line_height: f32,
         letter_spacing: f32,
+        face: FontFace,
         clip: Option<Rect>,
     },
     /// Draw a decoded image scaled into a rectangle.
@@ -436,6 +437,7 @@ fn paint_text(
     let rect = layout_box.content();
     let font_size = layout_box.font_size();
     let line_height = layout_box.line_height();
+    let face = layout_box.text_face();
     list.push(DisplayItem::Text {
         x: rect.x + x_offset,
         y: rect.y,
@@ -444,13 +446,15 @@ fn paint_text(
         font_size,
         line_height,
         letter_spacing: layout_box.letter_spacing(),
+        face,
         clip,
     });
 
     if decoration.any() && rect.width > 0.0 {
         let style = nav_text::TextStyle::new(font_size)
             .with_line_height(line_height)
-            .with_letter_spacing(layout_box.letter_spacing());
+            .with_letter_spacing(layout_box.letter_spacing())
+            .with_face(face);
         let metrics = list.text_engine().line_metrics(style);
         let natural_height = metrics.ascent + metrics.descent;
         let half_leading = ((line_height - natural_height) / 2.0).max(0.0);

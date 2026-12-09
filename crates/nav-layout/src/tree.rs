@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
-    FlexWrap, FloatSide, GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight,
-    Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree, TextAlign, TextTransform,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    FlexWrap, FloatSide, FontStyle, FontWeight, GridAutoFlow, GridPlacement, JustifyContent,
+    MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree,
+    TextAlign, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
-use nav_text::{TextEngine, TextStyle};
+use nav_text::{FontFace, TextEngine, TextStyle};
 
 use crate::geometry::{Edges, Rect};
 
@@ -178,6 +178,11 @@ impl LayoutBox {
         self.style.letter_spacing
     }
 
+    /// The bundled face used to measure and paint this box's text.
+    pub fn text_face(&self) -> FontFace {
+        font_face(&self.style)
+    }
+
     /// Decoration lines declared on this box.
     pub fn text_decoration(&self) -> nav_css::TextDecoration {
         self.style.text_decoration
@@ -262,7 +267,19 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
 
 /// The text measurement style derived from a computed style.
 fn text_style(style: &ComputedStyle) -> TextStyle {
-    TextStyle::new(style.font_size).with_letter_spacing(style.letter_spacing)
+    TextStyle::new(style.font_size)
+        .with_letter_spacing(style.letter_spacing)
+        .with_face(font_face(style))
+}
+
+/// Maps CSS weight and style onto one of the bundled faces.
+fn font_face(style: &ComputedStyle) -> FontFace {
+    match (style.font_weight, style.font_style) {
+        (FontWeight::Bold, FontStyle::Italic) => FontFace::BoldItalic,
+        (FontWeight::Bold, FontStyle::Normal) => FontFace::Bold,
+        (FontWeight::Normal, FontStyle::Italic) => FontFace::Italic,
+        (FontWeight::Normal, FontStyle::Normal) => FontFace::Regular,
+    }
 }
 
 /// The used padding, border and margin of a box.

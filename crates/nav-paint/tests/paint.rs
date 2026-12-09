@@ -560,3 +560,32 @@ fn paints_an_outline_outside_the_border_box() {
             && rect.height == 2.0
     }));
 }
+
+#[test]
+fn text_items_carry_the_requested_face() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-weight:bold;font-style:italic")],
+    );
+    text(&mut document, paragraph, "face");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let list = build_display_list(&layout);
+    let face = list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Text { face, .. } => Some(*face),
+            _ => None,
+        })
+        .expect("text item");
+
+    assert_eq!(face, nav_text::FontFace::BoldItalic);
+}

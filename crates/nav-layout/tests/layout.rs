@@ -4311,3 +4311,54 @@ fn outline_does_not_affect_layout() {
     assert_eq!(first_box.content().height, 20.0);
     assert_eq!(second_box.content().y, first_box.content().y + 20.0);
 }
+
+#[test]
+fn text_boxes_expose_the_requested_face() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let bold = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-weight:bold")],
+    );
+    let bold_word = text(&mut document, bold, "a");
+    let italic = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-style:italic")],
+    );
+    let italic_word = text(&mut document, italic, "b");
+    let both = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-weight:700;font-style:oblique")],
+    );
+    let both_word = text(&mut document, both, "c");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    assert_eq!(
+        find_box_for_node(&layout, bold_word)
+            .expect("bold text box")
+            .text_face(),
+        nav_text::FontFace::Bold
+    );
+    assert_eq!(
+        find_box_for_node(&layout, italic_word)
+            .expect("italic text box")
+            .text_face(),
+        nav_text::FontFace::Italic
+    );
+    assert_eq!(
+        find_box_for_node(&layout, both_word)
+            .expect("bold italic text box")
+            .text_face(),
+        nav_text::FontFace::BoldItalic
+    );
+}

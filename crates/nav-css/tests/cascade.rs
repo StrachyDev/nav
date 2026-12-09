@@ -4,10 +4,11 @@
 
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Clear, Color, ComputedStyle,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight, GradientDirection,
-    GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow,
-    Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree, TextAlign, TextDecoration,
-    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle, FontWeight,
+    GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight,
+    MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree,
+    TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -2579,4 +2580,19 @@ fn parses_outline_shorthand_and_offset() {
     assert_eq!(outline.outline_style, BorderStyle::Solid);
     assert_eq!(outline.outline_color, Color::rgb(255, 255, 255));
     assert_eq!(outline.outline_offset, 4.0);
+}
+
+#[test]
+fn parses_font_style_and_inherits_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[("class", "slanted")]);
+    let child = element(&mut document, body, "span", &[]);
+    let sheets = [StyleSheet::parse(".slanted { font-style: italic; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, body).font_style, FontStyle::Italic);
+    assert_eq!(style(&tree, child).font_style, FontStyle::Italic);
+    assert_eq!(style(&tree, root).font_style, FontStyle::Normal);
 }

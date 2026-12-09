@@ -10,9 +10,9 @@ Fonctionnel :
 - Chargement HTML local UTF-8 (`nav-engine` / `Page::load`).
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
-- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/float/clear/color/background-color/background-image (linear-gradient)/background (couleur unie ou dégradé linéaire)/border-radius (px et %)/min-height/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/letter-spacing/text-transform/text-decoration/outline/outline-offset/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/justify-items/justify-self/grid-auto-flow/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `letter-spacing` en `px/em/rem`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
+- CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/float/clear/color/background-color/background-image (linear-gradient)/background (couleur unie ou dégradé linéaire)/border-radius (px et %)/min-height/max-height (px et vh)/font-size/font-weight/font-style/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/letter-spacing/text-transform/text-decoration/outline/outline-offset/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/justify-items/justify-self/grid-auto-flow/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `letter-spacing` en `px/em/rem`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), conteneurs grid (pistes `px`/`%`/`fr`/`auto`, `repeat`, `minmax`, spans, gaps), positionnement absolu/fixe/relatif de base, marges/padding/bordures, effondrement des marges verticales (frères, blocs vides et premier/dernier enfant), `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
-- Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
+- Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, quatre faces DejaVu Sans embarquées : regular, bold, oblique, bold-oblique) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint, sélection de face par `font-weight` et `font-style`.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
@@ -183,6 +183,9 @@ Fait :
 - `overflow: hidden` et `overflow-x`/`overflow-y` : clip des descendants et du contenu à la padding box sur les axes concernés, appliqué dans la display list puis au raster ; `auto` et `scroll` découpent également et exposent un conteneur de défilement au viewer, tandis que `hidden` découpe sans capter la molette ; `display: contents` promeut les enfants dans le contexte du parent ;
 - `text-align: left/center/right` : alignement des lignes inline dans un bloc,
   hérité et appliqué au layout ;
+- `font-weight` et `font-style` (`normal`, `italic`, `oblique`) : hérités,
+  mappés sur les faces regular/bold/oblique/bold-oblique pour la mesure et la
+  peinture ;
 - `letter-spacing` (`normal`, `px`/`em`/`rem`), `text-transform`
   (`none`/`uppercase`/`lowercase`/`capitalize`) et `text-decoration`
   (`underline`/`overline`/`line-through`) : espacement intégré à la mesure et à
@@ -236,8 +239,8 @@ Objectif : remplacer la police bitmap 5x7 par une mesure/rendu de police réalis
 
 Fait :
 - crate `nav-text` : `TextEngine`, `TextStyle`, `LineMetrics`, `GlyphBitmap` ;
-- backend TrueType via `fontdue` avec DejaVu Sans embarquée dans
-  `crates/nav-text/assets/` ;
+- backend TrueType via `fontdue` avec quatre faces DejaVu Sans embarquées dans
+  `crates/nav-text/assets/` (regular, bold, oblique, bold-oblique) ;
 - backend bitmap 5x7 conservé pour des tests déterministes et comme repli ;
 - avances proportionnelles, crénage quand la police le fournit, métriques
   verticales et masques de couverture ;
@@ -248,9 +251,12 @@ Fait :
 - repositionnement des glyphes sur la ligne de base avec demi-interligne dérivé
   de `line-height`.
 
+- `font-weight` et `font-style` réels : la cascade sélectionne la face adaptée
+  (`regular`, `bold`, `italic`, `bold-italic`), utilisée à l'identique par la
+  mesure, le retour à la ligne et la rasterisation ;
+
 Reste à faire pour un texte complet :
 - shaping, bidi, ligatures et scripts complexes ;
-- `font-weight` réel (police grasse distincte) et italique ;
 - cache de glyphes rasterisés au lieu de re-rasteriser à chaque frame ;
 - runs de glyphes pré-positionnés dans la display list si le shaping l'exige.
 
@@ -288,9 +294,10 @@ Fait :
   .scroll_x=400`). Les slides à 100 % de largeur débordent par conception et
   sont défilables ; ne pas les rétrécir pour supprimer leur débordement.
 - propriétés CSS repérées dans la feuille shaped sans effet complet :
-  `scroll-snap-type`, `scroll-snap-align`, `outline`, `text-decoration`,
-  `font-family`, `font-style`, `letter-spacing`, `text-transform` et
-  `user-select`. La feuille ne contient pas de `@media`.
+  `font-family` et `user-select`. `scroll-snap-type`, `scroll-snap-align`,
+  `outline`, `text-decoration`, `letter-spacing`, `text-transform`,
+  `font-weight` et `font-style` sont désormais pris en charge. La feuille ne
+  contient pas de `@media`.
 - `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start |
   center | end` : points d'accroche horizontaux sur enfants directs dans les
   zones scrollables ; le viewer réutilise le layout courant pour le hit-test et
@@ -313,14 +320,15 @@ représenterait qu'environ 5 % de la frame actuelle.
 ### 7. Étape suivante “grosse” (après 1-6)
 
 - Pour le cas concret shaped, vérifier visuellement les points d'accroche dans
-  le viewer à 360 px et 1280 px ; ensuite ajouter les propriétés typographiques
-  manquantes selon l'écart visuel mesuré.
+  le viewer à 360 px et 1280 px et contrôler le rendu des faces bold/oblique ;
+  ajouter ensuite les propriétés manquantes (`font-family`, `user-select`)
+  selon l'écart visuel mesuré.
 - Spike `wgpu` isolé pour présenter le framebuffer / primitives 2D (sans coupler au moteur trop tôt).
 - Continuer selon `docs/architecture.md` (display list plus riche, puis backend fenêtre/GPU).
 
 ## Limites connues
 
-- Police unique DejaVu Sans embarquée ; pas de sélection par famille, pas de `font-weight` réel ni d'italique. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
+- Police unique DejaVu Sans embarquée, déclinée en quatre faces (regular, bold, oblique, bold-oblique) ; pas de sélection par famille. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
 - Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette, capture d'un offset dans la CLI ; snap horizontal limité aux enfants directs et alignements start/center/end ; pas de barres de défilement visibles.

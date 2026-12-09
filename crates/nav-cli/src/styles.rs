@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_engine::{
-    BorderStyle, Clear, Color, ComputedStyle, Display, Document, Edges, FloatSide, FontWeight,
-    LineHeight, MarginValue, Margins, NodeData, NodeId, StyleTree, TextDecoration, TextTransform,
+    BorderStyle, Clear, Color, ComputedStyle, Display, Document, Edges, FloatSide, FontStyle,
+    FontWeight, LineHeight, MarginValue, Margins, NodeData, NodeId, StyleTree, TextDecoration,
+    TextTransform,
 };
 
 /// Renders the computed style of every element as indented plain text.
@@ -100,6 +101,12 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
     output.push_str(match style.font_weight {
         FontWeight::Normal => "normal",
         FontWeight::Bold => "bold",
+    });
+
+    output.push_str("; font-style: ");
+    output.push_str(match style.font_style {
+        FontStyle::Normal => "normal",
+        FontStyle::Italic => "italic",
     });
 
     output.push_str("; margin: ");

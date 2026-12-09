@@ -76,7 +76,7 @@ nav/
 │   ├── nav-text/
 │   │   ├── src/lib.rs
 │   │   ├── src/bitmap.rs
-│   │   └── assets/DejaVuSans.ttf
+│   │   └── assets/DejaVuSans{,-Bold,-Oblique,-BoldOblique}.ttf
 │   ├── nav-layout/
 │   │   ├── src/lib.rs
 │   │   ├── src/geometry.rs
@@ -187,6 +187,7 @@ Responsabilité actuelle :
   (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci
   `background` pour une couleur unie ou un dégradé,
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
+  `font-style`,
   `min-height`/`max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
@@ -252,20 +253,21 @@ fournit l'unique source de vérité pour les métriques de texte.
 
 Responsabilité actuelle :
 
-- `TextEngine` avec deux backends : TrueType via `fontdue` (DejaVu Sans
-  embarquée) et bitmap 5x7 déterministe pour les tests ;
+- `TextEngine` avec deux backends : TrueType via `fontdue` (quatre faces DejaVu
+  Sans embarquées) et bitmap 5x7 déterministe pour les tests ;
 - avance d'un caractère, largeur d'une chaîne (avec crénage quand la police le
   fournit), métriques verticales (`ascent`, `descent`, `line_gap`) ;
 - rasterisation d'un caractère en masque de couverture 8 bits, avec offset
   horizontal et distance au-dessus de la ligne de base ;
 - partage du même moteur par `nav-layout` et `nav-paint` via `nav-engine::Page`
   et la display list, afin que mesure et peinture ne divergent jamais ;
-- police embarquée parsée une seule fois par processus et partagée via `Arc`,
-  pour que la création d'un `TextEngine` reste peu coûteuse.
+- polices embarquées parsées une seule fois par processus et partagées via
+  `Arc`, pour que la création d'un `TextEngine` reste peu coûteuse.
 
 Limites volontaires : aucune mise en forme complexe (shaping), pas de bidi, pas
-de ligatures, pas de sélection de police par famille ; `font-weight` n'est pas
-encore mappé sur une police grasse distincte.
+de ligatures, pas de sélection de police par famille. Le poids et le style sont
+mappés sur les quatre faces embarquées (`regular`, `bold`, `italic`,
+`bold-italic`) via `TextStyle::face`.
 
 ### `nav-layout`
 
@@ -634,7 +636,8 @@ Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.
 Les déclarations sont triées par `!important`, origine, spécificité et ordre de
 source. Les propriétés héritées (`color`, `font-size`, `font-weight`,
-`line-height`, `letter-spacing`, `text-transform`) partent du style du parent ;
+`font-style`, `line-height`, `letter-spacing`, `text-transform`) partent du
+style du parent ;
 les autres repartent des valeurs initiales. Les `em`/pourcentages de
 `font-size` sont résolus contre la taille du parent et les `rem` contre la
 taille calculée de l'élément racine ; un `rem` dans la `line-height` de la
@@ -652,7 +655,7 @@ disposition et évite de reporter le parsing des valeurs à l'étage suivant.
 
 ```rust
 pub struct TextEngine { /* backend bitmap ou TrueType */ }
-pub struct TextStyle { font_size: f32, line_height: f32, letter_spacing: f32 }
+pub struct TextStyle { font_size: f32, line_height: f32, letter_spacing: f32, face: FontFace }
 pub struct LineMetrics { ascent: f32, descent: f32, line_gap: f32 }
 pub struct GlyphBitmap { width: usize, height: usize, left: i32, top: i32, coverage: Vec<u8> }
 ```
@@ -699,7 +702,7 @@ pub struct DisplayList {
 
 pub enum DisplayItem {
     FillRect { rect: Rect, color: Color, clip: Option<Rect> },
-    Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, letter_spacing: f32, clip: Option<Rect> },
+    Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, letter_spacing: f32, face: FontFace, clip: Option<Rect> },
     Image { rect: Rect, image: ImageData, clip: Option<Rect> },
 }
 ```
@@ -714,10 +717,10 @@ disposition. Paint rasterise donc les glyphes avec exactement les mêmes
 métriques et la même police que celles qui ont servi au retour à la ligne.
 
 Le texte reste le point de couture à faire évoluer : `DisplayItem::Text` porte
-encore une chaîne et une taille de police, et la rasterisation est faite
-caractère par caractère. Une shaping complet (ligatures, bidi, scripts
-complexes, `font-weight` réel) nécessitera des runs de glyphes pré-positionnés,
-mais les métriques de base sont désormais partagées.
+encore une chaîne, une taille de police et une `FontFace`, et la rasterisation
+est faite caractère par caractère. Une shaping complet (ligatures, bidi, scripts
+complexes) nécessitera des runs de glyphes pré-positionnés, mais les métriques de
+base sont désormais partagées.
 
 ## Règles de propriété et de partage
 
@@ -917,7 +920,7 @@ celles des dépendances actuelles et futures sont documentées dans
 ## Prochaines étapes recommandées
 
 1. Poursuivre la robustesse du flux inline : fonds inline répétés par ligne,
-   shaping/bidi et `font-weight` réel dans `nav-text`.
+   shaping/bidi dans `nav-text`.
 2. Poursuivre les petits incréments CSS/layout/paint au besoin
    (`background-image`, etc.).
 3. Ajouter des golden tests de disposition/display list et des benchmarks

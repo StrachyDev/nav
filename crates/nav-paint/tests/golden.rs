@@ -54,16 +54,18 @@ fn dump(list: &DisplayList) -> String {
                 font_size,
                 line_height,
                 letter_spacing,
+                face,
                 clip,
             } => {
                 output.push_str(&format!(
-                    "text at=({}, {}) text={text:?} color={} font-size={} line-height={} letter-spacing={} clip={}\n",
+                    "text at=({}, {}) text={text:?} color={} font-size={} line-height={} letter-spacing={} face={} clip={}\n",
                     number(*x),
                     number(*y),
                     format_color(*color),
                     number(*font_size),
                     number(*line_height),
                     number(*letter_spacing),
+                    format_face(*face),
                     format_clip(*clip)
                 ));
             }
@@ -91,6 +93,15 @@ fn format_rect(rect: nav_layout::Rect) -> String {
         number(rect.width),
         number(rect.height)
     )
+}
+
+fn format_face(face: nav_text::FontFace) -> &'static str {
+    match face {
+        nav_text::FontFace::Regular => "regular",
+        nav_text::FontFace::Bold => "bold",
+        nav_text::FontFace::Italic => "italic",
+        nav_text::FontFace::BoldItalic => "bold-italic",
+    }
 }
 
 fn format_clip(clip: Option<nav_layout::Rect>) -> String {
