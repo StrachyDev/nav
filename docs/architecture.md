@@ -191,7 +191,9 @@ Responsabilité actuelle :
   `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
   flex `flex-direction`, `flex-wrap`, `justify-content` et `align-items`, et
   les propriétés de grille `grid-template-columns`, `grid-template-rows`,
-  `grid-column` et `grid-row` (lignes explicites, nombres négatifs et `span`) ;
+  `grid-column`, `grid-row`, `grid-template-areas`, `grid-area`,
+  `justify-items` et `justify-self` (lignes explicites, nombres négatifs,
+  `span` et zones nommées) ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ; les valeurs sont stockées en deltas chaînés (valeurs locales et
@@ -339,9 +341,10 @@ bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Grid reste minimal : pas de noms de lignes, `auto-fit` ne replie pas les
 pistes vides, le nombre de répétitions ne tient pas compte des pistes voisines,
-les zones de `grid-template-areas` doivent être rectangulaires, pas de
-`grid-auto-flow` et pas de
-`justify-items`/`justify-self`. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
+les zones de `grid-template-areas` doivent être rectangulaires et il n'y a pas
+de `grid-auto-flow`. `justify-items`/`justify-self` alignent horizontalement
+les items de largeur définie (et le texte, dimensionné à son contenu) dans leur
+cellule ; un bloc à largeur automatique reste étiré. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
 gère pas encore `z-index`.

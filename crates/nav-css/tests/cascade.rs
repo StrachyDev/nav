@@ -1607,6 +1607,47 @@ fn parses_align_self_without_inheriting_it() {
 }
 
 #[test]
+fn parses_justify_items_and_justify_self() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:grid;justify-items:center")],
+    );
+    let ended = element(&mut document, grid, "div", &[("style", "justify-self:end")]);
+    let keyed = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "justify-self:left")],
+    );
+    let automatic = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "justify-self:auto")],
+    );
+    let normal = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "justify-items:normal")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, grid).justify_items, AlignItems::Center);
+    assert_eq!(style(&tree, grid).justify_self, AlignSelf::Auto);
+    assert_eq!(style(&tree, ended).justify_self, AlignSelf::FlexEnd);
+    assert_eq!(style(&tree, keyed).justify_self, AlignSelf::FlexStart);
+    assert_eq!(style(&tree, automatic).justify_self, AlignSelf::Auto);
+    assert_eq!(style(&tree, normal).justify_items, AlignItems::Stretch);
+}
+
+#[test]
 fn parses_order_without_inheriting_it() {
     let mut document = Document::new();
     let root = document.root();

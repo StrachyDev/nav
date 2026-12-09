@@ -986,6 +986,10 @@ fn parse_declaration(
         vec![Declaration::AlignItems(parse_align_items(input)?)]
     } else if name.eq_ignore_ascii_case("align-self") {
         vec![Declaration::AlignSelf(parse_align_self(input)?)]
+    } else if name.eq_ignore_ascii_case("justify-items") {
+        vec![Declaration::JustifyItems(parse_justify_items(input)?)]
+    } else if name.eq_ignore_ascii_case("justify-self") {
+        vec![Declaration::JustifySelf(parse_justify_self(input)?)]
     } else if name.eq_ignore_ascii_case("order") {
         vec![Declaration::Order(parse_integer(input)?)]
     } else {
@@ -2249,6 +2253,34 @@ fn parse_align_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()>>
         "flex-end" | "end" => Ok(AlignSelf::FlexEnd),
         "center" => Ok(AlignSelf::Center),
         "stretch" => Ok(AlignSelf::Stretch),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses `justify-items`, the inline-axis alignment of grid items.
+///
+/// It reuses the `AlignItems` values; `normal` behaves like `stretch` for grid
+/// items, and `left`/`right` map to the start/end edges.
+fn parse_justify_items(input: &mut Parser<'_>) -> Result<AlignItems, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "normal" | "stretch" => Ok(AlignItems::Stretch),
+        "flex-start" | "start" | "left" => Ok(AlignItems::FlexStart),
+        "flex-end" | "end" | "right" => Ok(AlignItems::FlexEnd),
+        "center" => Ok(AlignItems::Center),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses `justify-self`, the inline-axis alignment of one grid item.
+fn parse_justify_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "auto" => Ok(AlignSelf::Auto),
+        "normal" | "stretch" => Ok(AlignSelf::Stretch),
+        "flex-start" | "start" | "left" => Ok(AlignSelf::FlexStart),
+        "flex-end" | "end" | "right" => Ok(AlignSelf::FlexEnd),
+        "center" => Ok(AlignSelf::Center),
         _ => Err(ParseError::unexpected_token()),
     }
 }

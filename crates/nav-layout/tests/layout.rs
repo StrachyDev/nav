@@ -3353,6 +3353,57 @@ fn resolves_math_lengths_in_grid_columns() {
 }
 
 #[test]
+fn justifies_grid_items_horizontally_within_cells() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:150px 150px",
+        )],
+    );
+    let centered = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "width:60px;justify-self:center")],
+    );
+    let ended = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "width:60px;justify-self:end")],
+    );
+    let started = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "width:60px;justify-self:start")],
+    );
+    let stretched = element(&mut document, grid, "div", &[]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // Cell 0: free space (150 - 60) is split around the centered item.
+    let centered_box = find_box_for_node(&layout, centered).expect("centered box");
+    assert!((centered_box.content().x - 45.0).abs() < 0.01);
+    // Cell 1 starts at x=150; `end` pushes the item to its right edge.
+    let ended_box = find_box_for_node(&layout, ended).expect("ended box");
+    assert!((ended_box.content().x - 240.0).abs() < 0.01);
+    // Default `normal` alignment stretches the auto-width item across its cell.
+    let started_box = find_box_for_node(&layout, started).expect("started box");
+    assert_eq!(started_box.content().x, 0.0);
+    let stretched_box = find_box_for_node(&layout, stretched).expect("stretched box");
+    assert!((stretched_box.content().width - 150.0).abs() < 0.01);
+}
+
+#[test]
 fn places_items_in_named_grid_areas() {
     let mut document = Document::new();
     let root = document.root();
