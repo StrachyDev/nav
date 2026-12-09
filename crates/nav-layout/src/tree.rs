@@ -150,6 +150,11 @@ impl LayoutBox {
         self.style.background_color
     }
 
+    /// Returns the linear-gradient background layer, if any.
+    pub fn background_image(&self) -> Option<&nav_css::LinearGradient> {
+        self.style.background_image.as_deref()
+    }
+
     pub fn border_radius(&self) -> nav_css::BorderRadius {
         self.style.border_radius
     }

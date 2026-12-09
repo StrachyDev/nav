@@ -59,6 +59,44 @@ fn builds_display_list_with_background_and_text() {
 }
 
 #[test]
+fn renders_linear_gradient_backgrounds() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:40px;height:10px;background-image:linear-gradient(to right,#ff0000,#0000ff)",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 40.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 40, 10, Color::WHITE);
+    let pixels = canvas.pixels();
+    let pixel = |x: usize, y: usize| {
+        let index = (y * 40 + x) * 4;
+        (pixels[index], pixels[index + 1], pixels[index + 2])
+    };
+
+    let (red, _, blue) = pixel(1, 5);
+    assert!(
+        red > 200 && blue < 40,
+        "left side should be red: {red}/{blue}"
+    );
+    let (red, _, blue) = pixel(38, 5);
+    assert!(
+        blue > 200 && red < 40,
+        "right side should be blue: {red}/{blue}"
+    );
+}
+
+#[test]
 fn renders_text_pixels() {
     let mut document = Document::new();
     let root = document.root();

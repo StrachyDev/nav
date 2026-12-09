@@ -123,7 +123,28 @@ impl Canvas {
         radius: nav_css::BorderRadius,
         clip: Option<nav_layout::Rect>,
     ) {
-        if color.alpha == 0 || width <= 0 || height <= 0 {
+        if color.alpha == 0 {
+            return;
+        }
+        self.fill_rect_shaded(x, y, width, height, radius, clip, |_, _| color);
+    }
+
+    /// Fills a rounded rectangle, choosing each pixel color from the pixel's
+    /// coordinates relative to the top-left of the rectangle.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_rect_shaded<F>(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: nav_css::BorderRadius,
+        clip: Option<nav_layout::Rect>,
+        mut shade: F,
+    ) where
+        F: FnMut(f32, f32) -> Color,
+    {
+        if width <= 0 || height <= 0 {
             return;
         }
         let mut x0 = x;
@@ -150,9 +171,52 @@ impl Canvas {
                 if !inside_rounded_rect(local_x, local_y, width as f32, height as f32, radius) {
                     continue;
                 }
+                let color = shade(local_x, local_y);
+                if color.alpha == 0 {
+                    continue;
+                }
                 self.blend_pixel(px, py, color);
             }
         }
+    }
+
+    /// Fills a rounded rectangle with a linear gradient.
+    pub fn fill_linear_gradient(
+        &mut self,
+        rect: nav_layout::Rect,
+        gradient: &nav_css::LinearGradient,
+        radius: nav_css::BorderRadius,
+        clip: Option<nav_layout::Rect>,
+    ) {
+        let width = rect.width;
+        let height = rect.height;
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let Some((dx, dy)) = gradient_direction(gradient.direction, width, height) else {
+            return;
+        };
+        // The gradient line passes through the box centre; its length is the
+        // box's extent projected on the direction vector.
+        let length = width * dx.abs() + height * dy.abs();
+        if length <= 0.0 {
+            return;
+        }
+        let cx = width / 2.0;
+        let cy = height / 2.0;
+        let stops = &gradient.stops;
+        self.fill_rect_shaded(
+            rect.x.floor() as i32,
+            rect.y.floor() as i32,
+            rect.width.ceil() as i32,
+            rect.height.ceil() as i32,
+            radius,
+            clip,
+            |lx, ly| {
+                let t = 0.5 + ((lx - cx) * dx + (ly - cy) * dy) / length;
+                sample_gradient(stops, t)
+            },
+        );
     }
 
     pub fn draw_text(
@@ -305,6 +369,61 @@ impl Canvas {
     }
 }
 
+/// Returns the unit direction vector of a gradient for a box of the given
+/// size.
+fn gradient_direction(
+    direction: nav_css::GradientDirection,
+    width: f32,
+    height: f32,
+) -> Option<(f32, f32)> {
+    match direction {
+        nav_css::GradientDirection::Angle(degrees) => {
+            let radians = degrees.to_radians();
+            Some((radians.sin(), -radians.cos()))
+        }
+        nav_css::GradientDirection::Corner { right, bottom } => {
+            // `to top right` points along the box diagonal, so the direction
+            // depends on the box size.
+            let vx = if right { height } else { -height };
+            let vy = if bottom { width } else { -width };
+            let length = (vx * vx + vy * vy).sqrt();
+            (length > 0.0).then(|| (vx / length, vy / length))
+        }
+    }
+}
+
+fn sample_gradient(stops: &[nav_css::GradientStop], t: f32) -> Color {
+    let Some(first) = stops.first() else {
+        return Color::TRANSPARENT;
+    };
+    if t <= first.position {
+        return first.color;
+    }
+    let mut previous = first;
+    for stop in &stops[1..] {
+        if t < stop.position {
+            let span = stop.position - previous.position;
+            if span <= 0.0 {
+                return stop.color;
+            }
+            let factor = ((t - previous.position) / span).clamp(0.0, 1.0);
+            return mix_color(previous.color, stop.color, factor);
+        }
+        previous = stop;
+    }
+    previous.color
+}
+
+fn mix_color(from: Color, to: Color, factor: f32) -> Color {
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * factor).round() as u8;
+    Color {
+        red: mix(from.red, to.red),
+        green: mix(from.green, to.green),
+        blue: mix(from.blue, to.blue),
+        alpha: mix(from.alpha, to.alpha),
+    }
+}
+
 /// Renders a display list into a canvas.
 pub fn render_to_canvas(list: &DisplayList, width: u32, height: u32, background: Color) -> Canvas {
     render_to_canvas_scrolled(list, width, height, background, 0.0)
@@ -335,6 +454,23 @@ pub fn render_to_canvas_scrolled(
                     rect.width.ceil() as i32,
                     rect.height.ceil() as i32,
                     *color,
+                    *radius,
+                    clip,
+                );
+            }
+            DisplayItem::LinearGradient {
+                rect,
+                gradient,
+                radius,
+                clip,
+            } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                canvas.fill_linear_gradient(
+                    nav_layout::Rect {
+                        y: rect.y - scroll_y as f32,
+                        ..*rect
+                    },
+                    gradient,
                     *radius,
                     clip,
                 );

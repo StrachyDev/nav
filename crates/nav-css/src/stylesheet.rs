@@ -14,9 +14,10 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, GridAutoFlow,
-    GridPlacement, JustifyContent, LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight,
-    Overflow, Position, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight,
+    GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeightSpec,
+    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -874,10 +875,10 @@ fn parse_declaration(
         vec![Declaration::Color(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("background-color") {
         vec![Declaration::BackgroundColor(parse_color(input)?)]
+    } else if name.eq_ignore_ascii_case("background-image") {
+        vec![Declaration::BackgroundImage(parse_background_image(input)?)]
     } else if name.eq_ignore_ascii_case("background") {
-        // The shorthand is deliberately limited to a solid color. Consume
-        // one CSS color value and ignore unsupported background layers.
-        vec![Declaration::BackgroundColor(parse_color(input)?)]
+        parse_background_shorthand(input)?
     } else if name.eq_ignore_ascii_case("font-size") {
         vec![Declaration::FontSize(parse_font_size(input)?)]
     } else if name.eq_ignore_ascii_case("font-weight") {
@@ -1103,6 +1104,198 @@ fn parse_color_alpha(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     match input.next()? {
         Token::Number { value, .. } => Ok(value.clamp(0.0, 1.0)),
         Token::Percentage { unit_value, .. } => Ok(unit_value.clamp(0.0, 1.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses `background-image`, limited to `none` and one `linear-gradient()`.
+fn parse_background_image(
+    input: &mut Parser<'_>,
+) -> Result<Option<Box<LinearGradient>>, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(parse_linear_gradient(input)?)))
+}
+
+/// Parses the `background` shorthand subset: one gradient or one solid color.
+fn parse_background_shorthand(input: &mut Parser<'_>) -> Result<Vec<Declaration>, ParseError<()>> {
+    let gradient: Result<LinearGradient, ParseError<()>> = input.try_parse(|input| {
+        let gradient = parse_linear_gradient(input)?;
+        input.expect_exhausted()?;
+        Ok(gradient)
+    });
+    if let Ok(gradient) = gradient {
+        return Ok(vec![
+            Declaration::BackgroundColor(Color::TRANSPARENT),
+            Declaration::BackgroundImage(Some(Box::new(gradient))),
+        ]);
+    }
+    Ok(vec![
+        Declaration::BackgroundImage(None),
+        Declaration::BackgroundColor(parse_color(input)?),
+    ])
+}
+
+fn parse_linear_gradient(input: &mut Parser<'_>) -> Result<LinearGradient, ParseError<()>> {
+    let Token::Function(name) = input.next()? else {
+        return Err(ParseError::unexpected_token());
+    };
+    if !name.eq_ignore_ascii_case("linear-gradient") {
+        return Err(ParseError::unexpected_token());
+    }
+    input.parse_nested_block(parse_linear_gradient_body)
+}
+
+fn parse_linear_gradient_body(input: &mut Parser<'_>) -> Result<LinearGradient, ParseError<()>> {
+    // `to bottom` is the default direction when no angle is given.
+    let direction = input.try_parse(parse_gradient_direction).ok();
+    if direction.is_some() {
+        input.expect_comma()?;
+    }
+    let direction = direction.unwrap_or(GradientDirection::Angle(180.0));
+
+    let mut raw: Vec<(Color, Vec<f32>)> = Vec::new();
+    loop {
+        let color = parse_color(input)?;
+        let mut positions = Vec::new();
+        while positions.len() < 2 {
+            let Ok(position) = input.try_parse(parse_gradient_stop_position) else {
+                break;
+            };
+            positions.push(position);
+        }
+        raw.push((color, positions));
+        if input.is_exhausted() {
+            break;
+        }
+        input.expect_comma()?;
+        if input.is_exhausted() {
+            return Err(ParseError::unexpected_token());
+        }
+    }
+
+    // Expand stops that declare two positions into a hard color band.
+    let mut stops: Vec<(Color, Option<f32>)> = Vec::new();
+    for (color, positions) in raw {
+        if positions.is_empty() {
+            stops.push((color, None));
+        } else {
+            for position in positions {
+                stops.push((color, Some(position)));
+            }
+        }
+    }
+    if stops.len() < 2 {
+        return Err(ParseError::unexpected_token());
+    }
+
+    // The first and last stops default to the ends of the gradient line.
+    if stops[0].1.is_none() {
+        stops[0].1 = Some(0.0);
+    }
+    let last = stops.len() - 1;
+    if stops[last].1.is_none() {
+        stops[last].1 = Some(1.0);
+    }
+
+    // Spread the remaining unspecified stops evenly between their neighbours.
+    let mut index = 0;
+    while index < stops.len() {
+        if stops[index].1.is_some() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < stops.len() && stops[index].1.is_none() {
+            index += 1;
+        }
+        let previous = stops[start - 1].1.unwrap_or(0.0);
+        let next = stops[index].1.unwrap_or(1.0);
+        let steps = (index - start + 1) as f32;
+        for (step, stop) in stops[start..index].iter_mut().enumerate() {
+            stop.1 = Some(previous + (next - previous) * (step + 1) as f32 / steps);
+        }
+    }
+
+    // CSS clamps stop positions to the line and keeps them monotonic.
+    let mut previous = 0.0;
+    let stops = stops
+        .into_iter()
+        .map(|(color, position)| {
+            let position = position.unwrap_or(0.0).clamp(0.0, 1.0).max(previous);
+            previous = position;
+            GradientStop { color, position }
+        })
+        .collect();
+
+    Ok(LinearGradient { direction, stops })
+}
+
+fn parse_gradient_direction(input: &mut Parser<'_>) -> Result<GradientDirection, ParseError<()>> {
+    if let Ok(angle) = input.try_parse(parse_gradient_angle) {
+        return Ok(GradientDirection::Angle(angle));
+    }
+    input.expect_ident_matching("to")?;
+    let first = input.expect_ident()?.to_ascii_lowercase();
+    let mut sides = vec![first];
+    if let Ok(second) = input.try_parse::<_, String, ParseError<()>>(|input| {
+        Ok(input.expect_ident()?.to_ascii_lowercase())
+    }) {
+        sides.push(second);
+    }
+    if sides.len() > 2 {
+        return Err(ParseError::unexpected_token());
+    }
+
+    let mut horizontal = None;
+    let mut vertical = None;
+    for side in sides {
+        match side.as_str() {
+            "left" if horizontal.is_none() => horizontal = Some(false),
+            "right" if horizontal.is_none() => horizontal = Some(true),
+            "top" if vertical.is_none() => vertical = Some(false),
+            "bottom" if vertical.is_none() => vertical = Some(true),
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+
+    match (horizontal, vertical) {
+        (Some(right), None) => Ok(GradientDirection::Angle(if right { 90.0 } else { 270.0 })),
+        (None, Some(bottom)) => Ok(GradientDirection::Angle(if bottom { 180.0 } else { 0.0 })),
+        (Some(right), Some(bottom)) => Ok(GradientDirection::Corner { right, bottom }),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_gradient_angle(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Dimension { value, unit, .. } => {
+            let degrees = if unit.eq_ignore_ascii_case("deg") {
+                *value
+            } else if unit.eq_ignore_ascii_case("grad") {
+                *value * 0.9
+            } else if unit.eq_ignore_ascii_case("rad") {
+                value.to_degrees()
+            } else if unit.eq_ignore_ascii_case("turn") {
+                *value * 360.0
+            } else {
+                return Err(ParseError::unexpected_token());
+            };
+            Ok(degrees.rem_euclid(360.0))
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_gradient_stop_position(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Percentage { unit_value, .. } => Ok(*unit_value),
+        Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
         _ => Err(ParseError::unexpected_token()),
     }
 }

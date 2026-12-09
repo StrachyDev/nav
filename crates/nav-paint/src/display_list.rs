@@ -19,6 +19,14 @@ pub enum DisplayItem {
         radius: nav_css::BorderRadius,
         clip: Option<Rect>,
     },
+    /// Fill a rectangle with a linear gradient, painted over the background
+    /// color.
+    LinearGradient {
+        rect: Rect,
+        gradient: nav_css::LinearGradient,
+        radius: nav_css::BorderRadius,
+        clip: Option<Rect>,
+    },
     /// Draw text at a position.
     Text {
         x: f32,
@@ -210,21 +218,28 @@ fn paint_background(
     clip: Option<Rect>,
     x_offset: f32,
 ) {
-    let color = layout_box_background(layout_box);
-    if color.alpha == 0 {
-        return;
-    }
     // Paint background over the border box (content + padding + borders).
     let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    list.push(DisplayItem::FillRect {
-        rect,
-        color,
-        radius: layout_box.border_radius(),
-        clip,
-    });
+    let color = layout_box_background(layout_box);
+    if color.alpha != 0 {
+        list.push(DisplayItem::FillRect {
+            rect,
+            color,
+            radius: layout_box.border_radius(),
+            clip,
+        });
+    }
+    if let Some(gradient) = layout_box.background_image() {
+        list.push(DisplayItem::LinearGradient {
+            rect,
+            gradient: gradient.clone(),
+            radius: layout_box.border_radius(),
+            clip,
+        });
+    }
 }
 
 fn layout_box_background(layout_box: &LayoutBox) -> Color {

@@ -4,9 +4,10 @@
 
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
-    Display, Edges, FlexDirection, FlexWrap, FontWeight, GridAutoFlow, JustifyContent, LineHeight,
-    MarginValue, Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    Display, Edges, FlexDirection, FlexWrap, FontWeight, GradientDirection, GridAutoFlow,
+    JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, Overflow, Position, StyleSheet,
+    StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -429,6 +430,77 @@ fn parses_solid_background_shorthand() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, body).background_color, Color::rgb(15, 15, 15));
+}
+
+#[test]
+fn parses_linear_gradient_backgrounds() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let right = element(&mut document, body, "div", &[("id", "right")]);
+    let corner = element(&mut document, body, "div", &[("id", "corner")]);
+    let stops = element(&mut document, body, "div", &[("id", "stops")]);
+    let angle = element(&mut document, body, "div", &[("id", "angle")]);
+    let shorthand = element(&mut document, body, "div", &[("id", "shorthand")]);
+    let cleared = element(&mut document, body, "div", &[("id", "cleared")]);
+    let invalid = element(&mut document, body, "div", &[("id", "invalid")]);
+    let sheets = [StyleSheet::parse(
+        "body { margin: 0; } \
+         #right { background-image: linear-gradient(to right, red, blue); } \
+         #corner { background-image: linear-gradient(to bottom left, red 10%, blue 90%); } \
+         #stops { background-image: linear-gradient(45deg, red, green 25%, blue); } \
+         #angle { background-image: linear-gradient(0.25turn, red, blue); } \
+         #shorthand { background: linear-gradient(to bottom, red, blue); } \
+         #cleared { background-image: none; } \
+         #invalid { background-image: linear-gradient(red); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let gradient = style(&tree, right)
+        .background_image
+        .as_deref()
+        .expect("right gradient");
+    assert_eq!(gradient.direction, GradientDirection::Angle(90.0));
+    assert_eq!(gradient.stops.len(), 2);
+    assert_eq!(gradient.stops[0].color, Color::RED);
+    assert_eq!(gradient.stops[0].position, 0.0);
+    assert_eq!(gradient.stops[1].color, Color::BLUE);
+    assert_eq!(gradient.stops[1].position, 1.0);
+
+    let gradient = style(&tree, corner)
+        .background_image
+        .as_deref()
+        .expect("corner gradient");
+    assert_eq!(
+        gradient.direction,
+        GradientDirection::Corner {
+            right: false,
+            bottom: true
+        }
+    );
+    assert_eq!(gradient.stops[0].position, 0.1);
+    assert_eq!(gradient.stops[1].position, 0.9);
+
+    let gradient = style(&tree, stops)
+        .background_image
+        .as_deref()
+        .expect("stops gradient");
+    assert_eq!(gradient.direction, GradientDirection::Angle(45.0));
+    assert_eq!(gradient.stops.len(), 3);
+    assert_eq!(gradient.stops[1].color, Color::GREEN);
+    assert_eq!(gradient.stops[1].position, 0.25);
+
+    let gradient = style(&tree, angle)
+        .background_image
+        .as_deref()
+        .expect("turn gradient");
+    assert_eq!(gradient.direction, GradientDirection::Angle(90.0));
+
+    assert!(style(&tree, shorthand).background_image.is_some());
+    assert!(style(&tree, cleared).background_image.is_none());
+    // A gradient with a single stop is invalid.
+    assert!(style(&tree, invalid).background_image.is_none());
 }
 
 #[test]

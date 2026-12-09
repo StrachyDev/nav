@@ -43,6 +43,9 @@ fn dump(list: &DisplayList) -> String {
                     format_clip(*clip)
                 ));
             }
+            DisplayItem::LinearGradient { rect, .. } => {
+                output.push_str(&format!("linear-gradient rect={}\n", format_rect(*rect)));
+            }
             DisplayItem::Text {
                 x,
                 y,

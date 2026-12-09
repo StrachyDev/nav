@@ -48,6 +48,40 @@ impl Color {
     }
 }
 
+/// One color stop of a linear gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientStop {
+    /// The color at this stop.
+    pub color: Color,
+    /// Position along the gradient line, normalized to `0.0..=1.0`.
+    pub position: f32,
+}
+
+/// Direction of a linear gradient before the box size is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientDirection {
+    /// An explicit angle in degrees: `0` points up and angles increase
+    /// clockwise, matching the CSS convention.
+    Angle(f32),
+    /// A corner keyword such as `to top right`, resolved against the box.
+    Corner {
+        /// The gradient points towards the right edge.
+        right: bool,
+        /// The gradient points towards the bottom edge.
+        bottom: bool,
+    },
+}
+
+/// A `linear-gradient()` background layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearGradient {
+    /// The direction of the gradient line.
+    pub direction: GradientDirection,
+    /// Color stops sorted by position, with the first at `0` and the last at
+    /// `1` after normalization.
+    pub stops: Vec<GradientStop>,
+}
+
 /// How a box is positioned in the layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
@@ -627,6 +661,8 @@ pub struct ComputedStyle {
     pub left: Dimension,
     pub color: Color,
     pub background_color: Color,
+    /// A `linear-gradient()` painted over the background color.
+    pub background_image: Option<Box<LinearGradient>>,
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub line_height: LineHeight,
@@ -687,6 +723,7 @@ impl ComputedStyle {
             left: Dimension::Auto,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            background_image: None,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             line_height: LineHeight::Normal,
@@ -747,6 +784,7 @@ impl ComputedStyle {
             left: Dimension::Auto,
             color: parent.color,
             background_color: Color::TRANSPARENT,
+            background_image: None,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             line_height: parent.line_height,
@@ -821,6 +859,7 @@ impl ComputedStyle {
             Declaration::Left(value) => self.left = *value,
             Declaration::Color(value) => self.color = *value,
             Declaration::BackgroundColor(value) => self.background_color = *value,
+            Declaration::BackgroundImage(value) => self.background_image = value.clone(),
             Declaration::FontSize(value) => {
                 self.font_size = value.resolve(parent_font_size, root_font_size);
             }
@@ -957,6 +996,7 @@ pub(crate) enum Declaration {
     Left(Dimension),
     Color(Color),
     BackgroundColor(Color),
+    BackgroundImage(Option<Box<LinearGradient>>),
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
     LineHeight(LineHeightSpec),

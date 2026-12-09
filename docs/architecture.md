@@ -183,7 +183,9 @@ Responsabilité actuelle :
   utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
-  `background-color` et le raccourci `background` limité aux couleurs unies,
+  `background-color`, `background-image` limité à un `linear-gradient()`
+  (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci
+  `background` pour une couleur unie ou un dégradé,
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
   `max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
@@ -363,7 +365,8 @@ Responsabilité actuelle :
 - construction d'une display list à partir de l'arbre de disposition ;
 - transport du moteur de texte utilisé par la disposition, pour que paint
   rasterise les mêmes glyphes avec les mêmes avances ;
-- peinture des fonds (`background-color` et `background` couleur unie) sur la
+- peinture des fonds (`background-color`, `background-image` sous forme de
+  `linear-gradient()` et `background` couleur unie) sur la
   border box, avec coins arrondis simples sur fonds et images ;
 - couleur d'effacement du canvas issue du fond calculé de `html`, ou de `body`
   si celui de `html` est transparent ;
@@ -379,7 +382,8 @@ Responsabilité actuelle :
 - export PPM (P6).
 
 Limites volontaires : pas de shaping/bidi, pas de `srcset` ni
-d'images de fond, pas de SVG, pas de style de bordure autre que `solid`,
+d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
+couches, pas de SVG, pas de style de bordure autre que `solid`,
 `scroll`/`auto` traités comme `hidden` sans barres de défilement, pas de
 blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
 
@@ -586,6 +590,7 @@ pub struct ComputedStyle {
     display: Display,
     color: Color,
     background_color: Color,
+    background_image: Option<Box<LinearGradient>>,
     font_size: f32,
     font_weight: FontWeight,
     line_height: LineHeight,
