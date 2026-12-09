@@ -1511,3 +1511,51 @@ fn parses_order_without_inheriting_it() {
     assert_eq!(style(&tree, grandchild).order, 0);
     assert_eq!(style(&tree, invalid).order, 0);
 }
+
+#[test]
+fn keeps_rules_nested_inside_layer_and_supports_blocks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "@layer base { div { color: rgb(255, 0, 0); } }\n\
+         @supports (display: grid) { div { background-color: rgb(0, 0, 255); } }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, div).color, Color::rgb(255, 0, 0));
+    assert_eq!(style(&tree, div).background_color, Color::rgb(0, 0, 255));
+}
+
+#[test]
+fn preserves_media_conditions_inside_layer_blocks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "@layer components { @media (min-width: 900px) { div { color: rgb(1, 2, 3); } } @media (max-width: 900px) { div { color: rgb(4, 5, 6); } } }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, div).color, Color::rgb(4, 5, 6));
+}
+
+#[test]
+fn ignores_layer_statements_without_dropping_following_rules() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "@layer theme, base, components;\nbody { color: rgb(10, 20, 30); }\ndiv { background-color: rgb(1, 2, 3); }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, body).color, Color::rgb(10, 20, 30));
+    assert_eq!(style(&tree, div).background_color, Color::rgb(1, 2, 3));
+}

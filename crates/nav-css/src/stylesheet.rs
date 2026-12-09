@@ -369,6 +369,14 @@ struct RuleParser {
     media: Vec<MediaCondition>,
 }
 
+#[derive(Clone, Debug)]
+enum AtRulePrelude {
+    /// `@media` keeps its condition.
+    Media(MediaCondition),
+    /// `@layer` and `@supports` are traversed; their contents are kept.
+    Passthrough,
+}
+
 impl<'i> QualifiedRuleParser<'i> for RuleParser {
     type Prelude = Vec<Selector>;
     type QualifiedRule = Vec<StyleRule>;
@@ -393,7 +401,7 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser {
 }
 
 impl<'i> AtRuleParser<'i> for RuleParser {
-    type Prelude = MediaCondition;
+    type Prelude = AtRulePrelude;
     type AtRule = Vec<StyleRule>;
     type Error = ();
 
@@ -403,22 +411,29 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError<()>> {
         if name.eq_ignore_ascii_case("media") {
-            parse_media_condition(input)
-        } else {
-            Err(ParseError::unexpected_token())
+            return parse_media_condition(input).map(AtRulePrelude::Media);
         }
+        // Keep the contents of grouping/conditional at-rules we don't model
+        // yet (`@layer`, `@supports`, `@container`, `@starting-style`, ...).
+        // This is intentionally permissive: conditions are not evaluated, but
+        // dropping the block would discard valid nested rules.
+        while input.next().is_ok() {}
+        let _ = name;
+        Ok(AtRulePrelude::Passthrough)
     }
 
     fn parse_block(
         &mut self,
-        condition: Self::Prelude,
+        prelude: Self::Prelude,
         _start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::AtRule, ParseError<()>> {
         let mut nested = RuleParser {
             media: self.media.clone(),
         };
-        nested.media.push(condition);
+        if let AtRulePrelude::Media(condition) = prelude {
+            nested.media.push(condition);
+        }
 
         let mut parser = StyleSheetParser::new(input, &mut nested);
         let mut rules = Vec::new();
@@ -429,6 +444,18 @@ impl<'i> AtRuleParser<'i> for RuleParser {
             rules.append(&mut found);
         }
         Ok(rules)
+    }
+
+    fn rule_without_block(
+        &mut self,
+        prelude: Self::Prelude,
+        _start: &ParserState,
+    ) -> Result<Self::AtRule, ()> {
+        match prelude {
+            // `@layer a, b;`, `@import ...;`-like statements: nothing to emit.
+            AtRulePrelude::Passthrough => Ok(Vec::new()),
+            AtRulePrelude::Media(_) => Err(()),
+        }
     }
 }
 
