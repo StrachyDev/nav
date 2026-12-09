@@ -1999,10 +1999,54 @@ fn parses_grid_area_shorthand() {
     assert_eq!(computed.grid_column_start, Some(1));
     assert_eq!(computed.grid_column_end, None);
 
-    // Named areas are not interpreted yet, so the declaration is dropped.
+    // A lone custom identifier names a `grid-template-areas` area.
     let computed = style(&tree, named);
+    assert_eq!(computed.grid_area_name.as_deref(), Some("header"));
     assert_eq!(computed.grid_row_start, None);
     assert_eq!(computed.grid_column_start, None);
+}
+
+#[test]
+fn parses_grid_template_areas() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template-areas:\"header header\" \"sidebar main\" \"footer footer\";grid-template-columns:100px 1fr",
+        )],
+    );
+    let cleared = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-template-areas:none")],
+    );
+    let invalid = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "grid-template-areas:\"a b\" \"c\"")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, grid);
+    assert_eq!(
+        computed.grid_template_areas,
+        vec![
+            vec![Box::<str>::from("header"), Box::<str>::from("header")],
+            vec![Box::<str>::from("sidebar"), Box::<str>::from("main")],
+            vec![Box::<str>::from("footer"), Box::<str>::from("footer")],
+        ]
+    );
+
+    assert!(style(&tree, cleared).grid_template_areas.is_empty());
+    // Rows of unequal length make the declaration invalid.
+    assert!(style(&tree, invalid).grid_template_areas.is_empty());
 }
 
 #[test]

@@ -3325,6 +3325,55 @@ fn honors_minmax_column_minimum() {
 }
 
 #[test]
+fn places_items_in_named_grid_areas() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:repeat(3, 100px);grid-template-rows:20px 20px 20px;grid-template-areas:\"header header header\" \"sidebar main main\"",
+        )],
+    );
+    let header = element(&mut document, grid, "div", &[("style", "grid-area:header")]);
+    let sidebar = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "grid-area:sidebar")],
+    );
+    let main = element(&mut document, grid, "div", &[("style", "grid-area:main")]);
+    let auto = element(&mut document, grid, "div", &[]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let header_box = find_box_for_node(&layout, header).expect("header box");
+    assert_eq!(header_box.content().x, 0.0);
+    assert_eq!(header_box.content().width, 300.0);
+    assert_eq!(header_box.content().y, 0.0);
+
+    let sidebar_box = find_box_for_node(&layout, sidebar).expect("sidebar box");
+    assert_eq!(sidebar_box.content().x, 0.0);
+    assert_eq!(sidebar_box.content().width, 100.0);
+    assert_eq!(sidebar_box.content().y, 20.0);
+
+    let main_box = find_box_for_node(&layout, main).expect("main box");
+    assert_eq!(main_box.content().x, 100.0);
+    assert_eq!(main_box.content().width, 200.0);
+    assert_eq!(main_box.content().y, 20.0);
+
+    // Auto-placement skips the cells occupied by named areas.
+    let auto_box = find_box_for_node(&layout, auto).expect("auto box");
+    assert_eq!(auto_box.content().x, 0.0);
+    assert_eq!(auto_box.content().y, 40.0);
+}
+
+#[test]
 fn distributes_fractional_grid_rows_in_a_definite_height() {
     let mut document = Document::new();
     let root = document.root();

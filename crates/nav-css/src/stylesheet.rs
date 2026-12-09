@@ -902,11 +902,14 @@ fn parse_declaration(
         vec![Declaration::GridTemplateRows(parse_grid_template(input)?)]
     } else if name.eq_ignore_ascii_case("grid-column") {
         vec![Declaration::GridColumn(parse_grid_placement(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-template-areas") {
+        vec![Declaration::GridTemplateAreas(parse_grid_template_areas(
+            input,
+        )?)]
     } else if name.eq_ignore_ascii_case("grid-row") {
         vec![Declaration::GridRow(parse_grid_placement(input)?)]
     } else if name.eq_ignore_ascii_case("grid-area") {
-        let (row, column) = parse_grid_area(input)?;
-        vec![Declaration::GridRow(row), Declaration::GridColumn(column)]
+        parse_grid_area_declarations(input)?
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -2037,12 +2040,23 @@ fn parse_grid_placement(input: &mut Parser<'_>) -> Result<GridPlacement, ParseEr
 
 /// Parses the `grid-area` shorthand into row and column placements.
 ///
-/// The four line slots are `row-start / column-start / row-end / column-end`.
-/// Missing slots stay `auto`, so `grid-area: 1 / 1` pins the item's top-left
-/// corner. Named areas are not interpreted; such declarations are dropped.
-fn parse_grid_area(
+/// A lone custom identifier names a `grid-template-areas` area. Otherwise the
+/// four line slots are `row-start / column-start / row-end / column-end`;
+/// missing slots stay `auto`, so `grid-area: 1 / 1` pins the item's top-left
+/// corner.
+fn parse_grid_area_declarations(
     input: &mut Parser<'_>,
-) -> Result<(GridPlacement, GridPlacement), ParseError<()>> {
+) -> Result<Vec<Declaration>, ParseError<()>> {
+    if let Ok(name) = input.try_parse(|input| {
+        let name = input.expect_ident_cloned()?;
+        if name.eq_ignore_ascii_case("auto") || name.eq_ignore_ascii_case("span") {
+            return Err(ParseError::<()>::unexpected_token());
+        }
+        Ok(name)
+    }) {
+        return Ok(vec![Declaration::GridAreaName(name.as_ref().into())]);
+    }
+
     let mut lines = Vec::with_capacity(4);
     loop {
         lines.push(GridLine::parse(input)?);
@@ -2053,10 +2067,57 @@ fn parse_grid_area(
             return Err(ParseError::unexpected_token());
         }
     }
-    Ok((
-        placement_from_lines(lines.first().copied(), lines.get(2).copied()),
-        placement_from_lines(lines.get(1).copied(), lines.get(3).copied()),
-    ))
+    Ok(vec![
+        Declaration::GridRow(placement_from_lines(
+            lines.first().copied(),
+            lines.get(2).copied(),
+        )),
+        Declaration::GridColumn(placement_from_lines(
+            lines.get(1).copied(),
+            lines.get(3).copied(),
+        )),
+    ])
+}
+
+/// Parses `grid-template-areas`.
+///
+/// Each quoted string is one row of whitespace-separated area names; a cell of
+/// dots is empty. Every row must have the same number of cells. `none` clears
+/// the template.
+fn parse_grid_template_areas(input: &mut Parser<'_>) -> Result<Vec<Vec<Box<str>>>, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Vec::new());
+    }
+
+    let mut rows: Vec<Vec<Box<str>>> = Vec::new();
+    while !input.is_exhausted() {
+        let Token::QuotedString(value) = input.next()? else {
+            return Err(ParseError::unexpected_token());
+        };
+        let mut row = Vec::new();
+        for cell in value.split_ascii_whitespace() {
+            if cell.bytes().all(|byte| byte == b'.') {
+                row.push(Box::<str>::from(""));
+            } else {
+                row.push(Box::<str>::from(cell));
+            }
+        }
+        if row.is_empty() {
+            return Err(ParseError::unexpected_token());
+        }
+        rows.push(row);
+    }
+
+    let Some(columns) = rows.first().map(Vec::len) else {
+        return Err(ParseError::unexpected_token());
+    };
+    if rows.iter().any(|row| row.len() != columns) {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(rows)
 }
 
 fn parse_flex_factor(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {

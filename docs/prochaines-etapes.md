@@ -118,7 +118,8 @@ Fait :
   dimension du conteneur), `minmax(min, max)` avec minimum réservé,
   `grid-column`/`grid-row` avec `span N`, numéros de ligne explicites (y
   compris négatifs comme `1 / -1`) et paires `début / fin`, le raccourci
-  `grid-area`, `gap`, placement
+  `grid-area`, `grid-template-areas` avec placement par nom de zone, `gap`,
+  placement
   automatique ligne par ligne, lignes `fr` réparties dans une hauteur définie,
   lignes automatiques dimensionnées par leur contenu et étirement vertical des
   items à hauteur automatique ;
@@ -306,7 +307,7 @@ représenterait qu'environ 5 % de la frame actuelle.
   `align-items` par item et `order` modifie l'ordre de disposition.
 - Grid : sous-ensemble minimal (pas de noms de lignes, `auto-fit` ne replie pas
   les pistes vides, le nombre de répétitions ne tient pas compte des pistes
-  voisines, pas de `grid-template-areas`, pas de `grid-auto-flow`, pas de
+  voisines, zones non rectangulaires ignorées, pas de `grid-auto-flow`, pas de
   `justify-items`/`justify-self`) ; les pistes `auto` des colonnes sont
   traitées comme une part d'espace libre et les items à hauteur automatique
   sont étirés sans repositionner leur contenu interne.

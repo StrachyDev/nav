@@ -304,7 +304,8 @@ Responsabilité actuelle :
 - conteneurs `display: grid` : `grid-template-columns` et
   `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
   `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` et `minmax(min, max)` (le
-  minimum est réservé), le raccourci `grid-area` ; les items sont placés
+  minimum est réservé), `grid-template-areas` avec placement par nom via
+  `grid-area` et le raccourci `grid-area` par lignes ; les items sont placés
   automatiquement ligne par ligne, `grid-column`/`grid-row` peuvent demander
   `span N` ou des numéros de ligne explicites (négatifs compris, `1 / -1`
   couvrant toute la grille), `gap` espace les pistes, les colonnes `fr` et
@@ -338,7 +339,8 @@ bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Grid reste minimal : pas de noms de lignes, `auto-fit` ne replie pas les
 pistes vides, le nombre de répétitions ne tient pas compte des pistes voisines,
-pas de `grid-template-areas`, pas de `grid-auto-flow` et pas de
+les zones de `grid-template-areas` doivent être rectangulaires, pas de
+`grid-auto-flow` et pas de
 `justify-items`/`justify-self`. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne

@@ -507,6 +507,35 @@ fn resolve_grid_axis(
     (span > 0).then_some((start, span))
 }
 
+/// Locates a named area in `grid-template-areas`.
+///
+/// Returns `(row_start, row_span, column_start, column_span)` when the name
+/// forms a rectangle. A non-rectangular area is ignored.
+fn resolve_grid_area(areas: &[Vec<Box<str>>], name: &str) -> Option<(usize, usize, usize, usize)> {
+    let mut min_row = usize::MAX;
+    let mut max_row = 0usize;
+    let mut min_column = usize::MAX;
+    let mut max_column = 0usize;
+    let mut count = 0usize;
+    for (row, cells) in areas.iter().enumerate() {
+        for (column, cell) in cells.iter().enumerate() {
+            if cell.as_ref() == name {
+                count += 1;
+                min_row = min_row.min(row);
+                max_row = max_row.max(row);
+                min_column = min_column.min(column);
+                max_column = max_column.max(column);
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let row_span = max_row - min_row + 1;
+    let column_span = max_column - min_column + 1;
+    (row_span * column_span == count).then_some((min_row, row_span, min_column, column_span))
+}
+
 fn ensure_grid_rows(occupied: &mut Vec<Vec<bool>>, columns: usize, rows: usize) {
     while occupied.len() < rows {
         occupied.push(vec![false; columns]);
@@ -1602,11 +1631,23 @@ impl LayoutTree {
         };
         let row_available = definite_height.unwrap_or(0.0);
 
-        let column_tracks = expand_auto_repeat(
+        let area_rows = style.grid_template_areas.len();
+        let area_columns = style
+            .grid_template_areas
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .min(MAX_GENERATED_GRID_TRACKS);
+
+        let mut column_tracks = expand_auto_repeat(
             &style.grid_template_columns,
             content.width,
             style.column_gap,
         );
+        while column_tracks.len() < area_columns {
+            column_tracks.push(TrackSize::Auto);
+        }
         let row_tracks =
             expand_auto_repeat(&style.grid_template_rows, row_available, style.row_gap);
         let columns = resolve_grid_columns(&column_tracks, content.width, style.column_gap);
@@ -1615,11 +1656,25 @@ impl LayoutTree {
 
         let mut ordered = children.clone();
         ordered.sort_by_key(|id| self.boxes[id.index()].style.order);
-        let template_rows = row_tracks.len();
+        let template_rows = row_tracks.len().max(area_rows);
+        let grid_areas = style.grid_template_areas.as_slice();
         let placements: Vec<GridItemPlacement> = ordered
             .iter()
             .map(|id| {
                 let style = &self.boxes[id.index()].style;
+                if let Some((row, row_span, column, column_span)) = style
+                    .grid_area_name
+                    .as_deref()
+                    .and_then(|name| resolve_grid_area(grid_areas, name))
+                {
+                    let column_span = column_span.min(column_count.saturating_sub(column)).max(1);
+                    return GridItemPlacement {
+                        row: Some((row, row_span)),
+                        column: Some((column, column_span)),
+                        row_span,
+                        column_span,
+                    };
+                }
                 let column = GridPlacement {
                     start: style.grid_column_start,
                     end: style.grid_column_end,

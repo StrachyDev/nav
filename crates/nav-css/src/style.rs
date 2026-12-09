@@ -646,6 +646,8 @@ pub struct ComputedStyle {
     pub grid_row_start: Option<i32>,
     pub grid_row_end: Option<i32>,
     pub grid_row_span: u16,
+    pub grid_template_areas: Vec<Vec<Box<str>>>,
+    pub grid_area_name: Option<Box<str>>,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
@@ -701,6 +703,8 @@ impl ComputedStyle {
             grid_row_start: None,
             grid_row_end: None,
             grid_row_span: 1,
+            grid_template_areas: Vec::new(),
+            grid_area_name: None,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
@@ -756,6 +760,8 @@ impl ComputedStyle {
             grid_row_start: None,
             grid_row_end: None,
             grid_row_span: 1,
+            grid_template_areas: Vec::new(),
+            grid_area_name: None,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
@@ -848,11 +854,25 @@ impl ComputedStyle {
                 self.grid_column_start = value.start;
                 self.grid_column_end = value.end;
                 self.grid_column_span = value.span;
+                self.grid_area_name = None;
             }
             Declaration::GridRow(value) => {
                 self.grid_row_start = value.start;
                 self.grid_row_end = value.end;
                 self.grid_row_span = value.span;
+                self.grid_area_name = None;
+            }
+            Declaration::GridTemplateAreas(value) => {
+                self.grid_template_areas.clone_from(value);
+            }
+            Declaration::GridAreaName(value) => {
+                self.grid_area_name = Some(value.clone());
+                self.grid_column_start = None;
+                self.grid_column_end = None;
+                self.grid_column_span = 1;
+                self.grid_row_start = None;
+                self.grid_row_end = None;
+                self.grid_row_span = 1;
             }
             Declaration::RowGap(value) => self.row_gap = *value,
             Declaration::ColumnGap(value) => self.column_gap = *value,
@@ -951,6 +971,8 @@ pub(crate) enum Declaration {
     GridTemplateRows(Vec<TrackSize>),
     GridColumn(GridPlacement),
     GridRow(GridPlacement),
+    GridTemplateAreas(Vec<Vec<Box<str>>>),
+    GridAreaName(Box<str>),
     RowGap(f32),
     ColumnGap(f32),
     JustifyContent(JustifyContent),
