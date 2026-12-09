@@ -1858,3 +1858,21 @@ fn resolves_rem_units_in_grid_templates() {
         vec![TrackSize::Px(32.0), TrackSize::Px(32.0), TrackSize::Fr(1.0)]
     );
 }
+
+#[test]
+fn inherited_custom_properties_resolve_in_the_inheriting_scope() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let section = element(&mut document, body, "section", &[]);
+    let paragraph = element(&mut document, section, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "body { --size: 1px; --space: var(--size); } \
+         section { --size: 2px; } \
+         p { margin-top: var(--space); }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).margin.top.px(), 2.0);
+}

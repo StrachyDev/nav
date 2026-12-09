@@ -86,8 +86,10 @@ timings: load 28.500 ms, layout 0.040 ms, render 2.100 ms
 
 - `load` correspond à `Page::load` ;
 - `layout` correspond au layout affiché par la CLI ;
-- `render` correspond à `Page::render`, qui refait un layout complet avant de
-  peindre. Il ne réutilise pas le layout déjà affiché.
+- `render` correspond à la peinture du layout déjà calculé
+  (`render_layout_with_scroll_offsets`) : la CLI et le viewer ne reconstruisent
+  plus un second layout avant de peindre. `Page::render` reste disponible pour
+  les appels autonomes et refait alors un layout complet.
 
 Pour une mesure système complète, préférer `/usr/bin/time -v` et `perf stat` à
 une mesure interne, car ils incluent le démarrage du processus et les appels
@@ -127,10 +129,36 @@ chemin d'affichage après le chargement.
 
 Sur `examples/youtube.html`, la CLI release mesure typiquement un chargement de
 plusieurs centaines de millisecondes (parsing HTML et CSS volumineux, décodage
-des images), un layout d'environ 15 ms et un rendu d'environ 30 ms. Ces chiffres
-incluent le premier chargement de police dans `load`.
+des images), un layout de quelques dizaines de millisecondes et un rendu d'une
+vingtaine de millisecondes quand il réutilise le layout. Ces chiffres incluent
+le premier chargement de police dans `load`.
 
-## Mesures mémoire
+## Page extrême et mémoire
+
+`examples/chatprime.html` sert de smoke test extrême : environ 1,2 Mo de HTML,
+23 feuilles CSS pour ~2,9 Mo, 13 559 éléments stylés et ~18 000 boîtes de
+layout. Avant optimisation, la CLI atteignait un pic d'environ 1,19 Go et un mur
+d'environ 4,6 s. Une sonde par étape a montré que le pic était déjà atteint dans
+`Page::load` et, plus précisément, dans `StyleTree::compute` : les propriétés
+personnalisées étaient recopiées dans une `HashMap` plate pour chaque élément.
+Les valeurs sont maintenant stockées en deltas chaînés (un parent partagé et
+les seules valeurs définies localement), et le rendu réutilise le layout déjà
+calculé.
+
+Mesures release sur la machine de développement, CLI avec layout réutilisé :
+
+| Page | `load` | `layout` | `render` | Pic RSS | Mur |
+| --- | --- | --- | --- | --- | --- |
+| `examples/chatprime.html` | ~2,0 s | ~0,41 s | ~0,05 s | ~192 Mo | ~2,6 s |
+| `examples/youtube.html` | ~0,59 s | ~0,05 s | ~0,02 s | ~152 Mo | ~0,77 s |
+
+Pour refaire l'analyse, isoler les étapes de `Page::load` avec une sonde locale
+(lecture de la source, parsing HTML, parsing CSS, `StyleTree::compute`,
+initialisation du texte) et relever le RSS après chacune. La sonde elle-même
+n'est pas commitée : elle dépend de `/proc/self/statm` et ne fait pas partie du
+chemin de production.
+
+## Outils mémoire
 
 `/usr/bin/time -v` fournit le pic de RSS sans dépendance supplémentaire. Pour une
 analyse plus fine, `valgrind --tool=massif`, `heaptrack` ou `samply` peuvent être

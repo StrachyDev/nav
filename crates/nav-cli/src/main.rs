@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -62,7 +63,8 @@ fn main() -> ExitCode {
             let mut render_time = None;
             if let Some(out_path) = out_path {
                 let render_start = Instant::now();
-                let canvas = page.render(800, 600);
+                let canvas =
+                    page.render_layout_with_scroll_offsets(&layout, 800, 600, 0.0, &HashMap::new());
                 render_time = Some(render_start.elapsed());
                 if let Err(error) = fs::write(&out_path, canvas.to_ppm()) {
                     eprintln!("nav: failed to write {}: {error}", out_path.display());

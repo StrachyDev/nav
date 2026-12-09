@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use nav_engine::Page;
+use nav_engine::{LayoutTree, Page};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -62,6 +62,8 @@ fn main() -> ExitCode {
 
 struct ViewerApp {
     page: Page,
+    layout: Option<LayoutTree>,
+    layout_size: (u32, u32),
     window: Option<Rc<Window>>,
     context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
@@ -75,6 +77,8 @@ impl ViewerApp {
     fn new(page: Page) -> Self {
         Self {
             page,
+            layout: None,
+            layout_size: (0, 0),
             window: None,
             context: None,
             surface: None,
@@ -106,19 +110,26 @@ impl ViewerApp {
             Err(_) => return,
         };
 
-        let max_scroll =
-            (self.page.content_height(size.width as f32) - size.height as f32).max(0.0);
+        if self.layout.is_none() || self.layout_size != (size.width, size.height) {
+            self.layout = Some(
+                self.page
+                    .layout_with_viewport(size.width as f32, size.height as f32),
+            );
+            self.layout_size = (size.width, size.height);
+        }
+        let layout = self.layout.as_ref().expect("layout was just built");
+
+        let max_scroll = (layout.content_height() - size.height as f32).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
 
-        let areas = self
-            .page
-            .scrollable_areas(size.width as f32, size.height as f32);
+        let areas = layout.scrollable_areas();
         for area in &areas {
             let offset = self.scroll_x.entry(area.node).or_default();
             *offset = offset.clamp(0.0, area.max_scroll_x);
         }
 
-        let canvas = self.page.render_with_scroll_offsets(
+        let canvas = self.page.render_layout_with_scroll_offsets(
+            layout,
             size.width,
             size.height,
             self.scroll_y,

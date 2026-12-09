@@ -190,7 +190,8 @@ Responsabilité actuelle :
   `grid-column` et `grid-row` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
-  introuvable ;
+  introuvable ; les valeurs sont stockées en deltas chaînés (valeurs locales et
+  parent partagé) afin de ne pas recopier la table complète sur chaque élément ;
 - valeurs en pixels et fonctions mathématiques `calc()`, `min()`, `max()` et
   `clamp()` avec `+`, `-`, `*`, `/` et parenthèses ; les pourcentages sont
   acceptés pour les propriétés dimensionnées (`width`, `height`,
@@ -789,6 +790,13 @@ caractères visibles). Le reste est du mélange pixel par pixel dans le
 rasteriseur. Ces mesures interdisent d'optimiser au hasard : les postes
 suivants restent volontairement dans le backlog jusqu'à ce qu'un déclencheur
 les rende utiles.
+
+Sur une page extrême (`examples/chatprime.html`, ~1,2 Mo de HTML et ~2,9 Mo de
+CSS), le pic de ~1,19 Go venait de `Page::load`, plus précisément de la copie
+d'une `HashMap` de propriétés personnalisées par élément dans
+`StyleTree::compute`. Le stockage en deltas chaînés et la réutilisation du
+layout au rendu ramènent la page à ~192 Mo et ~2,6 s. Les autres postes de
+chargement (parsing HTML, parsing CSS) restent faibles en comparaison.
 
 | Optimisation | Gain attendu aujourd'hui | Coût / risque | Déclencheur |
 |---|---|---|---|

@@ -507,6 +507,31 @@ pub(crate) fn apply_math(op: MathOp, values: &[f32]) -> f32 {
     }
 }
 
+/// Custom properties inherited from an element's ancestors.
+///
+/// Values are stored in scoped deltas rather than copied into a flat map for
+/// every element. Large pages often set dozens of custom properties on the
+/// universal selector; copying the accumulated map per element would multiply
+/// memory use by the number of nodes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CustomProperties {
+    parent: Option<Arc<Self>>,
+    own: HashMap<String, String>,
+}
+
+impl CustomProperties {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.own
+            .get(name)
+            .map(String::as_str)
+            .or_else(|| self.parent.as_deref().and_then(|parent| parent.get(name)))
+    }
+
+    fn insert(&mut self, name: String, value: String) {
+        self.own.insert(name, value);
+    }
+}
+
 /// The style values needed by the first layout implementation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -554,7 +579,7 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
     pub order: i32,
-    pub(crate) custom_properties: Arc<HashMap<String, String>>,
+    pub(crate) custom_properties: Arc<CustomProperties>,
 }
 
 impl ComputedStyle {
@@ -605,7 +630,7 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             order: 0,
-            custom_properties: Arc::new(HashMap::new()),
+            custom_properties: Arc::new(CustomProperties::default()),
         }
     }
 
@@ -749,7 +774,9 @@ impl ComputedStyle {
             Declaration::AlignSelf(value) => self.align_self = *value,
             Declaration::Order(value) => self.order = *value,
             Declaration::Custom { name, value } => {
-                Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
+                if self.custom_properties.get(name) != Some(value.as_str()) {
+                    Arc::make_mut(&mut self.custom_properties).insert(name.clone(), value.clone());
+                }
             }
             Declaration::Pending { name, value } => {
                 let Some(resolved) = substitute_vars(value, &self.custom_properties, 0) else {
@@ -845,7 +872,7 @@ pub(crate) enum Declaration {
 /// Returns `None` when a reference has no value and no fallback, or when
 /// substitution exceeds the recursion limit. CSS custom property values are
 /// substituted lazily so a value may reference properties declared later.
-fn substitute_vars(value: &str, custom: &HashMap<String, String>, depth: u32) -> Option<String> {
+fn substitute_vars(value: &str, custom: &CustomProperties, depth: u32) -> Option<String> {
     if depth > 32 {
         return None;
     }

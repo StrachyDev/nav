@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -265,4 +266,22 @@ fn decodes_local_images_for_layout() {
         .expect("image box");
     assert_eq!(image_box.content().width, 3.0);
     assert_eq!(image_box.content().height, 2.0);
+}
+
+#[test]
+fn renders_a_cached_layout_with_scroll_offsets() {
+    let directory = test_dir("page-cached-layout");
+    let path = directory.join("cached.html");
+    fs::write(
+        &path,
+        "<!doctype html><body style=\"margin:0;background:#123456\"><div style=\"height:20px\"></div></body>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let layout = page.layout_with_viewport(4.0, 4.0);
+    let cached = page.render_layout_with_scroll_offsets(&layout, 4, 4, 0.0, &HashMap::new());
+    let expected = page.render(4, 4);
+
+    assert_eq!(cached.pixels(), expected.pixels());
 }

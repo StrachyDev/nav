@@ -2,7 +2,7 @@
 
 Document de reprise pour continuer le projet sur une autre machine.
 
-## État actuel (branche `main`, poussée)
+## État actuel (branche `main` locale)
 
 Derniers commits : voir `git log --oneline -10` (l’historique évolue vite).
 
@@ -11,11 +11,11 @@ Fonctionnel :
 - DOM en arène (`nav-dom`).
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et `:not(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/color/background-color/background (couleur unie)/border-radius (px et %)/max-height (px et vh)/font-size/font-weight/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
-- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), positionnement absolu/fixe/relatif de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
+- Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), conteneurs grid (pistes `px`/`%`/`fr`/`auto`, `repeat`, `minmax`, spans, gaps), positionnement absolu/fixe/relatif de base, marges/padding/bordures, `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
-- CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`.
-- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur.
+- CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé.
+- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
@@ -179,7 +179,9 @@ Fait :
 - `white-space: normal | nowrap` : `nowrap` empêche le retour à la ligne du
   texte, hérité comme en CSS ;
 - propriétés personnalisées `--x` et `var(--x, fallback)` : héritage,
-  substitution paresseuse et repli, sans `@property` ;
+  substitution paresseuse et repli, sans `@property` ; stockage en deltas
+  chaînés (valeurs locales + parent partagé) pour éviter de recopier toute la
+  table à chaque élément ;
 - `vertical-align` inline : `baseline`, `middle`, `top`, `bottom`, `sub`,
   `super` et longueurs px ;
 - images locales : décodage JPEG/PNG/GIF/WebP dans `nav-engine`, boîtes
@@ -242,8 +244,14 @@ Fait :
 - benchmarks `divan` dans `crates/nav-engine/benches/engine.rs` : parsing HTML,
   cascade, `Page::load`, largeur de texte, rasterisation d'un mot, layout bitmap
   et TrueType, display list, rendu 800x600 et pipeline complet `Page::render` ;
-- mode `nav-cli --timings` : durées du chargement, du layout et du rendu
-  (le rendu refait son propre layout) ;
+- mode `nav-cli --timings` : durées du chargement, du layout et du rendu ;
+  la CLI et le viewer peignent le layout déjà calculé au lieu d'en refaire un
+  second ;
+- diagnostic mémoire d'une page extrême (`examples/chatprime.html`, ~1,19 Go et
+  ~4,6 s avant optimisation) : `Page::load` et surtout `StyleTree::compute`
+  étaient le pic ; les propriétés personnalisées sont désormais stockées en
+  deltas chaînés, ce qui ramène la page à ~192 Mo et ~2,6 s, layout et rendu
+  compris ;
 - méthode, commandes `perf`/flamegraph et lecture des résultats documentées
   dans `docs/profiling.md` ;
 - golden tests de l'arbre de disposition (`crates/nav-layout/tests/golden/`) et

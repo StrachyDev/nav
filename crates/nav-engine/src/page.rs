@@ -133,7 +133,28 @@ impl Page {
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Canvas {
         let layout = self.layout_with_viewport(viewport_width as f32, viewport_height as f32);
-        let list = build_display_list_with_scroll(&layout, scroll_x);
+        self.render_layout_with_scroll_offsets(
+            &layout,
+            viewport_width,
+            viewport_height,
+            scroll_y,
+            scroll_x,
+        )
+    }
+
+    /// Renders a previously built layout with vertical document scrolling and
+    /// horizontal offsets for scroll containers.
+    ///
+    /// The viewer uses this to avoid rebuilding the layout on every scroll.
+    pub fn render_layout_with_scroll_offsets(
+        &self,
+        layout: &LayoutTree,
+        viewport_width: u32,
+        viewport_height: u32,
+        scroll_y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+    ) -> Canvas {
+        let list = build_display_list_with_scroll(layout, scroll_x);
         render_to_canvas_scrolled(
             &list,
             viewport_width,
