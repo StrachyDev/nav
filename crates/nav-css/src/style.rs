@@ -85,6 +85,21 @@ pub enum Display {
     InlineBlock,
     /// The element generates a block-level flex container.
     Flex,
+    /// The element generates a block-level grid container.
+    Grid,
+}
+
+/// The size of one explicit grid track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackSize {
+    /// An absolute pixel size.
+    Px(f32),
+    /// A percentage of the grid container's content box.
+    Percent(f32),
+    /// A share of the free space in the grid container.
+    Fr(f32),
+    /// A content-sized track. Treated as one free-space share for columns.
+    Auto,
 }
 
 /// The main-axis direction of a flex container.
@@ -531,6 +546,10 @@ pub struct ComputedStyle {
     pub flex_basis: Dimension,
     pub row_gap: f32,
     pub column_gap: f32,
+    pub grid_template_columns: Vec<TrackSize>,
+    pub grid_template_rows: Vec<TrackSize>,
+    pub grid_column_span: u16,
+    pub grid_row_span: u16,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
@@ -578,6 +597,10 @@ impl ComputedStyle {
             flex_basis: Dimension::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_column_span: 1,
+            grid_row_span: 1,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
@@ -625,6 +648,10 @@ impl ComputedStyle {
             flex_basis: Dimension::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_column_span: 1,
+            grid_row_span: 1,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
@@ -707,6 +734,14 @@ impl ComputedStyle {
             Declaration::FlexGrow(value) => self.flex_grow = *value,
             Declaration::FlexShrink(value) => self.flex_shrink = *value,
             Declaration::FlexBasis(value) => self.flex_basis = *value,
+            Declaration::GridTemplateColumns(value) => {
+                self.grid_template_columns.clone_from(value);
+            }
+            Declaration::GridTemplateRows(value) => {
+                self.grid_template_rows.clone_from(value);
+            }
+            Declaration::GridColumnSpan(value) => self.grid_column_span = *value,
+            Declaration::GridRowSpan(value) => self.grid_row_span = *value,
             Declaration::RowGap(value) => self.row_gap = *value,
             Declaration::ColumnGap(value) => self.column_gap = *value,
             Declaration::JustifyContent(value) => self.justify_content = *value,
@@ -785,6 +820,10 @@ pub(crate) enum Declaration {
     FlexGrow(f32),
     FlexShrink(f32),
     FlexBasis(Dimension),
+    GridTemplateColumns(Vec<TrackSize>),
+    GridTemplateRows(Vec<TrackSize>),
+    GridColumnSpan(u16),
+    GridRowSpan(u16),
     RowGap(f32),
     ColumnGap(f32),
     JustifyContent(JustifyContent),

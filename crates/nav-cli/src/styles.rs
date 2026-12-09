@@ -51,6 +51,7 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
         Display::Inline => "inline",
         Display::InlineBlock => "inline-block",
         Display::Flex => "flex",
+        Display::Grid => "grid",
     });
 
     output.push_str("; color: ");

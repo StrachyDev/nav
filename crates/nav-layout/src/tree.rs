@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    JustifyContent, MaxHeight, Position, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
+    JustifyContent, MaxHeight, Position, StyleTree, TextAlign, TrackSize, VerticalAlign,
+    WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -46,6 +47,8 @@ enum BoxKind {
     InlineBlock,
     /// A block-level flex container.
     Flex,
+    /// A block-level grid container.
+    Grid,
     Text(String),
     /// An explicit line break, from `<br>`.
     LineBreak,
@@ -105,13 +108,18 @@ impl LayoutBox {
     pub fn is_block(&self) -> bool {
         matches!(
             self.kind,
-            BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Flex
+            BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Flex | BoxKind::Grid
         )
     }
 
     /// Returns whether the box is a block-level flex container.
     pub fn is_flex(&self) -> bool {
         matches!(self.kind, BoxKind::Flex)
+    }
+
+    /// Returns whether the box is a block-level grid container.
+    pub fn is_grid(&self) -> bool {
+        matches!(self.kind, BoxKind::Grid)
     }
 
     /// Returns whether the box is an atomic inline-level block container.
@@ -266,6 +274,115 @@ struct FlexItem {
     shrink: f32,
     align_self: AlignSelf,
     order: i32,
+}
+
+/// One laid-out grid item, with its auto-placement coordinates.
+struct GridItem {
+    id: BoxId,
+    row: usize,
+    row_span: usize,
+    outer_height: f32,
+    auto_height: bool,
+    replaced: bool,
+    text: bool,
+    stretch: bool,
+}
+
+/// Resolves explicit grid columns against the container width.
+///
+/// Fixed and percentage tracks keep their size. `fr` and `auto` tracks share
+/// the remaining space: `auto` counts as one share. A missing template creates
+/// a single full-width column.
+fn resolve_grid_columns(style: &ComputedStyle, available: f32) -> Vec<f32> {
+    if style.grid_template_columns.is_empty() {
+        return vec![available.max(0.0)];
+    }
+    let tracks = &style.grid_template_columns;
+    let gap = style.column_gap;
+    let mut sizes = vec![0.0; tracks.len()];
+    let mut weights = vec![0.0; tracks.len()];
+    let mut fixed = 0.0;
+    for (index, track) in tracks.iter().enumerate() {
+        match track {
+            TrackSize::Px(value) => {
+                sizes[index] = value.max(0.0);
+                fixed += sizes[index];
+            }
+            TrackSize::Percent(percent) => {
+                sizes[index] = (available * percent / 100.0).max(0.0);
+                fixed += sizes[index];
+            }
+            TrackSize::Fr(factor) => weights[index] = factor.max(0.0),
+            TrackSize::Auto => weights[index] = 1.0,
+        }
+    }
+    let gaps = gap * tracks.len().saturating_sub(1) as f32;
+    let remaining = (available - fixed - gaps).max(0.0);
+    let total_weight: f32 = weights.iter().sum();
+    if total_weight > 0.0 {
+        for (size, weight) in sizes.iter_mut().zip(&weights) {
+            if *weight > 0.0 {
+                *size = remaining * weight / total_weight;
+            }
+        }
+    }
+    sizes
+}
+
+/// Places items in row-major order, skipping occupied cells.
+fn place_grid_items(spans: &[(usize, usize)], columns: usize) -> Vec<(usize, usize)> {
+    let columns = columns.max(1);
+    let mut occupied: Vec<Vec<bool>> = Vec::new();
+    let mut positions = Vec::with_capacity(spans.len());
+    let mut row = 0usize;
+    let mut column = 0usize;
+
+    for &(row_span, column_span) in spans {
+        let row_span = row_span.max(1);
+        let column_span = column_span.max(1).min(columns);
+        loop {
+            if column + column_span > columns {
+                column = 0;
+                row += 1;
+                continue;
+            }
+            while occupied.len() < row + row_span {
+                occupied.push(vec![false; columns]);
+            }
+            let free = (row..row + row_span)
+                .all(|r| (column..column + column_span).all(|c| !occupied[r][c]));
+            if free {
+                break;
+            }
+            column += 1;
+            if column + column_span > columns {
+                column = 0;
+                row += 1;
+            }
+        }
+        for cells in &mut occupied[row..row + row_span] {
+            for cell in &mut cells[column..column + column_span] {
+                *cell = true;
+            }
+        }
+        positions.push((row, column));
+        column += column_span;
+        if column >= columns {
+            column = 0;
+            row += 1;
+        }
+    }
+    positions
+}
+
+fn track_offsets(tracks: &[f32], gap: f32) -> Vec<f32> {
+    let mut offsets = Vec::with_capacity(tracks.len());
+    let mut position = 0.0;
+    for &size in tracks {
+        offsets.push(position);
+        position += size + gap;
+    }
+    offsets
 }
 
 /// Partitions flex items into lines along the main axis.
@@ -614,6 +731,7 @@ impl LayoutTree {
             Display::Block => BoxKind::Block,
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
+            Display::Grid => BoxKind::Grid,
             Display::Inline | Display::None => {
                 if is_line_break(document, node) {
                     BoxKind::LineBreak
@@ -785,6 +903,8 @@ impl LayoutTree {
         self.calculate_block_position(box_id, containing, y);
         if self.boxes[box_id.index()].is_flex() {
             self.layout_flex_children(box_id);
+        } else if self.boxes[box_id.index()].is_grid() {
+            self.layout_grid_children(box_id);
         } else {
             self.layout_block_children(box_id);
         }
@@ -1186,6 +1306,200 @@ impl LayoutTree {
         for child in children {
             self.translate_subtree_by(child, dx, dy);
         }
+    }
+
+    /// Lays out a block-level grid container.
+    ///
+    /// Explicit `grid-template-columns` and `grid-template-rows` tracks are
+    /// supported in pixels, percentages, `fr` and `auto`, as are `repeat(n, …)`
+    /// and `minmax(0, …)`. Items auto-place in row-major order and may span
+    /// columns or rows. `gap`, `row-gap` and `column-gap` space the tracks.
+    fn layout_grid_children(&mut self, box_id: BoxId) {
+        let (style, mut children, content) = {
+            let b = &self.boxes[box_id.index()];
+            (b.style.clone(), b.children.clone(), b.content)
+        };
+        children.retain(|child| !self.is_collapsible_space(*child));
+        let (children, out_of_flow): (Vec<BoxId>, Vec<BoxId>) = children
+            .into_iter()
+            .partition(|child| !self.is_out_of_flow(*child));
+
+        let columns = resolve_grid_columns(&style, content.width);
+        let column_count = columns.len();
+        let column_offsets = track_offsets(&columns, style.column_gap);
+
+        let mut ordered = children.clone();
+        ordered.sort_by_key(|id| self.boxes[id.index()].style.order);
+        let spans: Vec<(usize, usize)> = ordered
+            .iter()
+            .map(|id| {
+                let style = &self.boxes[id.index()].style;
+                (
+                    usize::from(style.grid_row_span.max(1)),
+                    usize::from(style.grid_column_span.max(1)),
+                )
+            })
+            .collect();
+        let positions = place_grid_items(&spans, column_count);
+        let row_count = positions
+            .iter()
+            .zip(&spans)
+            .map(|((row, _), (row_span, _))| row + row_span)
+            .max()
+            .unwrap_or(0)
+            .max(style.grid_template_rows.len())
+            .max(1);
+
+        let definite_height = match style.height {
+            Dimension::Px(value) => {
+                let extra = if style.box_sizing == BoxSizing::BorderBox {
+                    UsedEdges::from_style(&style).vertical_extra()
+                } else {
+                    0.0
+                };
+                Some((value - extra).max(0.0))
+            }
+            _ => None,
+        };
+
+        let mut items = Vec::with_capacity(ordered.len());
+        for (index, &(row, column)) in positions.iter().enumerate() {
+            let id = ordered[index];
+            let (row_span, column_span) = spans[index];
+            let row_span = row_span.min(row_count - row).max(1);
+            let column_span = column_span.min(column_count - column).max(1);
+            let cell_width = columns[column..column + column_span].iter().sum::<f32>()
+                + style.column_gap * column_span.saturating_sub(1) as f32;
+            let cell = Rect {
+                x: content.x + column_offsets[column],
+                y: content.y,
+                width: cell_width,
+                height: 0.0,
+            };
+            let outer_height = self.layout_grid_item(id, cell);
+            let (auto_height, replaced, text, align) = {
+                let b = &self.boxes[id.index()];
+                (
+                    b.style.height == Dimension::Auto,
+                    matches!(b.kind, BoxKind::Image(_)),
+                    matches!(b.kind, BoxKind::Text(_)),
+                    b.style.align_self.resolve(style.align_items),
+                )
+            };
+            items.push(GridItem {
+                id,
+                row,
+                row_span,
+                outer_height,
+                auto_height,
+                replaced,
+                text,
+                stretch: align == AlignItems::Stretch,
+            });
+        }
+
+        let mut row_heights = vec![0.0; row_count];
+        let mut fr_weights = vec![0.0; row_count];
+        for (index, track) in style.grid_template_rows.iter().enumerate() {
+            match track {
+                TrackSize::Px(value) => row_heights[index] = value.max(0.0),
+                TrackSize::Percent(percent) => {
+                    if let Some(height) = definite_height {
+                        row_heights[index] = (height * percent / 100.0).max(0.0);
+                    }
+                }
+                TrackSize::Fr(factor) => fr_weights[index] = factor.max(0.0),
+                TrackSize::Auto => {}
+            }
+        }
+
+        for item in &items {
+            let span = item.row_span.min(row_count - item.row).max(1);
+            if span == 1 {
+                row_heights[item.row] = row_heights[item.row].max(item.outer_height);
+            } else {
+                let required =
+                    (item.outer_height - style.row_gap * span.saturating_sub(1) as f32).max(0.0);
+                let current: f32 = row_heights[item.row..item.row + span].iter().sum();
+                if current < required {
+                    let share = (required - current) / span as f32;
+                    for height in &mut row_heights[item.row..item.row + span] {
+                        *height += share;
+                    }
+                }
+            }
+        }
+
+        let row_gaps = style.row_gap * row_count.saturating_sub(1) as f32;
+        if let Some(height) = definite_height {
+            let fr_total: f32 = fr_weights.iter().sum();
+            if fr_total > 0.0 {
+                let non_fr: f32 = row_heights
+                    .iter()
+                    .zip(&fr_weights)
+                    .filter(|(_, weight)| **weight == 0.0)
+                    .map(|(height, _)| *height)
+                    .sum();
+                let remaining = (height - row_gaps - non_fr).max(0.0);
+                for (row_height, weight) in row_heights.iter_mut().zip(&fr_weights) {
+                    if *weight > 0.0 {
+                        *row_height = remaining * weight / fr_total;
+                    }
+                }
+            }
+        }
+
+        let content_height =
+            definite_height.unwrap_or_else(|| row_heights.iter().sum::<f32>() + row_gaps);
+        let row_offsets = track_offsets(&row_heights, style.row_gap);
+        for item in &items {
+            self.translate_subtree_by(item.id, 0.0, row_offsets[item.row]);
+            if item.stretch && item.auto_height && !item.replaced && !item.text {
+                let cell_height = row_heights[item.row..item.row + item.row_span]
+                    .iter()
+                    .sum::<f32>()
+                    + style.row_gap * item.row_span.saturating_sub(1) as f32;
+                let b = &mut self.boxes[item.id.index()];
+                let extra = b.padding.vertical() + b.border.vertical() + b.margin.vertical();
+                b.content.height = b.content.height.max((cell_height - extra).max(0.0));
+            }
+        }
+
+        let b = &mut self.boxes[box_id.index()];
+        b.content.height = content_height.max(0.0);
+        b.children = children;
+        let (static_x, static_y) = (b.content.x, b.content.y);
+        self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
+    }
+
+    /// Lays out one grid item in its cell, returning its outer height.
+    fn layout_grid_item(&mut self, id: BoxId, cell: Rect) -> f32 {
+        let kind = self.boxes[id.index()].kind.clone();
+        match kind {
+            BoxKind::Text(_) => self.layout_grid_text(id, cell),
+            BoxKind::Image(_) => self.layout_replaced(id, cell, cell.y, false),
+            _ => self.layout_block_box(id, cell, cell.y),
+        }
+        self.boxes[id.index()].margin_box().height
+    }
+
+    fn layout_grid_text(&mut self, id: BoxId, cell: Rect) {
+        let style = self.boxes[id.index()].style.clone();
+        let edges = UsedEdges::from_style(&style);
+        let preferred = self.preferred_content_width(id);
+        let available = (cell.width - edges.horizontal()).max(0.0);
+        let width = resolve_content_width(&style, cell.width, available, preferred);
+        let line_height = style.line_height.used(style.font_size);
+        let b = &mut self.boxes[id.index()];
+        b.content = Rect {
+            x: cell.x + edges.margin.left + edges.border.left + edges.padding.left,
+            y: cell.y + edges.margin.top + edges.border.top + edges.padding.top,
+            width,
+            height: line_height,
+        };
+        b.padding = edges.padding;
+        b.border = edges.border;
+        b.margin = edges.margin;
     }
 
     /// Lays out a block-level flex container.
@@ -2038,7 +2352,7 @@ impl LayoutTree {
                 inline.pending_space = false;
                 out.push(box_id);
             }
-            BoxKind::Block | BoxKind::Flex if self.is_out_of_flow(box_id) => {
+            BoxKind::Block | BoxKind::Flex | BoxKind::Grid if self.is_out_of_flow(box_id) => {
                 self.pending.push(PendingPositioned {
                     id: box_id,
                     static_x: inline.start_x,
@@ -2046,7 +2360,7 @@ impl LayoutTree {
                 });
                 out.push(box_id);
             }
-            BoxKind::Block | BoxKind::Flex => {
+            BoxKind::Block | BoxKind::Flex | BoxKind::Grid => {
                 // A block inside an inline context starts on its own line and
                 // uses the containing block's width, not the inline cursor.
                 if inline.x > inline.start_x || inline.line_height > 0.0 {
@@ -2199,6 +2513,13 @@ impl LayoutTree {
                     line += width + extras;
                 }
                 BoxKind::Block => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => self.max_content_width(&b.children),
+                    };
+                    max_line = max_line.max(inner + extras);
+                }
+                BoxKind::Grid => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
                         _ => self.max_content_width(&b.children),

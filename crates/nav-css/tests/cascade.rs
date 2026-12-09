@@ -5,8 +5,8 @@
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
     Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue,
-    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign,
-    WhiteSpace, stylesheets_from_document,
+    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, TrackSize,
+    VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1784,4 +1784,77 @@ fn resolves_min_and_max_to_pixels_when_all_arguments_share_a_unit() {
     assert_eq!(computed.width, Dimension::Percent(20.0));
     assert_eq!(computed.height, Dimension::Px(64.0));
     assert_eq!(computed.max_width, Dimension::Auto);
+}
+
+#[test]
+fn parses_grid_templates_and_spans() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;grid-template-columns:repeat(2, 100px) 1fr minmax(0, 2fr);grid-template-rows:10% auto;grid-column:span 2;grid-row:span 3",
+        )],
+    );
+    let fallback = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template-columns:repeat(auto-fill, minmax(0, 1fr));grid-column:1 / -1",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, grid);
+
+    assert_eq!(computed.display, Display::Grid);
+    assert_eq!(
+        computed.grid_template_columns,
+        vec![
+            TrackSize::Px(100.0),
+            TrackSize::Px(100.0),
+            TrackSize::Fr(1.0),
+            TrackSize::Fr(2.0)
+        ]
+    );
+    assert_eq!(
+        computed.grid_template_rows,
+        vec![TrackSize::Percent(10.0), TrackSize::Auto]
+    );
+    assert_eq!(computed.grid_column_span, 2);
+    assert_eq!(computed.grid_row_span, 3);
+
+    let computed = style(&tree, fallback);
+    assert!(computed.grid_template_columns.is_empty());
+    assert_eq!(computed.grid_column_span, 1);
+}
+
+#[test]
+fn resolves_rem_units_in_grid_templates() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "--track:2rem;grid-template-columns:repeat(2, var(--track)) minmax(0, 1fr)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, grid);
+
+    assert_eq!(
+        computed.grid_template_columns,
+        vec![TrackSize::Px(32.0), TrackSize::Px(32.0), TrackSize::Fr(1.0)]
+    );
 }

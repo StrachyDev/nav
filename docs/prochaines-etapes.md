@@ -102,9 +102,18 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- Grid minimal.
+- `@container` et les pseudo-classes `:is()`, `:where()` et `:has()`, très
+  utilisés par Tailwind v4.
+- `repeat(auto-fill/auto-fit, minmax(...))` et le placement explicite des
+  items de grille.
 
 Fait :
+- grid minimal : conteneurs `display: grid`, `grid-template-columns` et
+  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
+  `repeat(n, …)`, `minmax(0, …)`, `grid-column`/`grid-row: span N`, `gap`,
+  placement automatique ligne par ligne, lignes `fr` réparties dans une
+  hauteur définie, lignes automatiques dimensionnées par leur contenu et
+  étirement vertical des items à hauteur automatique ;
 - flexbox : conteneurs `display: flex`,
   `flex-direction: row | row-reverse | column | column-reverse`,
   `flex-wrap: nowrap | wrap | wrap-reverse`, `justify-content` (`flex-start`,
@@ -267,7 +276,7 @@ représenterait qu'environ 5 % de la frame actuelle.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
 - Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette ; pas de barres de défilement visibles ni de scroll-snap.
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
-- Pas de margin collapsing, floats ni grid. Positionnement limité : les boîtes
+- Pas de margin collapsing ni de floats. Positionnement limité : les boîtes
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes
   fixes contre le viewport, les décalages de `relative` sont appliqués après la
   disposition et les largeurs automatiques utilisent une approximation
@@ -278,6 +287,12 @@ représenterait qu'environ 5 % de la frame actuelle.
   réduit les items qui débordent sans prise en compte des tailles min-content,
   `gap` ajoute un espacement fixe en pixels, `align-self` surcharge
   `align-items` par item et `order` modifie l'ordre de disposition.
+- Grid : sous-ensemble minimal (pas de noms de lignes, pas de
+  `repeat(auto-fill/auto-fit, …)`, pas de placement explicite par numéro de
+  ligne, pas de `grid-template-areas`, pas de `grid-auto-flow`, pas de
+  `justify-items`/`justify-self`) ; les pistes `auto` des colonnes sont
+  traitées comme une part d'espace libre et les items à hauteur automatique
+  sont étirés sans repositionner leur contenu interne.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.
 - Pas de `srcset`, `background-image`, SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels, évalués à 800 px par `Page` (le viewer ne recalcule pas les styles lors d’un redimensionnement) ; pas de feuilles distantes ; `@import` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; les fonctions mathématiques ne gèrent pas les unités autres que `px`, pourcentage et `rem` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size`, `line-height` et `calc()` des propriétés dimensionnées (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).

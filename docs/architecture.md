@@ -183,9 +183,11 @@ Responsabilité actuelle :
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
   `max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
-  `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`, `box-sizing`, `white-space`, `vertical-align` et
-  les propriétés de conteneur flex `flex-direction`, `flex-wrap`,
-  `justify-content` et `align-items` ;
+  `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
+  `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
+  flex `flex-direction`, `flex-wrap`, `justify-content` et `align-items`, et
+  les propriétés de grille `grid-template-columns`, `grid-template-rows`,
+  `grid-column` et `grid-row` ;
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
@@ -294,6 +296,14 @@ Responsabilité actuelle :
   transversal du conteneur, `stretch` étire la dimension transversale
   automatique, les espaces blancs isolés ne deviennent pas des items, et les
   lignes sont étirées transversalement comme avec `align-content: stretch` ;
+- conteneurs `display: grid` : `grid-template-columns` et
+  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
+  `repeat(n, …)` et `minmax(0, …)` ; les items sont placés automatiquement
+  ligne par ligne, `grid-column`/`grid-row` peuvent demander `span N`, `gap`
+  espace les pistes, les colonnes `fr` et `auto` se partagent l'espace libre,
+  les lignes `fr` se partagent la hauteur définie du conteneur et les lignes
+  automatiques prennent la hauteur de leur contenu ; les items à hauteur
+  automatique sont étirés à la hauteur de leur cellule ;
 - positionnement basique : les boîtes `absolute` et `fixed` sortent du flux et
   ne contribuent plus à la taille de leur parent ; une boîte absolue se résout
   contre la boîte de remplissage de l'ancêtre positionné le plus proche (ou le
@@ -314,11 +324,14 @@ Responsabilité actuelle :
   dimension est fixée, marges/bordures/remplissages usuels ;
 - rectangles de contenu, de bordure (content + padding + border) et de marge.
 
-Limites volontaires : pas de margin collapsing, pas de flottants, pas de grid,
-pas de shaping/bidi du texte, pas de fond inline répété par ligne, pas de style
-de bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
+Limites volontaires : pas de margin collapsing, pas de flottants, pas de
+shaping/bidi du texte, pas de fond inline répété par ligne, pas de style de
+bordure autre que `solid`, et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
-elle). Le positionnement résout les boîtes absolues contre l'ancêtre positionné
+elle). Grid reste minimal : pas de noms de lignes, pas de
+`repeat(auto-fill/auto-fit, …)`, pas de placement explicite par numéro de
+ligne, pas de `grid-template-areas`, pas de `grid-auto-flow` et pas de
+`justify-items`/`justify-self`. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
 gère pas encore `z-index`.

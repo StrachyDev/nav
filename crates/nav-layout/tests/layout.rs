@@ -3072,3 +3072,155 @@ fn resolves_math_flex_basis_against_the_container_width() {
         100.0
     );
 }
+
+#[test]
+fn lays_out_grid_columns_gaps_and_auto_placement() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:320px;grid-template-columns:repeat(3, 1fr);column-gap:10px;row-gap:20px",
+        )],
+    );
+    let mut cells = Vec::new();
+    for value in ["a", "b", "c", "d", "e", "f"] {
+        let cell = element(&mut document, grid, "div", &[]);
+        text(&mut document, cell, value);
+        cells.push(cell);
+    }
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let boxes: Vec<_> = cells
+        .iter()
+        .map(|&cell| find_box_for_node(&layout, cell).expect("cell box"))
+        .collect();
+    assert_eq!(boxes[0].content().width, 100.0);
+    assert_eq!(boxes[1].content().x, 110.0);
+    assert_eq!(boxes[2].content().x, 220.0);
+    assert_eq!(boxes[3].content().y, 39.2);
+    assert_eq!(
+        find_box_for_node(&layout, grid)
+            .expect("grid box")
+            .content()
+            .height,
+        58.4
+    );
+}
+
+#[test]
+fn lays_out_fixed_and_fractional_grid_columns() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:340px;grid-template-columns:100px 1fr 2fr;column-gap:10px",
+        )],
+    );
+    let first = element(&mut document, grid, "div", &[]);
+    let second = element(&mut document, grid, "div", &[]);
+    let third = element(&mut document, grid, "div", &[]);
+    for cell in [first, second, third] {
+        text(&mut document, cell, "x");
+    }
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    let third_box = find_box_for_node(&layout, third).expect("third box");
+    assert_eq!(first_box.content().width, 100.0);
+    assert!((second_box.content().width - 220.0 / 3.0).abs() < 0.01);
+    assert!((third_box.content().width - 440.0 / 3.0).abs() < 0.01);
+    assert_eq!(third_box.content().x, 100.0 + 10.0 + 220.0 / 3.0 + 10.0);
+}
+
+#[test]
+fn lays_out_grid_item_spans_and_stretches_auto_heights() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:200px;grid-template-columns:repeat(2, 100px);grid-template-rows:20px 20px",
+        )],
+    );
+    let spanning = element(&mut document, grid, "div", &[("style", "grid-row:span 2")]);
+    let beside = element(&mut document, grid, "div", &[]);
+    let below = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "grid-column:span 2")],
+    );
+    text(&mut document, spanning, "left");
+    text(&mut document, beside, "right");
+    text(&mut document, below, "wide");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let spanning_box = find_box_for_node(&layout, spanning).expect("spanning box");
+    let beside_box = find_box_for_node(&layout, beside).expect("beside box");
+    let below_box = find_box_for_node(&layout, below).expect("below box");
+    assert_eq!(spanning_box.content().height, 40.0);
+    assert_eq!(beside_box.content().x, 100.0);
+    assert_eq!(below_box.content().y, 40.0);
+    assert_eq!(below_box.content().width, 200.0);
+}
+
+#[test]
+fn distributes_fractional_grid_rows_in_a_definite_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:100px;height:120px;grid-template-rows:1fr 2fr",
+        )],
+    );
+    let first = element(&mut document, grid, "div", &[]);
+    let second = element(&mut document, grid, "div", &[]);
+    text(&mut document, first, "a");
+    text(&mut document, second, "b");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    assert_eq!(first_box.content().height, 40.0);
+    assert_eq!(second_box.content().y, 40.0);
+    assert_eq!(second_box.content().height, 80.0);
+    assert_eq!(
+        find_box_for_node(&layout, grid)
+            .expect("grid box")
+            .content()
+            .height,
+        120.0
+    );
+}

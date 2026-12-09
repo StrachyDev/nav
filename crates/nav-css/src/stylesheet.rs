@@ -16,7 +16,7 @@ use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, JustifyContent,
     LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign,
-    VerticalAlign, WhiteSpace, apply_math,
+    TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -894,6 +894,16 @@ fn parse_declaration(
         vec![Declaration::MaxWidth(parse_max_width(input)?)]
     } else if name.eq_ignore_ascii_case("max-height") {
         vec![Declaration::MaxHeight(parse_max_height(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-template-columns") {
+        vec![Declaration::GridTemplateColumns(parse_grid_template(
+            input,
+        )?)]
+    } else if name.eq_ignore_ascii_case("grid-template-rows") {
+        vec![Declaration::GridTemplateRows(parse_grid_template(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-column") {
+        vec![Declaration::GridColumnSpan(parse_grid_span(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-row") {
+        vec![Declaration::GridRowSpan(parse_grid_span(input)?)]
     } else if name.eq_ignore_ascii_case("margin") {
         vec![Declaration::Margin(parse_margins(input)?)]
     } else if name.eq_ignore_ascii_case("margin-top") {
@@ -1003,6 +1013,8 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::InlineBlock)
     } else if value.eq_ignore_ascii_case("flex") {
         Ok(Display::Flex)
+    } else if value.eq_ignore_ascii_case("grid") {
+        Ok(Display::Grid)
     } else {
         Err(ParseError::unexpected_token())
     }
@@ -1776,6 +1788,137 @@ fn parse_flex_wrap(input: &mut Parser<'_>) -> Result<FlexWrap, ParseError<()>> {
         "wrap" => Ok(FlexWrap::Wrap),
         "wrap-reverse" => Ok(FlexWrap::WrapReverse),
         _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// The maximum number of explicit grid tracks kept in one direction.
+const MAX_GRID_TRACKS: usize = 64;
+
+/// Parses `grid-template-columns` and `grid-template-rows`.
+fn parse_grid_template(input: &mut Parser<'_>) -> Result<Vec<TrackSize>, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Vec::new());
+    }
+    let mut tracks = Vec::new();
+    parse_grid_track_list(input, &mut tracks)?;
+    input.expect_exhausted()?;
+    Ok(tracks)
+}
+
+fn parse_grid_track_list(
+    input: &mut Parser<'_>,
+    tracks: &mut Vec<TrackSize>,
+) -> Result<(), ParseError<()>> {
+    while !input.is_exhausted() {
+        if input
+            .try_parse(|input| input.expect_function_matching("repeat"))
+            .is_ok()
+        {
+            let (count, repeated) = input.parse_nested_block(|input| {
+                let count = match input.next()? {
+                    Token::Number {
+                        int_value: Some(count),
+                        ..
+                    } if *count >= 1 => *count as usize,
+                    _ => return Err(ParseError::unexpected_token()),
+                };
+                input.expect_comma()?;
+                let mut repeated = Vec::new();
+                parse_grid_track_list(input, &mut repeated)?;
+                if repeated.is_empty() {
+                    return Err(ParseError::unexpected_token());
+                }
+                Ok((count, repeated))
+            })?;
+            let added = count
+                .checked_mul(repeated.len())
+                .filter(|added| added + tracks.len() <= MAX_GRID_TRACKS)
+                .ok_or_else(ParseError::unexpected_token)?;
+            tracks.reserve(added);
+            for _ in 0..count {
+                tracks.extend(repeated.iter().copied());
+            }
+        } else {
+            if tracks.len() == MAX_GRID_TRACKS {
+                return Err(ParseError::unexpected_token());
+            }
+            tracks.push(parse_grid_track_size(input)?);
+        }
+    }
+    Ok(())
+}
+
+fn parse_grid_track_size(input: &mut Parser<'_>) -> Result<TrackSize, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_function_matching("minmax"))
+        .is_ok()
+    {
+        return input.parse_nested_block(|input| {
+            parse_zero_track_minimum(input)?;
+            input.expect_comma()?;
+            let size = parse_grid_track_value(input)?;
+            input.expect_exhausted()?;
+            Ok(size)
+        });
+    }
+    parse_grid_track_value(input)
+}
+
+/// Accepts only a zero minimum in `minmax()`, as used by `minmax(0, 1fr)`.
+fn parse_zero_track_minimum(input: &mut Parser<'_>) -> Result<(), ParseError<()>> {
+    match input.next()? {
+        Token::Number { value, .. } if *value == 0.0 => Ok(()),
+        Token::Dimension { value, unit, .. }
+            if *value == 0.0
+                && (unit.eq_ignore_ascii_case("px") || unit.eq_ignore_ascii_case("percent")) =>
+        {
+            Ok(())
+        }
+        Token::Percentage { unit_value, .. } if *unit_value == 0.0 => Ok(()),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_grid_track_value(input: &mut Parser<'_>) -> Result<TrackSize, ParseError<()>> {
+    match input.next()? {
+        Token::Number { value, .. } if *value == 0.0 => Ok(TrackSize::Px(0.0)),
+        Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => {
+            Ok(TrackSize::Percent(unit_value * 100.0))
+        }
+        Token::Dimension { value, unit, .. } if value.is_finite() && *value >= 0.0 => {
+            if unit.eq_ignore_ascii_case("px") {
+                Ok(TrackSize::Px(*value))
+            } else if unit.eq_ignore_ascii_case("fr") {
+                Ok(TrackSize::Fr(*value))
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(TrackSize::Auto),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses the supported subset of `grid-column` and `grid-row`.
+///
+/// Only `auto` and `span <positive integer>` participate in auto-placement;
+/// explicit line numbers are not supported yet.
+fn parse_grid_span(input: &mut Parser<'_>) -> Result<u16, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        return Ok(1);
+    }
+    input.expect_ident_matching("span")?;
+    let span = input.expect_integer()?;
+    if (1..=MAX_GRID_TRACKS as i32).contains(&span) {
+        Ok(span as u16)
+    } else {
+        Err(ParseError::unexpected_token())
     }
 }
 
