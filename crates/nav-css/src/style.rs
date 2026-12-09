@@ -393,6 +393,28 @@ impl Margins {
     }
 }
 
+/// A length expressed as a linear combination of pixels and a percentage.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CalcLength {
+    pub px: f32,
+    pub percent: f32,
+}
+
+impl CalcLength {
+    /// Resolves the percentage part against `reference`.
+    pub fn resolve(self, reference: f32) -> f32 {
+        self.px + reference * self.percent / 100.0
+    }
+}
+
+/// A CSS math function that combines lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathOp {
+    Min,
+    Max,
+    Clamp,
+}
+
 /// A dimension that can be automatic, an absolute pixel length, or a
 /// percentage of the containing block.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -401,9 +423,12 @@ pub enum Dimension {
     Px(f32),
     Percent(f32),
     /// A `calc()` result combining absolute pixels and a percentage.
-    Calc {
-        px: f32,
-        percent: f32,
+    Calc(CalcLength),
+    /// A `min()`, `max()` or `clamp()` result whose arguments mix units.
+    Math {
+        op: MathOp,
+        args: [CalcLength; 4],
+        count: u8,
     },
 }
 
@@ -424,9 +449,46 @@ impl Dimension {
         match self {
             Self::Px(value) => Some(value),
             Self::Percent(percent) => Some(reference * percent / 100.0),
-            Self::Calc { px, percent } => Some(px + reference * percent / 100.0),
+            Self::Calc(value) => Some(value.resolve(reference)),
+            Self::Math { op, args, count } => {
+                let args = &args[..count as usize];
+                let mut values = [0.0; 4];
+                for (slot, arg) in values.iter_mut().zip(args) {
+                    *slot = arg.resolve(reference);
+                }
+                Some(apply_math(op, &values[..args.len()]))
+            }
             Self::Auto => None,
         }
+    }
+
+    /// Returns whether resolving this dimension depends on the reference size.
+    pub fn percentage_dependent(self) -> bool {
+        match self {
+            Self::Percent(percent) => percent.abs() > f32::EPSILON,
+            Self::Calc(value) => value.percent.abs() > f32::EPSILON,
+            Self::Math { args, count, .. } => args[..count as usize]
+                .iter()
+                .any(|value| value.percent.abs() > f32::EPSILON),
+            Self::Auto | Self::Px(_) => false,
+        }
+    }
+
+    /// Resolves a dimension that does not depend on the reference size.
+    pub fn absolute_px(self) -> Option<f32> {
+        if self.percentage_dependent() {
+            return None;
+        }
+        self.resolve(0.0)
+    }
+}
+
+/// Applies `min`, `max` or `clamp` to resolved values.
+pub(crate) fn apply_math(op: MathOp, values: &[f32]) -> f32 {
+    match op {
+        MathOp::Min => values.iter().copied().fold(f32::INFINITY, f32::min),
+        MathOp::Max => values.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        MathOp::Clamp => values[1].min(values[2]).max(values[0]),
     }
 }
 

@@ -3,10 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, Color, ComputedStyle, Dimension, Display, Edges,
-    FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign, WhiteSpace,
-    stylesheets_from_document,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
+    Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue,
+    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, VerticalAlign,
+    WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1589,20 +1589,20 @@ fn parses_calc_dimensions_and_pixel_lengths() {
 
     assert_eq!(
         computed.width,
-        Dimension::Calc {
+        Dimension::Calc(CalcLength {
             px: 20.0,
             percent: 50.0
-        }
+        })
     );
     assert_eq!(computed.height, Dimension::Px(60.0));
     assert_eq!(computed.margin.left, MarginValue::Px(10.0));
     assert_eq!(computed.padding.left, 6.0);
     assert_eq!(
         computed.max_width,
-        Dimension::Calc {
+        Dimension::Calc(CalcLength {
             px: -5.0,
             percent: 75.0
-        }
+        })
     );
 
     let computed = style(&tree, invalid);
@@ -1647,10 +1647,10 @@ fn resolves_rem_units_in_calc_and_variables() {
 
     assert_eq!(
         computed.width,
-        Dimension::Calc {
+        Dimension::Calc(CalcLength {
             px: -32.0,
             percent: 100.0
-        }
+        })
     );
     assert_eq!(computed.padding.left, 12.0);
     assert_eq!(computed.margin.left, MarginValue::Px(24.0));
@@ -1675,4 +1675,113 @@ fn uses_the_root_font_size_for_rem_lengths() {
 
     assert_eq!(computed.padding.top, 20.0);
     assert_eq!(computed.margin.top, MarginValue::Px(36.0));
+}
+
+#[test]
+fn parses_min_max_and_clamp() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:min(50%, 300px);max-width:clamp(10rem, 50%, 640px);padding:clamp(0px, 2rem, 8px);height:max(20px, 25%)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    assert_eq!(
+        computed.width,
+        Dimension::Math {
+            op: nav_css::MathOp::Min,
+            args: [
+                CalcLength {
+                    px: 0.0,
+                    percent: 50.0
+                },
+                CalcLength {
+                    px: 300.0,
+                    percent: 0.0
+                },
+                CalcLength::default(),
+                CalcLength::default(),
+            ],
+            count: 2,
+        }
+    );
+    assert_eq!(computed.width.resolve(800.0), Some(300.0));
+    assert_eq!(computed.max_width.resolve(800.0), Some(400.0));
+    assert_eq!(computed.padding.top, 8.0);
+    assert_eq!(computed.height.resolve(800.0), Some(200.0));
+}
+
+#[test]
+fn parses_nested_math_functions_and_rejects_bad_arguments() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:min(calc(50% + 10px), 300px);height:clamp(10px, 2rem, 8px);max-width:clamp(1px, 2px)",
+        )],
+    );
+    let invalid = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "padding:min(10px, 2em)")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    match computed.width {
+        Dimension::Math { op, args, count } => {
+            assert_eq!(op, nav_css::MathOp::Min);
+            assert_eq!(count, 2);
+            assert_eq!(
+                args[0],
+                CalcLength {
+                    px: 10.0,
+                    percent: 50.0
+                }
+            );
+        }
+        other => panic!("unexpected width: {other:?}"),
+    }
+    assert_eq!(computed.height, Dimension::Px(10.0));
+    assert_eq!(computed.max_width, Dimension::Auto);
+    assert_eq!(style(&tree, invalid).padding, Edges::ZERO);
+}
+
+#[test]
+fn resolves_min_and_max_to_pixels_when_all_arguments_share_a_unit() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sized = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:min(30%, 20%);max-width:max(120px, 10vw);height:clamp(10px, 4rem, 80px)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, sized);
+
+    assert_eq!(computed.width, Dimension::Percent(20.0));
+    assert_eq!(computed.height, Dimension::Px(64.0));
+    assert_eq!(computed.max_width, Dimension::Auto);
 }

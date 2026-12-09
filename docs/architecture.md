@@ -189,15 +189,16 @@ Responsabilité actuelle :
 - propriétés personnalisées `--x` héritées et `var(--x, fallback)` substitué
   paresseusement au calcul des styles, avec échec propre si une référence est
   introuvable ;
-- valeurs en pixels et expressions `calc()` avec `+`, `-`, `*`, `/` et
-  parenthèses ; `calc()` accepte les pourcentages pour les propriétés
-  dimensionnées (`width`, `height`, `min-width`/`max-width`, `top`/`right`/
-  `bottom`/`left`, `flex-basis`) et les `rem` partout où une longueur est
-  attendue, résolus contre la taille de police racine ; `font-size` en `px`,
-  `em`, `rem` ou pourcentage et `line-height` en `normal`, facteur sans unité,
-  `px`, `em`, `rem` ou pourcentage ; pourcentages pour `width`, `min-width` et
-  `max-width` ; marges automatiques horizontales résolues par le layout ;
-  couleurs nommées, hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
+- valeurs en pixels et fonctions mathématiques `calc()`, `min()`, `max()` et
+  `clamp()` avec `+`, `-`, `*`, `/` et parenthèses ; les pourcentages sont
+  acceptés pour les propriétés dimensionnées (`width`, `height`,
+  `min-width`/`max-width`, `top`/`right`/`bottom`/`left`, `flex-basis`) et les
+  `rem` partout où une longueur est attendue, résolus contre la taille de
+  police racine ; `font-size` en `px`, `em`, `rem` ou pourcentage et
+  `line-height` en `normal`, facteur sans unité, `px`, `em`, `rem` ou
+  pourcentage ; pourcentages pour `width`, `min-width` et `max-width` ; marges
+  automatiques horizontales résolues par le layout ; couleurs nommées,
+  hexadécimales, `rgb()`/`rgba()` ou `transparent` ;
 - feuille de style par défaut du navigateur ;
 - index des règles par id, classe, type ou sélecteur universel du composé le
   plus à droite, afin de ne tester que les règles candidates pour chaque
@@ -209,11 +210,12 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de pseudo-classes au-delà de la liste ci-dessus, pas
 d'attributs avec opérateurs autres que `=`, pas de conditions `@media` autres
-que `min-width`/`max-width` en pixels, pas de `min()`/`max()`/`clamp()` dans
-`calc()`, pas de `em` en dehors de `font-size` et `line-height`, pas de
-pourcentages en dehors des propriétés dimensionnées et de `calc()` pour
-celles-ci, pas de `@property`, et pas de chargement des feuilles distantes, de
-`@import` ou des URL encodées.
+que `min-width`/`max-width` en pixels, `min()`/`max()` limités à quatre
+arguments et `clamp()` à trois, pas d'unités autres que `px`, pourcentage et
+`rem` dans les fonctions mathématiques, pas de `em` en dehors de `font-size` et
+`line-height`, pas de pourcentages en dehors des propriétés dimensionnées et
+des fonctions mathématiques pour celles-ci, pas de `@property`, et pas de
+chargement des feuilles distantes, de `@import` ou des URL encodées.
 Les déclarations et règles non reconnues sont ignorées.
 
 ### `nav-cli`

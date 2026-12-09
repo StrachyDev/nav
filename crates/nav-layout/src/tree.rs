@@ -325,7 +325,9 @@ fn flex_container_height(style: &ComputedStyle, auto_height: f32) -> f32 {
             };
             (value - extra).max(0.0)
         }
-        Dimension::Percent(_) | Dimension::Calc { .. } | Dimension::Auto => auto_height,
+        Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } | Dimension::Auto => {
+            auto_height
+        }
     }
 }
 
@@ -393,7 +395,9 @@ fn resolve_content_width(
 fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
     let height = match style.height {
         Dimension::Px(value) => value,
-        Dimension::Percent(_) | Dimension::Calc { .. } | Dimension::Auto => auto_height,
+        Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } | Dimension::Auto => {
+            auto_height
+        }
     };
     height.max(0.0)
 }
@@ -1544,11 +1548,17 @@ impl LayoutTree {
                 }
                 (container.width * percent / 100.0).max(0.0)
             }
-            Dimension::Calc { px, percent } => {
-                if percent.abs() > f32::EPSILON && !is_row {
+            Dimension::Calc(value) => {
+                if value.percent.abs() > f32::EPSILON && !is_row {
                     return None;
                 }
-                (px + container.width * percent / 100.0).max(0.0)
+                value.resolve(container.width).max(0.0)
+            }
+            Dimension::Math { .. } => {
+                if !is_row && style.flex_basis.percentage_dependent() {
+                    return None;
+                }
+                style.flex_basis.resolve(container.width)?.max(0.0)
             }
             Dimension::Auto => return None,
         };
@@ -2252,7 +2262,7 @@ impl LayoutTree {
         // height in the current layout, so replaced boxes treat them as auto
         // and keep their intrinsic ratio instead of collapsing to zero.
         let specified_h = match style.height {
-            Dimension::Percent(_) | Dimension::Calc { .. } => None,
+            Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } => None,
             _ => style.height.resolve(containing.height),
         };
         let mut width = match specified_w {
