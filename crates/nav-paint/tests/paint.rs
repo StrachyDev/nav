@@ -474,3 +474,89 @@ fn paints_text_with_the_layout_engine() {
         .count();
     assert!(dark_pixels > 5, "expected text pixels, got {dark_pixels}");
 }
+
+#[test]
+fn paints_transformed_text_with_decorations() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[(
+            "style",
+            "margin:0;color:#123456;text-decoration:underline;text-transform:uppercase",
+        )],
+    );
+    text(&mut document, paragraph, "hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let list = build_display_list(&layout);
+    let text_item = list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Text { x, y, text, .. } if text == "HI" => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("uppercased text item");
+    let underline = list.items().iter().any(|item| {
+        matches!(
+            item,
+            DisplayItem::FillRect { rect, color, .. }
+                if *color == Color::rgb(0x12, 0x34, 0x56)
+                    && rect.width > 0.0
+                    && rect.y >= text_item.1
+        )
+    });
+
+    assert!(underline, "underline should be painted below the text");
+}
+
+#[test]
+fn paints_an_outline_outside_the_border_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outlined = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:10px;height:10px;background-color:#000000;outline:2px solid #ff0000;outline-offset:3px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let border = layout
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.node() == Some(outlined))
+        .expect("outlined box")
+        .border_box();
+    let list = build_display_list(&layout);
+    let reds: Vec<_> = list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::FillRect { rect, color, .. } if *color == Color::rgb(255, 0, 0) => {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(reds.len(), 4);
+    assert!(reds.iter().any(|rect| {
+        rect.x == border.x - 3.0
+            && rect.y == border.y - 3.0
+            && rect.width == border.width + 6.0
+            && rect.height == 2.0
+    }));
+}

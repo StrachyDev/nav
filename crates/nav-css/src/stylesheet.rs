@@ -16,9 +16,9 @@ use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
     FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
-    LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow,
-    Position, ScrollSnapAlign, ScrollSnapType, TextAlign, TrackBreadth, TrackSize, VerticalAlign,
-    WhiteSpace, apply_math,
+    LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
+    MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, TextAlign, TextDecoration,
+    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -890,6 +890,12 @@ fn parse_declaration(
         vec![Declaration::FontWeight(parse_font_weight(input)?)]
     } else if name.eq_ignore_ascii_case("line-height") {
         vec![Declaration::LineHeight(parse_line_height(input)?)]
+    } else if name.eq_ignore_ascii_case("letter-spacing") {
+        vec![Declaration::LetterSpacing(parse_letter_spacing(input)?)]
+    } else if name.eq_ignore_ascii_case("text-transform") {
+        vec![Declaration::TextTransform(parse_text_transform(input)?)]
+    } else if name.eq_ignore_ascii_case("text-decoration") {
+        vec![Declaration::TextDecoration(parse_text_decoration(input)?)]
     } else if name.eq_ignore_ascii_case("width") {
         vec![Declaration::Width(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("height") {
@@ -952,6 +958,10 @@ fn parse_declaration(
         vec![Declaration::BorderColor(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("border-radius") {
         vec![Declaration::BorderRadius(parse_border_radius(input)?)]
+    } else if name.eq_ignore_ascii_case("outline") {
+        vec![parse_outline(input)?]
+    } else if name.eq_ignore_ascii_case("outline-offset") {
+        vec![Declaration::OutlineOffset(parse_length(input)?)]
     } else if name.eq_ignore_ascii_case("overflow") {
         vec![Declaration::Overflow(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("overflow-x") {
@@ -1376,6 +1386,69 @@ fn parse_line_height(input: &mut Parser<'_>) -> Result<LineHeightSpec, ParseErro
         }
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_letter_spacing(input: &mut Parser<'_>) -> Result<LetterSpacingSpec, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(LetterSpacingSpec::Px(0.0));
+    }
+    match input.next()? {
+        Token::Dimension { value, unit, .. } => {
+            if unit.eq_ignore_ascii_case("px") {
+                Ok(LetterSpacingSpec::Px(*value))
+            } else if unit.eq_ignore_ascii_case("em") {
+                Ok(LetterSpacingSpec::Em(*value))
+            } else if unit.eq_ignore_ascii_case("rem") {
+                Ok(LetterSpacingSpec::Rem(*value))
+            } else {
+                Err(ParseError::unexpected_token())
+            }
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(LetterSpacingSpec::Px(0.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_text_transform(input: &mut Parser<'_>) -> Result<TextTransform, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "none" => Ok(TextTransform::None),
+        "uppercase" => Ok(TextTransform::Uppercase),
+        "lowercase" => Ok(TextTransform::Lowercase),
+        "capitalize" => Ok(TextTransform::Capitalize),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_text_decoration(input: &mut Parser<'_>) -> Result<TextDecoration, ParseError<()>> {
+    let mut decoration = TextDecoration::NONE;
+    let mut seen = false;
+    while !input.is_exhausted() {
+        // Colors are accepted in the shorthand but the decoration uses the
+        // text color, so the parsed value is deliberately discarded.
+        if input.try_parse(|input| parse_color(input)).is_ok() {
+            seen = true;
+            continue;
+        }
+        let name = input.expect_ident()?.to_ascii_lowercase();
+        seen = true;
+        match name.as_str() {
+            "none" => decoration = TextDecoration::NONE,
+            "underline" => decoration.underline = true,
+            "overline" => decoration.overline = true,
+            "line-through" => decoration.line_through = true,
+            // Line styles do not change the simple solid decoration lines.
+            "solid" | "double" | "dotted" | "dashed" | "wavy" | "auto" => {}
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    if !seen {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(decoration)
 }
 
 fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()>> {
@@ -1889,6 +1962,40 @@ fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
     }
 
     Ok(Declaration::Border {
+        width: width.unwrap_or(3.0),
+        style: style.unwrap_or(BorderStyle::None),
+        color: color.unwrap_or(Color::BLACK),
+    })
+}
+
+fn parse_outline(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
+    let mut width = None;
+    let mut style = None;
+    let mut color = None;
+
+    while !input.is_exhausted() {
+        if width.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_border_width_value(input))
+        {
+            width = Some(value);
+            continue;
+        }
+        if style.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_border_style(input))
+        {
+            style = Some(value);
+            continue;
+        }
+        if color.is_none()
+            && let Ok(value) = input.try_parse(|input| parse_color(input))
+        {
+            color = Some(value);
+            continue;
+        }
+        return Err(ParseError::unexpected_token());
+    }
+
+    Ok(Declaration::Outline {
         width: width.unwrap_or(3.0),
         style: style.unwrap_or(BorderStyle::None),
         color: color.unwrap_or(Color::BLACK),

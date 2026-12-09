@@ -8,8 +8,8 @@ use std::sync::Arc;
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
     FlexWrap, FloatSide, GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight,
-    Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree, TextAlign, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace,
+    Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree, TextAlign, TextTransform,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -173,6 +173,33 @@ impl LayoutBox {
         self.style.line_height.used(self.style.font_size)
     }
 
+    /// Extra spacing after each character, in pixels.
+    pub fn letter_spacing(&self) -> f32 {
+        self.style.letter_spacing
+    }
+
+    /// Decoration lines declared on this box.
+    pub fn text_decoration(&self) -> nav_css::TextDecoration {
+        self.style.text_decoration
+    }
+
+    /// Returns the painted outline width, or zero when no outline is drawn.
+    pub fn outline_width(&self) -> f32 {
+        if self.style.outline_style == nav_css::BorderStyle::Solid {
+            self.style.outline_width
+        } else {
+            0.0
+        }
+    }
+
+    pub fn outline_color(&self) -> nav_css::Color {
+        self.style.outline_color
+    }
+
+    pub fn outline_offset(&self) -> f32 {
+        self.style.outline_offset
+    }
+
     /// The border box rectangle (content + padding + borders).
     pub fn border_box(&self) -> Rect {
         Rect {
@@ -231,6 +258,11 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
         width = width.max(min);
     }
     width
+}
+
+/// The text measurement style derived from a computed style.
+fn text_style(style: &ComputedStyle) -> TextStyle {
+    TextStyle::new(style.font_size).with_letter_spacing(style.letter_spacing)
 }
 
 /// The used padding, border and margin of a box.
@@ -1279,9 +1311,10 @@ impl LayoutTree {
                     let Some(style) = styles.get(child) else {
                         continue;
                     };
+                    let transformed = transform_text(&normalized, style.text_transform);
                     let id = self.push(LayoutBox {
                         node: Some(child),
-                        kind: BoxKind::Text(normalized),
+                        kind: BoxKind::Text(transformed),
                         style: style.clone(),
                         content: Rect::ZERO,
                         padding: Edges::ZERO,
@@ -2850,10 +2883,7 @@ impl LayoutTree {
     fn preferred_content_width(&self, id: BoxId) -> f32 {
         let b = &self.boxes[id.index()];
         match &b.kind {
-            BoxKind::Text(text) => {
-                let text_style = TextStyle::new(b.style.font_size);
-                self.text.text_width(text, text_style)
-            }
+            BoxKind::Text(text) => self.text.text_width(text, text_style(&b.style)),
             BoxKind::Image(image) => image.width as f32,
             _ => self.max_content_width(&b.children),
         }
@@ -2996,7 +3026,7 @@ impl LayoutTree {
 
         let font_size = style.font_size;
         let text_engine = Arc::clone(&self.text);
-        let text_style = TextStyle::new(font_size);
+        let text_style = text_style(&style);
         let space_advance = text_engine.advance(' ', text_style);
         let line_h = style.line_height.used(font_size);
         let wraps = style.white_space != WhiteSpace::Nowrap;
@@ -3327,8 +3357,7 @@ impl LayoutTree {
             let extras = UsedEdges::from_style(&b.style).horizontal();
             match &b.kind {
                 BoxKind::Text(text) => {
-                    let text_style = TextStyle::new(b.style.font_size);
-                    line += self.text.text_width(text, text_style);
+                    line += self.text.text_width(text, text_style(&b.style));
                 }
                 BoxKind::LineBreak => {
                     max_line = max_line.max(line);
@@ -3597,6 +3626,31 @@ fn normalize_text(text: &str) -> String {
         }
     }
     normalized
+}
+
+/// Applies the CSS `text-transform` value to a text run.
+fn transform_text(text: &str, transform: TextTransform) -> String {
+    match transform {
+        TextTransform::None => text.to_owned(),
+        TextTransform::Uppercase => text.to_uppercase(),
+        TextTransform::Lowercase => text.to_lowercase(),
+        TextTransform::Capitalize => {
+            let mut transformed = String::with_capacity(text.len());
+            let mut at_word_start = true;
+            for ch in text.chars() {
+                if at_word_start {
+                    transformed.extend(ch.to_uppercase());
+                    at_word_start = false;
+                } else {
+                    transformed.push(ch);
+                }
+                if ch.is_whitespace() {
+                    at_word_start = true;
+                }
+            }
+            transformed
+        }
+    }
 }
 
 fn tokenize_text(text: &str) -> Vec<String> {

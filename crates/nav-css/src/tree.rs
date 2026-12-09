@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::selector::INLINE_SPECIFICITY;
-use crate::style::{ComputedStyle, Declaration, Display, LineHeightSpec};
+use crate::style::{ComputedStyle, Declaration, Display, LetterSpacingSpec, LineHeightSpec};
 use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute, user_agent_stylesheet};
 
 /// Default viewport width used to evaluate media queries.
@@ -221,6 +221,7 @@ fn compute_element(
     let mut style = ComputedStyle::inherited_from(parent_style);
     let parent_font_size = parent_style.font_size;
     let mut pending_line_height: Option<LineHeightSpec> = None;
+    let mut pending_letter_spacing: Option<LetterSpacingSpec> = None;
 
     // Custom properties are resolved lazily, so they must all be in place
     // before any `var()` reference is substituted, whatever the source order.
@@ -231,6 +232,7 @@ fn compute_element(
                 parent_font_size,
                 context.root_font_size,
                 &mut pending_line_height,
+                &mut pending_letter_spacing,
             );
         }
     }
@@ -243,20 +245,25 @@ fn compute_element(
             parent_font_size,
             context.root_font_size,
             &mut pending_line_height,
+            &mut pending_letter_spacing,
         );
     }
 
-    // Relative line-heights use the element's own final font size, so they
-    // cannot be resolved before all declarations have been applied. On the
-    // root element `rem` refers to its own computed size, not the initial one
-    // that `rem` in `font-size` uses.
+    let rem_reference = if is_root {
+        style.font_size
+    } else {
+        context.root_font_size
+    };
+
+    // Relative line-heights and letter spacing use the element's own final
+    // font size, so they cannot be resolved before all declarations have been
+    // applied. On the root element `rem` refers to its own computed size, not
+    // the initial one that `rem` in `font-size` uses.
     if let Some(spec) = pending_line_height {
-        let rem_reference = if is_root {
-            style.font_size
-        } else {
-            context.root_font_size
-        };
         style.line_height = spec.resolve(style.font_size, rem_reference);
+    }
+    if let Some(spec) = pending_letter_spacing {
+        style.letter_spacing = spec.resolve(style.font_size, rem_reference);
     }
     style
 }

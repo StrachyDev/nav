@@ -35,7 +35,8 @@ pub use style::{
     ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight,
     GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight,
     LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position,
-    ScrollSnapAlign, ScrollSnapType, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    ScrollSnapAlign, ScrollSnapType, TextAlign, TextDecoration, TextTransform, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

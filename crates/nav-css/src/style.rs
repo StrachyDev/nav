@@ -372,6 +372,62 @@ impl LineHeightSpec {
     }
 }
 
+/// A letter spacing as specified, before relative lengths are resolved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LetterSpacingSpec {
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+}
+
+impl LetterSpacingSpec {
+    /// Resolves the spacing to a fixed pixel value.
+    ///
+    /// `em` refers to the element's own font size and `rem` to the root font
+    /// size. The computed value is inherited as an absolute length.
+    pub(crate) fn resolve(self, font_size: f32, root_font_size: f32) -> f32 {
+        match self {
+            Self::Px(value) => value,
+            Self::Em(value) => font_size * value,
+            Self::Rem(value) => root_font_size * value,
+        }
+    }
+}
+
+/// Case transformation applied to text at layout time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+/// Decoration lines painted across a text run.
+///
+/// The value is a set because CSS allows combining `underline`, `overline` and
+/// `line-through` in one declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextDecoration {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl TextDecoration {
+    pub const NONE: Self = Self {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+
+    /// Returns `true` when at least one line must be painted.
+    pub fn any(self) -> bool {
+        self.underline || self.overline || self.line_through
+    }
+}
+
 /// The border line style. Only solid borders are painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BorderStyle {
@@ -725,6 +781,9 @@ pub struct ComputedStyle {
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub line_height: LineHeight,
+    pub letter_spacing: f32,
+    pub text_transform: TextTransform,
+    pub text_decoration: TextDecoration,
     pub width: Dimension,
     pub height: Dimension,
     pub min_width: Dimension,
@@ -737,6 +796,10 @@ pub struct ComputedStyle {
     pub border_style: BorderStyle,
     pub border_color: Color,
     pub border_radius: BorderRadius,
+    pub outline_width: f32,
+    pub outline_style: BorderStyle,
+    pub outline_color: Color,
+    pub outline_offset: f32,
     pub overflow: Overflow,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -791,6 +854,9 @@ impl ComputedStyle {
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             line_height: LineHeight::Normal,
+            letter_spacing: 0.0,
+            text_transform: TextTransform::None,
+            text_decoration: TextDecoration::NONE,
             width: Dimension::Auto,
             height: Dimension::Auto,
             min_width: Dimension::Auto,
@@ -803,6 +869,10 @@ impl ComputedStyle {
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
             border_radius: BorderRadius::default(),
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: Color::BLACK,
+            outline_offset: 0.0,
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -857,6 +927,9 @@ impl ComputedStyle {
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             line_height: parent.line_height,
+            letter_spacing: parent.letter_spacing,
+            text_transform: parent.text_transform,
+            text_decoration: TextDecoration::NONE,
             width: Dimension::Auto,
             height: Dimension::Auto,
             min_width: Dimension::Auto,
@@ -869,6 +942,10 @@ impl ComputedStyle {
             border_style: BorderStyle::None,
             border_color: Color::BLACK,
             border_radius: BorderRadius::default(),
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: Color::BLACK,
+            outline_offset: 0.0,
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -921,6 +998,7 @@ impl ComputedStyle {
         parent_font_size: f32,
         root_font_size: f32,
         line_height: &mut Option<LineHeightSpec>,
+        letter_spacing: &mut Option<LetterSpacingSpec>,
     ) {
         match declaration {
             Declaration::Display(value) => self.display = *value,
@@ -939,6 +1017,9 @@ impl ComputedStyle {
             }
             Declaration::FontWeight(value) => self.font_weight = *value,
             Declaration::LineHeight(value) => *line_height = Some(*value),
+            Declaration::LetterSpacing(value) => *letter_spacing = Some(*value),
+            Declaration::TextTransform(value) => self.text_transform = *value,
+            Declaration::TextDecoration(value) => self.text_decoration = *value,
             Declaration::Width(value) => self.width = *value,
             Declaration::Height(value) => self.height = *value,
             Declaration::MinWidth(value) => self.min_width = *value,
@@ -968,6 +1049,16 @@ impl ComputedStyle {
             Declaration::BorderStyle(value) => self.border_style = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
             Declaration::BorderRadius(value) => self.border_radius = *value,
+            Declaration::Outline {
+                width,
+                style,
+                color,
+            } => {
+                self.outline_width = *width;
+                self.outline_style = *style;
+                self.outline_color = *color;
+            }
+            Declaration::OutlineOffset(value) => self.outline_offset = *value,
             Declaration::Overflow(value) => {
                 self.overflow = *value;
                 self.overflow_x = *value;
@@ -1050,7 +1141,13 @@ impl ComputedStyle {
                 for declaration in
                     crate::stylesheet::parse_declaration_value(name, &resolved, root_font_size)
                 {
-                    self.apply(&declaration, parent_font_size, root_font_size, line_height);
+                    self.apply(
+                        &declaration,
+                        parent_font_size,
+                        root_font_size,
+                        line_height,
+                        letter_spacing,
+                    );
                 }
             }
         }
@@ -1079,6 +1176,9 @@ pub(crate) enum Declaration {
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
     LineHeight(LineHeightSpec),
+    LetterSpacing(LetterSpacingSpec),
+    TextTransform(TextTransform),
+    TextDecoration(TextDecoration),
     Width(Dimension),
     Height(Dimension),
     MinWidth(Dimension),
@@ -1104,6 +1204,12 @@ pub(crate) enum Declaration {
     BorderStyle(BorderStyle),
     BorderColor(Color),
     BorderRadius(BorderRadius),
+    Outline {
+        width: f32,
+        style: BorderStyle,
+        color: Color,
+    },
+    OutlineOffset(f32),
     Overflow(Overflow),
     OverflowX(Overflow),
     OverflowY(Overflow),

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nav_css::Color;
+use nav_css::{Color, TextDecoration};
 use nav_layout::{LayoutBox, LayoutTree, Rect};
 use nav_text::TextEngine;
 
@@ -35,6 +35,7 @@ pub enum DisplayItem {
         color: Color,
         font_size: f32,
         line_height: f32,
+        letter_spacing: f32,
         clip: Option<Rect>,
     },
     /// Draw a decoded image scaled into a rectangle.
@@ -115,6 +116,8 @@ pub fn build_display_list_with_scroll(
                 clip: None,
                 x_offset: 0.0,
                 scroll_x,
+                decoration: TextDecoration::NONE,
+                decoration_color: Color::BLACK,
             },
         );
     }
@@ -126,6 +129,9 @@ struct PaintContext<'a> {
     clip: Option<Rect>,
     x_offset: f32,
     scroll_x: &'a HashMap<nav_dom::NodeId, f32>,
+    /// Decoration propagated from the nearest ancestor that declares one.
+    decoration: TextDecoration,
+    decoration_color: Color,
 }
 
 fn paint_box(
@@ -140,6 +146,19 @@ fn paint_box(
 
     paint_background(layout_box, list, context.clip, context.x_offset);
     paint_border(layout_box, list, context.clip, context.x_offset);
+    paint_outline(layout_box, list, context.clip, context.x_offset);
+
+    let own_decoration = !layout_box.is_text() && layout_box.text_decoration().any();
+    let decoration = if own_decoration {
+        layout_box.text_decoration()
+    } else {
+        context.decoration
+    };
+    let decoration_color = if own_decoration {
+        layout_box.color()
+    } else {
+        context.decoration_color
+    };
 
     // The HTML body propagates overflow to the viewport. The canvas already
     // provides the viewport clip, so applying the body's own (often tiny)
@@ -161,7 +180,14 @@ fn paint_box(
     } else {
         context.clip
     };
-    paint_text(layout_box, list, content_clip, context.x_offset);
+    paint_text(
+        layout_box,
+        list,
+        content_clip,
+        context.x_offset,
+        decoration,
+        decoration_color,
+    );
     paint_image(layout_box, list, content_clip, context.x_offset);
 
     let child_offset = context.x_offset
@@ -174,6 +200,8 @@ fn paint_box(
         clip: content_clip,
         x_offset: child_offset,
         scroll_x: context.scroll_x,
+        decoration,
+        decoration_color,
     };
     for &child in layout_box.children() {
         paint_box(layout, child, list, child_context);
@@ -302,6 +330,56 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rec
     );
 }
 
+fn paint_outline(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+) {
+    let width = layout_box.outline_width();
+    if width <= 0.0 || layout_box.is_text() {
+        return;
+    }
+    let color = layout_box.outline_color();
+    if color.alpha == 0 {
+        return;
+    }
+    let offset = layout_box.outline_offset();
+    let border = layout_box.border_box();
+    let rect = Rect {
+        x: border.x - offset + x_offset,
+        y: border.y - offset,
+        width: border.width + 2.0 * offset,
+        height: border.height + 2.0 * offset,
+    };
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+
+    let middle_height = (rect.height - width - width).max(0.0);
+    let middle_y = rect.y + width;
+    push_rect(list, rect.x, rect.y, rect.width, width, color, clip);
+    push_rect(
+        list,
+        rect.x,
+        rect.y + rect.height - width,
+        rect.width,
+        width,
+        color,
+        clip,
+    );
+    push_rect(list, rect.x, middle_y, width, middle_height, color, clip);
+    push_rect(
+        list,
+        rect.x + rect.width - width,
+        middle_y,
+        width,
+        middle_height,
+        color,
+        clip,
+    );
+}
+
 fn push_rect(
     list: &mut DisplayList,
     x: f32,
@@ -343,19 +421,53 @@ fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect
     });
 }
 
-fn paint_text(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
+fn paint_text(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+    decoration: TextDecoration,
+    decoration_color: Color,
+) {
     let Some(text) = layout_box.text() else {
         return;
     };
     let color = layout_box.color();
     let rect = layout_box.content();
+    let font_size = layout_box.font_size();
+    let line_height = layout_box.line_height();
     list.push(DisplayItem::Text {
         x: rect.x + x_offset,
         y: rect.y,
         text: text.to_owned(),
         color,
-        font_size: layout_box.font_size(),
-        line_height: layout_box.line_height(),
+        font_size,
+        line_height,
+        letter_spacing: layout_box.letter_spacing(),
         clip,
     });
+
+    if decoration.any() && rect.width > 0.0 {
+        let style = nav_text::TextStyle::new(font_size)
+            .with_line_height(line_height)
+            .with_letter_spacing(layout_box.letter_spacing());
+        let metrics = list.text_engine().line_metrics(style);
+        let natural_height = metrics.ascent + metrics.descent;
+        let half_leading = ((line_height - natural_height) / 2.0).max(0.0);
+        let baseline = rect.y + half_leading + metrics.ascent;
+        let thickness = (font_size / 14.0).round().max(1.0);
+        let x = rect.x + x_offset;
+        let mut push_line = |y: f32| {
+            push_rect(list, x, y, rect.width, thickness, decoration_color, clip);
+        };
+        if decoration.overline {
+            push_line(baseline - metrics.ascent);
+        }
+        if decoration.line_through {
+            push_line(baseline - font_size * 0.3);
+        }
+        if decoration.underline {
+            push_line(baseline + font_size * 0.1);
+        }
+    }
 }

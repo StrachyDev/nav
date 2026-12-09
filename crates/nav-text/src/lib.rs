@@ -35,6 +35,8 @@ pub struct TextStyle {
     pub font_size: f32,
     /// Used line box height in pixels. `0.0` means the font's natural height.
     pub line_height: f32,
+    /// Extra advance added after each character, in pixels.
+    pub letter_spacing: f32,
 }
 
 impl TextStyle {
@@ -43,12 +45,19 @@ impl TextStyle {
         Self {
             font_size,
             line_height: 0.0,
+            letter_spacing: 0.0,
         }
     }
 
     /// Sets the used line box height.
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
+        self
+    }
+
+    /// Sets the extra spacing added after each character.
+    pub fn with_letter_spacing(mut self, letter_spacing: f32) -> Self {
+        self.letter_spacing = letter_spacing;
         self
     }
 
@@ -165,10 +174,11 @@ impl TextEngine {
         if style.font_size <= 0.0 {
             return 0.0;
         }
-        match &self.backend {
+        let base = match &self.backend {
             Backend::Bitmap => style.font_size * 0.6,
             Backend::TrueType(font) => font.metrics(ch, style.font_size).advance_width.max(0.0),
-        }
+        };
+        (base + style.letter_spacing).max(0.0)
     }
 
     /// Returns the total advance width of `text`, including kerning when the
@@ -179,7 +189,8 @@ impl TextEngine {
         }
         match &self.backend {
             Backend::Bitmap => {
-                text.chars().filter(|ch| *ch != '\n').count() as f32 * style.font_size * 0.6
+                let count = text.chars().filter(|ch| *ch != '\n').count();
+                count as f32 * (style.font_size * 0.6 + style.letter_spacing).max(0.0)
             }
             Backend::TrueType(font) => {
                 let mut width = 0.0;
@@ -189,7 +200,9 @@ impl TextEngine {
                         previous = None;
                         continue;
                     }
-                    let advance = font.metrics(ch, style.font_size).advance_width.max(0.0);
+                    let advance = (font.metrics(ch, style.font_size).advance_width.max(0.0)
+                        + style.letter_spacing)
+                        .max(0.0);
                     if let Some(left) = previous {
                         width += font
                             .horizontal_kern(left, ch, style.font_size)
@@ -326,6 +339,18 @@ mod tests {
         assert_eq!(glyph.height, 14);
         assert!(glyph.coverage.iter().any(|value| *value != 0));
         assert!(engine.rasterize(' ', TextStyle::new(14.0)).is_none());
+    }
+
+    #[test]
+    fn letter_spacing_adds_to_advances_and_width() {
+        let engine = TextEngine::bitmap();
+        let base = TextStyle::new(16.0);
+        let spaced = base.with_letter_spacing(2.0);
+        assert_eq!(engine.advance('x', spaced), engine.advance('x', base) + 2.0);
+        assert_eq!(
+            engine.text_width("hello", spaced),
+            engine.text_width("hello", base) + 10.0
+        );
     }
 
     #[test]

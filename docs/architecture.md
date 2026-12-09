@@ -190,7 +190,8 @@ Responsabilité actuelle :
   `min-height`/`max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
-  `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
+  `letter-spacing`, `text-transform`, `text-decoration`, `outline` et
+  `outline-offset`, `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
   flex `flex-direction`, `flex-wrap`, `justify-content` et `align-items`, et
   les propriétés de grille `grid-template-columns`, `grid-template-rows`,
   `grid-column`, `grid-row`, `grid-template-areas`, `grid-area`,
@@ -391,6 +392,8 @@ Responsabilité actuelle :
   avec un viewport CSS non standard en conservant la couleur de canvas calculée
   pour ce même viewport ;
 - peinture des bordures `solid` sur les quatre côtés ;
+- peinture des contours `outline: <largeur> solid <couleur>` avec `outline-offset`, hors du border box et sans effet sur la disposition ;
+- peinture des décorations de texte (`underline`, `overline`, `line-through`) propagées aux descendants et des transformations de casse appliquées à la mesure ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
 - calcul des positions de snap horizontales pour `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start | center | end` sur enfants directs des conteneurs scrollables ; le viewer réutilise le layout courant pour le hit-test et avance au prochain point dans le sens du geste pour `mandatory` ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`
@@ -631,13 +634,15 @@ Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.
 Les déclarations sont triées par `!important`, origine, spécificité et ordre de
 source. Les propriétés héritées (`color`, `font-size`, `font-weight`,
-`line-height`) partent du style du parent ; les autres repartent des valeurs
-initiales. Les `em`/pourcentages de `font-size` sont résolus contre la taille du
-parent et les `rem` contre la taille calculée de l'élément racine ; un `rem`
-dans la `line-height` de la racine utilise sa propre taille calculée, tandis
-qu'un `rem` dans sa `font-size` utilise la valeur initiale. Les `em`,
-pourcentages et `rem` de `line-height` sont résolus une fois la taille de police
-finale connue ; un facteur sans unité reste un facteur pour ses descendants.
+`line-height`, `letter-spacing`, `text-transform`) partent du style du parent ;
+les autres repartent des valeurs initiales. Les `em`/pourcentages de
+`font-size` sont résolus contre la taille du parent et les `rem` contre la
+taille calculée de l'élément racine ; un `rem` dans la `line-height` de la
+racine utilise sa propre taille calculée, tandis qu'un `rem` dans sa
+`font-size` utilise la valeur initiale. Les `em`, pourcentages et `rem` de
+`line-height` sont résolus une fois la taille de police finale connue ; un
+facteur sans unité reste un facteur pour ses descendants. `letter-spacing` est
+résolu de la même façon puis hérité comme une longueur absolue.
 
 Les valeurs sont volontairement typées (`Display`, `Color`, `Edges`,
 `FontWeight`) plutôt que conservées sous forme de chaînes. Cela prépare la
@@ -647,7 +652,7 @@ disposition et évite de reporter le parsing des valeurs à l'étage suivant.
 
 ```rust
 pub struct TextEngine { /* backend bitmap ou TrueType */ }
-pub struct TextStyle { font_size: f32 }
+pub struct TextStyle { font_size: f32, line_height: f32, letter_spacing: f32 }
 pub struct LineMetrics { ascent: f32, descent: f32, line_gap: f32 }
 pub struct GlyphBitmap { width: usize, height: usize, left: i32, top: i32, coverage: Vec<u8> }
 ```
@@ -694,7 +699,7 @@ pub struct DisplayList {
 
 pub enum DisplayItem {
     FillRect { rect: Rect, color: Color, clip: Option<Rect> },
-    Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, clip: Option<Rect> },
+    Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, letter_spacing: f32, clip: Option<Rect> },
     Image { rect: Rect, image: ImageData, clip: Option<Rect> },
 }
 ```

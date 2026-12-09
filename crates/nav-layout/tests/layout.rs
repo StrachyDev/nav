@@ -4234,3 +4234,80 @@ fn adjacent_left_floats_use_the_remaining_inline_space() {
     assert_eq!(first_box.content().x, 0.0);
     assert_eq!(second_box.content().x, 60.0);
 }
+
+#[test]
+fn letter_spacing_widens_measured_text_runs() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:16px;letter-spacing:5px")],
+    );
+    let word = text(&mut document, paragraph, "ab");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let word_box = find_box_for_node(&layout, word).expect("text box");
+    let expected = layout.text_engine().text_width(
+        "ab",
+        nav_text::TextStyle::new(16.0).with_letter_spacing(5.0),
+    );
+
+    assert!((word_box.content().width - expected).abs() < 0.01);
+    assert!(word_box.content().width > 19.2);
+}
+
+#[test]
+fn text_transform_changes_measured_and_stored_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:16px;text-transform:uppercase")],
+    );
+    let word = text(&mut document, paragraph, "hello");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let word_box = find_box_for_node(&layout, word).expect("text box");
+    let expected = layout
+        .text_engine()
+        .text_width("HELLO", nav_text::TextStyle::new(16.0));
+
+    assert_eq!(word_box.text(), Some("HELLO"));
+    assert!((word_box.content().width - expected).abs() < 0.01);
+}
+
+#[test]
+fn outline_does_not_affect_layout() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "height:20px;outline:10px solid #ff0000;outline-offset:8px",
+        )],
+    );
+    let second = element(&mut document, body, "div", &[("style", "height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+
+    assert_eq!(first_box.content().height, 20.0);
+    assert_eq!(second_box.content().y, first_box.content().y + 20.0);
+}

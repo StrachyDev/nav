@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_engine::{
-    Clear, Color, ComputedStyle, Display, Document, Edges, FloatSide, FontWeight, LineHeight,
-    MarginValue, Margins, NodeData, NodeId, StyleTree,
+    BorderStyle, Clear, Color, ComputedStyle, Display, Document, Edges, FloatSide, FontWeight,
+    LineHeight, MarginValue, Margins, NodeData, NodeId, StyleTree, TextDecoration, TextTransform,
 };
 
 /// Renders the computed style of every element as indented plain text.
@@ -62,6 +62,18 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
     output.push_str(&format_color(style.background_color));
 
     output.push_str(&format!("; font-size: {}px", style.font_size));
+    output.push_str(&format!("; letter-spacing: {}px", style.letter_spacing));
+
+    output.push_str("; text-transform: ");
+    output.push_str(match style.text_transform {
+        TextTransform::None => "none",
+        TextTransform::Uppercase => "uppercase",
+        TextTransform::Lowercase => "lowercase",
+        TextTransform::Capitalize => "capitalize",
+    });
+
+    output.push_str("; text-decoration: ");
+    output.push_str(&format_text_decoration(style.text_decoration));
 
     output.push_str("; float: ");
     output.push_str(match style.float {
@@ -95,6 +107,33 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
 
     output.push_str("; padding: ");
     output.push_str(&format_edges(style.padding));
+
+    if style.outline_style == BorderStyle::Solid {
+        output.push_str(&format!(
+            "; outline: {}px solid {} offset {}px",
+            style.outline_width,
+            format_color(style.outline_color),
+            style.outline_offset
+        ));
+    }
+}
+
+fn format_text_decoration(decoration: TextDecoration) -> String {
+    let mut parts = Vec::new();
+    if decoration.underline {
+        parts.push("underline");
+    }
+    if decoration.overline {
+        parts.push("overline");
+    }
+    if decoration.line_through {
+        parts.push("line-through");
+    }
+    if parts.is_empty() {
+        "none".to_owned()
+    } else {
+        parts.join(" ")
+    }
 }
 
 fn format_margins(margins: Margins) -> String {

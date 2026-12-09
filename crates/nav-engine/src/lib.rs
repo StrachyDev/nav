@@ -11,11 +11,12 @@
 mod page;
 mod source;
 
-pub use nav_css::{Clear, FloatSide};
 pub use nav_css::{
-    Color, ComputedStyle, Dimension, Display, Edges, FontWeight, LineHeight, MarginValue, Margins,
-    ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree,
+    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontWeight, LineHeight,
+    MarginValue, Margins, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree, TextDecoration,
+    TextTransform,
 };
+pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect};

@@ -53,15 +53,17 @@ fn dump(list: &DisplayList) -> String {
                 color,
                 font_size,
                 line_height,
+                letter_spacing,
                 clip,
             } => {
                 output.push_str(&format!(
-                    "text at=({}, {}) text={text:?} color={} font-size={} line-height={} clip={}\n",
+                    "text at=({}, {}) text={text:?} color={} font-size={} line-height={} letter-spacing={} clip={}\n",
                     number(*x),
                     number(*y),
                     format_color(*color),
                     number(*font_size),
                     number(*line_height),
+                    number(*letter_spacing),
                     format_clip(*clip)
                 ));
             }

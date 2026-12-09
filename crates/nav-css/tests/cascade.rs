@@ -6,8 +6,8 @@ use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Clear, Color, ComputedStyle,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight, GradientDirection,
     GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow,
-    Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree, TextAlign, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree, TextAlign, TextDecoration,
+    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -2507,4 +2507,76 @@ fn layered_custom_properties_keep_inherited_values() {
     assert_eq!(margin.right.px(), 20.0);
     assert_eq!(margin.bottom.px(), 3.0);
     assert_eq!(margin.left.px(), 10.0);
+}
+
+#[test]
+fn resolves_letter_spacing_against_the_computed_font_size() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("class", "root")]);
+    let body = element(&mut document, html, "body", &[]);
+    let child = element(&mut document, body, "div", &[("class", "child")]);
+    let sheets = [StyleSheet::parse(
+        ".root { font-size: 20px; letter-spacing: 0.1em; } \
+         .child { font-size: 10px; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, html).letter_spacing, 2.0);
+    // The computed length is inherited unchanged, even through a font-size change.
+    assert_eq!(style(&tree, child).letter_spacing, 2.0);
+}
+
+#[test]
+fn parses_text_transform_and_inherits_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[("class", "upper")]);
+    let child = element(&mut document, body, "span", &[]);
+    let sheets = [StyleSheet::parse(".upper { text-transform: uppercase; }")];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, body).text_transform, TextTransform::Uppercase);
+    assert_eq!(style(&tree, child).text_transform, TextTransform::Uppercase);
+}
+
+#[test]
+fn parses_combined_text_decoration_without_inheriting_it() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let parent = element(&mut document, body, "div", &[("class", "decorated")]);
+    let child = element(&mut document, parent, "span", &[]);
+    let sheets = [StyleSheet::parse(
+        ".decorated { text-decoration: underline line-through #ff0000; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let decoration = style(&tree, parent).text_decoration;
+    assert!(decoration.underline);
+    assert!(decoration.line_through);
+    assert!(!decoration.overline);
+    assert_eq!(style(&tree, child).text_decoration, TextDecoration::NONE);
+}
+
+#[test]
+fn parses_outline_shorthand_and_offset() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let outlined = element(&mut document, body, "div", &[("class", "outlined")]);
+    let sheets = [StyleSheet::parse(
+        ".outlined { outline: 3px solid #ffffff; outline-offset: 4px; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let outline = style(&tree, outlined);
+    assert_eq!(outline.outline_width, 3.0);
+    assert_eq!(outline.outline_style, BorderStyle::Solid);
+    assert_eq!(outline.outline_color, Color::rgb(255, 255, 255));
+    assert_eq!(outline.outline_offset, 4.0);
 }
