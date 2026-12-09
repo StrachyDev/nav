@@ -32,8 +32,8 @@ pub use style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FontWeight, GradientDirection,
     GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
-    MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace,
+    MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position, TextAlign,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

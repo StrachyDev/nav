@@ -187,7 +187,7 @@ Responsabilité actuelle :
   (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci
   `background` pour une couleur unie ou un dégradé,
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
-  `max-height` en px ou `vh`, `line-height`, `width`,
+  `min-height`/`max-height` en px ou `vh`, `line-height`, `width`,
   `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
   `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
   `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
@@ -292,6 +292,8 @@ Responsabilité actuelle :
 - modèle `content-box` par défaut et `border-box` via `box-sizing` ;
 - contraintes `min-width`/`max-width` en px ou pourcentage, appliquées après
   `box-sizing`, avec priorité à `min-width` en cas de conflit ;
+- `min-height`/`max-height` en px ou `vh` sur les blocs, appliqués à la hauteur
+  de contenu avec priorité à `min-height` en cas de conflit ;
 - `display: inline-block` : boîte atomique au niveau inline, contenu disposé
   comme un conteneur bloc, largeur explicite ou approximation shrink-to-fit
   bornée à l'espace disponible ;

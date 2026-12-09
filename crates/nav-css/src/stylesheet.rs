@@ -16,8 +16,8 @@ use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight,
     GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeightSpec,
-    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position, TextAlign,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position,
+    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -895,6 +895,8 @@ fn parse_declaration(
         vec![Declaration::MaxWidth(parse_max_width(input)?)]
     } else if name.eq_ignore_ascii_case("max-height") {
         vec![Declaration::MaxHeight(parse_max_height(input)?)]
+    } else if name.eq_ignore_ascii_case("min-height") {
+        vec![Declaration::MinHeight(parse_min_height(input)?)]
     } else if name.eq_ignore_ascii_case("grid-template-columns") {
         vec![Declaration::GridTemplateColumns(parse_grid_template(
             input,
@@ -1793,6 +1795,36 @@ fn parse_max_height(input: &mut Parser<'_>) -> Result<MaxHeight, ParseError<()>>
             Ok(MaxHeight::Vh(*value))
         }
         Token::Number { value, .. } if *value == 0.0 => Ok(MaxHeight::Px(0.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_min_height(input: &mut Parser<'_>) -> Result<MinHeight, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        return Ok(MinHeight::Auto);
+    }
+    if let Ok(value) = input.try_parse(parse_math_px) {
+        return if value >= 0.0 {
+            Ok(MinHeight::Px(value))
+        } else {
+            Err(ParseError::unexpected_token())
+        };
+    }
+    match input.next()? {
+        Token::Dimension { value, unit, .. }
+            if *value >= 0.0 && unit.eq_ignore_ascii_case("px") =>
+        {
+            Ok(MinHeight::Px(*value))
+        }
+        Token::Dimension { value, unit, .. }
+            if *value >= 0.0 && unit.eq_ignore_ascii_case("vh") =>
+        {
+            Ok(MinHeight::Vh(*value))
+        }
+        Token::Number { value, .. } if *value == 0.0 => Ok(MinHeight::Px(0.0)),
         _ => Err(ParseError::unexpected_token()),
     }
 }

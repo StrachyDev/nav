@@ -3762,3 +3762,65 @@ fn definite_parent_height_keeps_last_child_bottom_margin_inside() {
     assert_eq!(parent_box.content().height, 40.0);
     assert_eq!(sibling_box.content().y, 40.0);
 }
+
+#[test]
+fn applies_min_and_max_height_to_block_boxes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let minimum = element(&mut document, body, "div", &[("style", "min-height:40px")]);
+    let maximum = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:200px;max-height:100px")],
+    );
+    let wins = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:40px;max-height:100px;min-height:80px")],
+    );
+    let viewport = element(&mut document, body, "div", &[("style", "min-height:50vh")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_viewport_and_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        400.0,
+        &HashMap::new(),
+        Arc::new(TextEngine::bitmap()),
+    );
+
+    assert_eq!(
+        find_box_for_node(&layout, minimum)
+            .expect("minimum box")
+            .content()
+            .height,
+        40.0
+    );
+    assert_eq!(
+        find_box_for_node(&layout, maximum)
+            .expect("maximum box")
+            .content()
+            .height,
+        100.0
+    );
+    // `min-height` wins over `max-height`.
+    assert_eq!(
+        find_box_for_node(&layout, wins)
+            .expect("wins box")
+            .content()
+            .height,
+        80.0
+    );
+    assert_eq!(
+        find_box_for_node(&layout, viewport)
+            .expect("viewport box")
+            .content()
+            .height,
+        200.0
+    );
+}

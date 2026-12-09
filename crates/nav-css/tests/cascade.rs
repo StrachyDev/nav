@@ -5,8 +5,8 @@
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
     Display, Edges, FlexDirection, FlexWrap, FontWeight, GradientDirection, GridAutoFlow,
-    JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, Overflow, Position, StyleSheet,
-    StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow, Position,
+    StyleSheet, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
     stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
@@ -530,6 +530,30 @@ fn parses_max_height_viewport_units() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, image).max_height, MaxHeight::Vh(75.0));
+}
+
+#[test]
+fn parses_min_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let pixels = element(&mut document, body, "div", &[("id", "pixels")]);
+    let viewport = element(&mut document, body, "div", &[("id", "viewport")]);
+    let auto = element(&mut document, body, "div", &[("id", "auto")]);
+    let invalid = element(&mut document, body, "div", &[("id", "invalid")]);
+    let sheets = [StyleSheet::parse(
+        "#pixels { min-height: 40px; } \
+         #viewport { min-height: 50vh; } \
+         #auto { min-height: 10px; min-height: auto; } \
+         #invalid { min-height: -1px; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, pixels).min_height, MinHeight::Px(40.0));
+    assert_eq!(style(&tree, viewport).min_height, MinHeight::Vh(50.0));
+    assert_eq!(style(&tree, auto).min_height, MinHeight::Auto);
+    assert_eq!(style(&tree, invalid).min_height, MinHeight::Auto);
 }
 
 #[test]

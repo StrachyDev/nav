@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, Overflow, Position, StyleTree,
-    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight, Overflow, Position,
+    StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -917,6 +917,22 @@ fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
     height.max(0.0)
 }
 
+/// Applies `max-height` then `min-height`, as CSS resolves the minimum last.
+fn apply_height_limits(style: &ComputedStyle, height: f32, viewport_height: f32) -> f32 {
+    let mut height = height.max(0.0);
+    match style.max_height {
+        MaxHeight::None => {}
+        MaxHeight::Px(limit) => height = height.min(limit),
+        MaxHeight::Vh(percent) => height = height.min(viewport_height * percent / 100.0),
+    }
+    match style.min_height {
+        MinHeight::Auto => {}
+        MinHeight::Px(limit) => height = height.max(limit),
+        MinHeight::Vh(percent) => height = height.max(viewport_height * percent / 100.0),
+    }
+    height
+}
+
 /// A tree of laid-out boxes.
 #[derive(Debug)]
 pub struct LayoutTree {
@@ -1489,7 +1505,11 @@ impl LayoutTree {
 
         let b = &mut self.boxes[box_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
-        let height = resolve_block_height(&b.style, auto_height);
+        let height = apply_height_limits(
+            &b.style,
+            resolve_block_height(&b.style, auto_height),
+            self.viewport_height,
+        );
         b.content.height = height;
         b.children = laid_out;
         let static_x = b.content.x;
