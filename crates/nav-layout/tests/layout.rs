@@ -908,6 +908,35 @@ fn collects_horizontal_scroll_snap_points_from_aligned_children() {
 }
 
 #[test]
+fn hidden_overflow_is_clipped_but_is_not_a_scroll_container() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let clipped = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;height:20px;overflow-x:hidden")],
+    );
+    element(
+        &mut document,
+        clipped,
+        "div",
+        &[("style", "width:200px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+    assert!(
+        !layout
+            .scrollable_areas()
+            .iter()
+            .any(|area| area.node == clipped)
+    );
+}
+
+#[test]
 fn images_participate_in_line_height() {
     let mut document = Document::new();
     let root = document.root();

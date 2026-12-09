@@ -1139,7 +1139,10 @@ impl LayoutTree {
         self.boxes
             .iter()
             .filter_map(|box_| {
-                if box_.overflow_x() == nav_css::Overflow::Visible {
+                if box_.overflow_x() == nav_css::Overflow::Visible
+                    || (box_.overflow_x() == nav_css::Overflow::Hidden
+                        && box_.style.scroll_snap_type == ScrollSnapType::None)
+                {
                     return None;
                 }
                 let node = box_.node()?;
@@ -1448,6 +1451,8 @@ impl LayoutTree {
 
     fn layout_block_children(&mut self, box_id: BoxId) {
         let children = self.boxes[box_id.index()].children.clone();
+        // Floats are scoped to this block formatting context. Keep exclusions
+        // from ancestor contexts visible, then discard local floats at end.
         let inherited_float_count = self.float_exclusions.len();
         let content_x = self.boxes[box_id.index()].content.x;
         let content_y = self.boxes[box_id.index()].content.y;
@@ -1570,6 +1575,9 @@ impl LayoutTree {
                 }
                 laid_out.push(child);
             }
+            // Floats may affect their own block's following inline content and
+            // clearance, but must not leak into unrelated sibling blocks.
+            self.float_exclusions.truncate(inherited_float_count);
             if !inline_run.is_empty() {
                 let (fragments, end_y) = self.layout_inline_children(
                     inline_run,
@@ -1613,7 +1621,6 @@ impl LayoutTree {
         let static_x = b.content.x;
         let static_y = content_y;
         self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
-        self.float_exclusions.truncate(inherited_float_count);
     }
 
     fn clearance_y(&self, clear: Clear, y: f32) -> f32 {

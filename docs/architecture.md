@@ -389,7 +389,7 @@ Responsabilité actuelle :
   pour ce même viewport ;
 - peinture des bordures `solid` sur les quatre côtés ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
-- calcul des positions de snap horizontales pour `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start | center | end` sur enfants directs des conteneurs scrollables ; le viewer applique le snap après le geste ;
+- calcul des positions de snap horizontales pour `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start | center | end` sur enfants directs des conteneurs scrollables ; le viewer réutilise le layout courant pour le hit-test et avance au prochain point dans le sens du geste pour `mandatory` ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`
   (TrueType par défaut, bitmap 5x7 pour les tests), repositionnés sur la ligne
   de base avec un demi-interligne dérivé de `line-height` ;

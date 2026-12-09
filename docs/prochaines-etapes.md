@@ -282,7 +282,8 @@ Fait :
   `user-select`. La feuille ne contient pas de `@media`.
 - `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start |
   center | end` : points d'accroche horizontaux sur enfants directs dans les
-  zones scrollables ; le viewer cale les offsets après le geste et la CLI
+  zones scrollables ; le viewer réutilise le layout courant pour le hit-test et
+  avance au prochain point dans le sens du geste pour `mandatory`; la CLI
   applique le point le plus proche à `--scroll-x` ; la proximité est un seuil
   fixe de 24 px dans ce MVP.
 

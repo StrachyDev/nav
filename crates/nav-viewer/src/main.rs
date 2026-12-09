@@ -218,44 +218,52 @@ impl ApplicationHandler for ViewerApp {
                     delta_x
                 };
                 if horizontal_delta.abs() > 0.0 {
-                    if let Some(window) = &self.window {
-                        let size = window.inner_size();
-                        let point_y = self.cursor.1 + self.scroll_y;
-                        let area = self
-                            .page
-                            .scrollable_areas(size.width as f32, size.height as f32)
-                            .into_iter()
-                            .filter(|area| {
-                                self.cursor.0 >= area.rect.x
-                                    && self.cursor.0 < area.rect.x + area.rect.width
-                                    && point_y >= area.rect.y
-                                    && point_y < area.rect.y + area.rect.height
-                                    && area.max_scroll_x > 0.0
-                            })
-                            .min_by(|a, b| {
-                                (a.rect.width * a.rect.height)
-                                    .total_cmp(&(b.rect.width * b.rect.height))
-                            });
-                        if let Some(area) = area {
-                            let offset = self.scroll_x.entry(area.node).or_default();
-                            let next = (*offset + horizontal_delta).clamp(0.0, area.max_scroll_x);
-                            *offset = match area.snap_type {
-                                nav_engine::ScrollSnapType::XMandatory => area
-                                    .snap_points
-                                    .iter()
-                                    .copied()
-                                    .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
-                                    .unwrap_or(next),
-                                nav_engine::ScrollSnapType::XProximity => area
-                                    .snap_points
-                                    .iter()
-                                    .copied()
-                                    .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
-                                    .filter(|snap| (snap - next).abs() <= 24.0)
-                                    .unwrap_or(next),
-                                _ => next,
-                            };
-                        }
+                    let point_y = self.cursor.1 + self.scroll_y;
+                    let area = self
+                        .layout
+                        .as_ref()
+                        .map(LayoutTree::scrollable_areas)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|area| {
+                            self.cursor.0 >= area.rect.x
+                                && self.cursor.0 < area.rect.x + area.rect.width
+                                && point_y >= area.rect.y
+                                && point_y < area.rect.y + area.rect.height
+                                && area.max_scroll_x > 0.0
+                        })
+                        .min_by(|a, b| {
+                            (a.rect.width * a.rect.height)
+                                .total_cmp(&(b.rect.width * b.rect.height))
+                        });
+                    if let Some(area) = area {
+                        let offset = self.scroll_x.entry(area.node).or_default();
+                        let next = (*offset + horizontal_delta).clamp(0.0, area.max_scroll_x);
+                        *offset = match area.snap_type {
+                            nav_engine::ScrollSnapType::XMandatory => {
+                                let directional =
+                                    area.snap_points.iter().copied().filter(|point| {
+                                        if horizontal_delta > 0.0 {
+                                            *point > *offset + 0.5
+                                        } else {
+                                            *point < *offset - 0.5
+                                        }
+                                    });
+                                if horizontal_delta > 0.0 {
+                                    directional.min_by(f32::total_cmp).unwrap_or(next)
+                                } else {
+                                    directional.max_by(f32::total_cmp).unwrap_or(next)
+                                }
+                            }
+                            nav_engine::ScrollSnapType::XProximity => area
+                                .snap_points
+                                .iter()
+                                .copied()
+                                .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
+                                .filter(|snap| (snap - next).abs() <= 24.0)
+                                .unwrap_or(next),
+                            _ => next,
+                        };
                     }
                 } else {
                     self.scroll_y = (self.scroll_y + delta_y).max(0.0);

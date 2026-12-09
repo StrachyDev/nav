@@ -34,6 +34,11 @@ quand `kernel.perf_event_paranoid` vaut `2`. Utiliser temporairement
 capabilities `CAP_PERFMON`/`CAP_SYS_ADMIN`. `perf stat` reste souvent utilisable
 sans ce réglage.
 
+Le viewer réutilise le `LayoutTree` courant pour repérer la zone sous le
+pointeur pendant le défilement horizontal. Le snap `mandatory` avance vers le
+point suivant dans le sens du geste, y compris pour les petites impulsions de
+molette ; cela évite le retour immédiat au point le plus proche.
+
 ## Étage par étage
 
 ### 1. Chargement et parsing HTML
