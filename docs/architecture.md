@@ -302,8 +302,8 @@ Responsabilité actuelle :
   automatique, les espaces blancs isolés ne deviennent pas des items, et les
   lignes sont étirées transversalement comme avec `align-content: stretch` ;
 - conteneurs `display: grid` : `grid-template-columns` et
-  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
-  `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` et `minmax(min, max)` (le
+  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr`, `auto` ou
+  expressions `calc()`/`min()`/`max()`/`clamp()`, `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` et `minmax(min, max)` (le
   minimum est réservé), `grid-template-areas` avec placement par nom via
   `grid-area` et le raccourci `grid-area` par lignes ; les items sont placés
   automatiquement ligne par ligne, `grid-column`/`grid-row` peuvent demander

@@ -3325,6 +3325,34 @@ fn honors_minmax_column_minimum() {
 }
 
 #[test]
+fn resolves_math_lengths_in_grid_columns() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:minmax(min(100%, 200px), 1fr) 1fr",
+        )],
+    );
+    let first = element(&mut document, grid, "div", &[]);
+    let second = element(&mut document, grid, "div", &[]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // min(100%, 200px) resolves to 200px, then leftover space splits by `fr`.
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    assert!((first_box.content().width - 250.0).abs() < 0.01);
+    assert!((second_box.content().width - 50.0).abs() < 0.01);
+}
+
+#[test]
 fn places_items_in_named_grid_areas() {
     let mut document = Document::new();
     let root = document.root();

@@ -113,8 +113,9 @@ Fait :
   enfant, frère adjacent et frère suivant, spécificité de l'argument le plus
   spécifique ;
 - grid minimal : conteneurs `display: grid`, `grid-template-columns` et
-  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr` et `auto`,
-  `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)` (compte calculé sur la
+  `grid-template-rows` avec des pistes en `px`, pourcentages, `fr`, `auto` ou
+  expressions `calc()`/`min()`/`max()`/`clamp()`, `repeat(n, …)`,
+  `repeat(auto-fill/auto-fit, …)` (compte calculé sur la
   dimension du conteneur), `minmax(min, max)` avec minimum réservé,
   `grid-column`/`grid-row` avec `span N`, numéros de ligne explicites (y
   compris négatifs comme `1 / -1`) et paires `début / fin`, le raccourci

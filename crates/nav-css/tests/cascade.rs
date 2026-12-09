@@ -2050,6 +2050,53 @@ fn parses_grid_template_areas() {
 }
 
 #[test]
+fn parses_math_lengths_in_grid_tracks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let math = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template-columns:minmax(min(100%, 300px), 1fr) clamp(250px, 27%, 450px) calc(50% - 10px)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let tracks = &style(&tree, math).grid_template_columns;
+    assert_eq!(tracks.len(), 3);
+
+    match &tracks[0] {
+        TrackSize::MinMax {
+            min: TrackBreadth::Length(min),
+            max: TrackBreadth::Fr(1.0),
+        } => {
+            assert_eq!(min.resolve(400.0), Some(300.0));
+            assert_eq!(min.resolve(200.0), Some(200.0));
+        }
+        other => panic!("unexpected first track: {other:?}"),
+    }
+
+    match &tracks[1] {
+        TrackSize::Length(value) => {
+            let resolved = value.resolve(1000.0).expect("definite clamp");
+            assert!((resolved - 270.0).abs() < 0.01);
+        }
+        other => panic!("unexpected second track: {other:?}"),
+    }
+
+    match &tracks[2] {
+        TrackSize::Length(value) => {
+            let resolved = value.resolve(100.0).expect("definite calc");
+            assert!((resolved - 40.0).abs() < 0.01);
+        }
+        other => panic!("unexpected third track: {other:?}"),
+    }
+}
+
+#[test]
 fn parses_auto_repeat_and_minmax_tracks() {
     let mut document = Document::new();
     let root = document.root();
@@ -2121,6 +2168,40 @@ fn resolves_rem_units_in_grid_templates() {
         computed.grid_template_columns,
         vec![TrackSize::Px(32.0), TrackSize::Px(32.0), TrackSize::Fr(1.0)]
     );
+}
+
+#[test]
+fn resolves_math_functions_inside_grid_tracks_via_var() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "--w:120px;grid-template-columns:repeat(auto-fill, minmax(min(100%, var(--w)), 1fr))",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, grid);
+
+    let [TrackSize::Repeat { tracks, .. }] = computed.grid_template_columns.as_slice() else {
+        panic!("unexpected tracks: {:?}", computed.grid_template_columns);
+    };
+    let [
+        TrackSize::MinMax {
+            min: TrackBreadth::Length(min),
+            max: TrackBreadth::Fr(1.0),
+        },
+    ] = tracks.as_slice()
+    else {
+        panic!("unexpected repeated tracks: {tracks:?}");
+    };
+    assert_eq!(min.resolve(400.0), Some(120.0));
+    assert_eq!(min.resolve(80.0), Some(80.0));
 }
 
 #[test]

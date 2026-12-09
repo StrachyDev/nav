@@ -1909,6 +1909,9 @@ fn parse_grid_track_size(input: &mut Parser<'_>) -> Result<TrackSize, ParseError
 }
 
 fn parse_grid_track_breadth(input: &mut Parser<'_>) -> Result<TrackBreadth, ParseError<()>> {
+    if let Ok(value) = input.try_parse(parse_math) {
+        return Ok(TrackBreadth::Length(value.into_dimension()?));
+    }
     match input.next()? {
         Token::Number { value, .. } if *value == 0.0 => Ok(TrackBreadth::Px(0.0)),
         Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => {

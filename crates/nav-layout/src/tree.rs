@@ -297,6 +297,7 @@ fn breadth_extent(breadth: TrackBreadth, available: f32) -> Option<f32> {
     match breadth {
         TrackBreadth::Px(value) => Some(value.max(0.0)),
         TrackBreadth::Percent(percent) => Some((available * percent / 100.0).max(0.0)),
+        TrackBreadth::Length(dimension) => dimension.resolve(available).map(|value| value.max(0.0)),
         TrackBreadth::Fr(_) | TrackBreadth::Auto => None,
     }
 }
@@ -309,6 +310,7 @@ fn repeat_extent(track: &TrackSize, available: f32) -> Option<f32> {
     match track {
         TrackSize::Px(value) => Some(value.max(0.0)),
         TrackSize::Percent(percent) => Some((available * percent / 100.0).max(0.0)),
+        TrackSize::Length(dimension) => dimension.resolve(available).map(|value| value.max(0.0)),
         TrackSize::Fr(_) | TrackSize::Auto => None,
         TrackSize::MinMax { min, max } => {
             breadth_extent(*max, available).or_else(|| breadth_extent(*min, available))
@@ -375,6 +377,7 @@ fn column_base_and_weight(track: &TrackSize, available: f32) -> (f32, f32) {
     match track {
         TrackSize::Px(value) => (value.max(0.0), 0.0),
         TrackSize::Percent(percent) => ((available * percent / 100.0).max(0.0), 0.0),
+        TrackSize::Length(dimension) => (dimension.resolve(available).unwrap_or(0.0).max(0.0), 0.0),
         TrackSize::Fr(factor) => (0.0, factor.max(0.0)),
         TrackSize::Auto => (0.0, 1.0),
         TrackSize::MinMax { min, max } => {
@@ -384,6 +387,10 @@ fn column_base_and_weight(track: &TrackSize, available: f32) -> (f32, f32) {
                 TrackBreadth::Percent(percent) => {
                     (base.max((available * percent / 100.0).max(0.0)), 0.0)
                 }
+                TrackBreadth::Length(dimension) => (
+                    base.max(dimension.resolve(available).unwrap_or(0.0).max(0.0)),
+                    0.0,
+                ),
                 TrackBreadth::Fr(factor) => (base, factor.max(0.0)),
                 TrackBreadth::Auto => (base, 1.0),
             }
@@ -400,6 +407,7 @@ fn row_base_and_fr(track: &TrackSize, available: f32) -> (f32, f32) {
     match track {
         TrackSize::Px(value) => (value.max(0.0), 0.0),
         TrackSize::Percent(percent) => ((available * percent / 100.0).max(0.0), 0.0),
+        TrackSize::Length(dimension) => (dimension.resolve(available).unwrap_or(0.0).max(0.0), 0.0),
         TrackSize::Fr(factor) => (0.0, factor.max(0.0)),
         TrackSize::Auto => (0.0, 0.0),
         TrackSize::MinMax { min, max } => {
@@ -409,6 +417,10 @@ fn row_base_and_fr(track: &TrackSize, available: f32) -> (f32, f32) {
                 TrackBreadth::Percent(percent) => {
                     (base.max((available * percent / 100.0).max(0.0)), 0.0)
                 }
+                TrackBreadth::Length(dimension) => (
+                    base.max(dimension.resolve(available).unwrap_or(0.0).max(0.0)),
+                    0.0,
+                ),
                 TrackBreadth::Fr(factor) => (base, factor.max(0.0)),
                 TrackBreadth::Auto => (base, 0.0),
             }

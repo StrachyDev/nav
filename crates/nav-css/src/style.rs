@@ -100,6 +100,9 @@ pub enum TrackBreadth {
     Fr(f32),
     /// A content-sized track. Treated as one free-space share for columns.
     Auto,
+    /// A `calc()`, `min()`, `max()` or `clamp()` length, resolved during
+    /// layout against the grid container's size.
+    Length(Dimension),
 }
 
 impl TrackBreadth {
@@ -109,6 +112,7 @@ impl TrackBreadth {
             Self::Percent(value) => TrackSize::Percent(value),
             Self::Fr(value) => TrackSize::Fr(value),
             Self::Auto => TrackSize::Auto,
+            Self::Length(dimension) => TrackSize::Length(dimension),
         }
     }
 }
@@ -124,6 +128,9 @@ pub enum TrackSize {
     Fr(f32),
     /// A content-sized track. Treated as one free-space share for columns.
     Auto,
+    /// A `calc()`, `min()`, `max()` or `clamp()` length, resolved during
+    /// layout against the grid container's size.
+    Length(Dimension),
     /// A track with an explicit minimum and maximum.
     MinMax {
         min: TrackBreadth,
