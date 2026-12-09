@@ -3261,6 +3261,70 @@ fn spans_the_whole_grid_with_negative_lines() {
 }
 
 #[test]
+fn fills_columns_with_auto_repeat() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:320px;grid-template-columns:repeat(auto-fill, minmax(100px, 1fr))",
+        )],
+    );
+    let mut cells = Vec::new();
+    for value in ["a", "b", "c"] {
+        let cell = element(&mut document, grid, "div", &[]);
+        text(&mut document, cell, value);
+        cells.push(cell);
+    }
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // 320px fits three 100px columns; `1fr` stretches each to 106.67px.
+    let boxes: Vec<_> = cells
+        .iter()
+        .map(|&cell| find_box_for_node(&layout, cell).expect("cell box"))
+        .collect();
+    assert!((boxes[0].content().width - 320.0 / 3.0).abs() < 0.01);
+    assert!((boxes[1].content().x - 320.0 / 3.0).abs() < 0.01);
+    assert!((boxes[2].content().x - 2.0 * 320.0 / 3.0).abs() < 0.01);
+    assert_eq!(boxes[0].content().y, boxes[1].content().y);
+}
+
+#[test]
+fn honors_minmax_column_minimum() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:400px;grid-template-columns:minmax(250px, 1fr) 1fr",
+        )],
+    );
+    let first = element(&mut document, grid, "div", &[]);
+    let second = element(&mut document, grid, "div", &[]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // The 250px minimum is reserved, then leftover space splits by `fr`.
+    let first_box = find_box_for_node(&layout, first).expect("first box");
+    let second_box = find_box_for_node(&layout, second).expect("second box");
+    assert!((first_box.content().width - 325.0).abs() < 0.01);
+    assert!((second_box.content().width - 75.0).abs() < 0.01);
+}
+
+#[test]
 fn distributes_fractional_grid_rows_in_a_definite_height() {
     let mut document = Document::new();
     let root = document.root();

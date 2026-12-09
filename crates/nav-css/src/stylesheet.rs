@@ -16,7 +16,7 @@ use crate::style::{
     AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
     Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight, GridPlacement,
     JustifyContent, LineHeightSpec, MarginValue, Margins, MathOp, MaxHeight, Overflow, Position,
-    TextAlign, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -1817,12 +1817,14 @@ fn parse_grid_track_list(
             .try_parse(|input| input.expect_function_matching("repeat"))
             .is_ok()
         {
-            let (count, repeated) = input.parse_nested_block(|input| {
-                let count = match input.next()? {
+            let (count, auto_fit, repeated) = input.parse_nested_block(|input| {
+                let (count, auto_fit) = match input.next()? {
                     Token::Number {
                         int_value: Some(count),
                         ..
-                    } if *count >= 1 => *count as usize,
+                    } if *count >= 1 => (Some(*count as usize), false),
+                    Token::Ident(name) if name.eq_ignore_ascii_case("auto-fill") => (None, false),
+                    Token::Ident(name) if name.eq_ignore_ascii_case("auto-fit") => (None, true),
                     _ => return Err(ParseError::unexpected_token()),
                 };
                 input.expect_comma()?;
@@ -1831,15 +1833,38 @@ fn parse_grid_track_list(
                 if repeated.is_empty() {
                     return Err(ParseError::unexpected_token());
                 }
-                Ok((count, repeated))
+                Ok((count, auto_fit, repeated))
             })?;
-            let added = count
-                .checked_mul(repeated.len())
-                .filter(|added| added + tracks.len() <= MAX_GRID_TRACKS)
-                .ok_or_else(ParseError::unexpected_token)?;
-            tracks.reserve(added);
-            for _ in 0..count {
-                tracks.extend(repeated.iter().copied());
+            if repeated
+                .iter()
+                .any(|track| matches!(track, TrackSize::Repeat { .. }))
+            {
+                return Err(ParseError::unexpected_token());
+            }
+            match count {
+                Some(count) => {
+                    let added = count
+                        .checked_mul(repeated.len())
+                        .filter(|added| added + tracks.len() <= MAX_GRID_TRACKS)
+                        .ok_or_else(ParseError::unexpected_token)?;
+                    tracks.reserve(added);
+                    for _ in 0..count {
+                        tracks.extend(repeated.iter().cloned());
+                    }
+                }
+                None => {
+                    if tracks
+                        .iter()
+                        .any(|track| matches!(track, TrackSize::Repeat { .. }))
+                        || tracks.len() >= MAX_GRID_TRACKS
+                    {
+                        return Err(ParseError::unexpected_token());
+                    }
+                    tracks.push(TrackSize::Repeat {
+                        auto_fit,
+                        tracks: repeated,
+                    });
+                }
             }
         } else {
             if tracks.len() == MAX_GRID_TRACKS {
@@ -1857,47 +1882,42 @@ fn parse_grid_track_size(input: &mut Parser<'_>) -> Result<TrackSize, ParseError
         .is_ok()
     {
         return input.parse_nested_block(|input| {
-            parse_zero_track_minimum(input)?;
+            let min = parse_grid_track_breadth(input)?;
+            if matches!(min, TrackBreadth::Fr(_)) {
+                return Err(ParseError::unexpected_token());
+            }
             input.expect_comma()?;
-            let size = parse_grid_track_value(input)?;
+            let max = parse_grid_track_breadth(input)?;
             input.expect_exhausted()?;
-            Ok(size)
+            // `minmax(0, …)` is equivalent to the maximum for our track model.
+            Ok(
+                if matches!(min, TrackBreadth::Px(0.0) | TrackBreadth::Percent(0.0)) {
+                    max.into_track_size()
+                } else {
+                    TrackSize::MinMax { min, max }
+                },
+            )
         });
     }
-    parse_grid_track_value(input)
+    Ok(parse_grid_track_breadth(input)?.into_track_size())
 }
 
-/// Accepts only a zero minimum in `minmax()`, as used by `minmax(0, 1fr)`.
-fn parse_zero_track_minimum(input: &mut Parser<'_>) -> Result<(), ParseError<()>> {
+fn parse_grid_track_breadth(input: &mut Parser<'_>) -> Result<TrackBreadth, ParseError<()>> {
     match input.next()? {
-        Token::Number { value, .. } if *value == 0.0 => Ok(()),
-        Token::Dimension { value, unit, .. }
-            if *value == 0.0
-                && (unit.eq_ignore_ascii_case("px") || unit.eq_ignore_ascii_case("percent")) =>
-        {
-            Ok(())
-        }
-        Token::Percentage { unit_value, .. } if *unit_value == 0.0 => Ok(()),
-        _ => Err(ParseError::unexpected_token()),
-    }
-}
-
-fn parse_grid_track_value(input: &mut Parser<'_>) -> Result<TrackSize, ParseError<()>> {
-    match input.next()? {
-        Token::Number { value, .. } if *value == 0.0 => Ok(TrackSize::Px(0.0)),
+        Token::Number { value, .. } if *value == 0.0 => Ok(TrackBreadth::Px(0.0)),
         Token::Percentage { unit_value, .. } if *unit_value >= 0.0 => {
-            Ok(TrackSize::Percent(unit_value * 100.0))
+            Ok(TrackBreadth::Percent(unit_value * 100.0))
         }
         Token::Dimension { value, unit, .. } if value.is_finite() && *value >= 0.0 => {
             if unit.eq_ignore_ascii_case("px") {
-                Ok(TrackSize::Px(*value))
+                Ok(TrackBreadth::Px(*value))
             } else if unit.eq_ignore_ascii_case("fr") {
-                Ok(TrackSize::Fr(*value))
+                Ok(TrackBreadth::Fr(*value))
             } else {
                 Err(ParseError::unexpected_token())
             }
         }
-        Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(TrackSize::Auto),
+        Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(TrackBreadth::Auto),
         _ => Err(ParseError::unexpected_token()),
     }
 }

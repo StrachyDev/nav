@@ -89,8 +89,32 @@ pub enum Display {
     Grid,
 }
 
-/// The size of one explicit grid track.
+/// One side of a `minmax()` track.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackBreadth {
+    /// An absolute pixel size.
+    Px(f32),
+    /// A percentage of the grid container's content box.
+    Percent(f32),
+    /// A share of the free space in the grid container.
+    Fr(f32),
+    /// A content-sized track. Treated as one free-space share for columns.
+    Auto,
+}
+
+impl TrackBreadth {
+    pub(crate) fn into_track_size(self) -> TrackSize {
+        match self {
+            Self::Px(value) => TrackSize::Px(value),
+            Self::Percent(value) => TrackSize::Percent(value),
+            Self::Fr(value) => TrackSize::Fr(value),
+            Self::Auto => TrackSize::Auto,
+        }
+    }
+}
+
+/// The size of one explicit grid track.
+#[derive(Clone, Debug, PartialEq)]
 pub enum TrackSize {
     /// An absolute pixel size.
     Px(f32),
@@ -100,6 +124,17 @@ pub enum TrackSize {
     Fr(f32),
     /// A content-sized track. Treated as one free-space share for columns.
     Auto,
+    /// A track with an explicit minimum and maximum.
+    MinMax {
+        min: TrackBreadth,
+        max: TrackBreadth,
+    },
+    /// `repeat(auto-fill|auto-fit, ...)`, expanded during layout once the
+    /// container size is known.
+    Repeat {
+        auto_fit: bool,
+        tracks: Vec<TrackSize>,
+    },
 }
 
 /// Placement of a grid item along one axis.

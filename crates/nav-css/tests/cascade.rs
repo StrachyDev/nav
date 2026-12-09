@@ -5,8 +5,8 @@
 use nav_css::{
     AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
     Display, Edges, FlexDirection, FlexWrap, FontWeight, JustifyContent, LineHeight, MarginValue,
-    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, TrackSize,
-    VerticalAlign, WhiteSpace, stylesheets_from_document,
+    Margins, MaxHeight, Overflow, Position, StyleSheet, StyleTree, TextAlign, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1918,10 +1918,7 @@ fn parses_grid_templates_and_spans() {
         &mut document,
         body,
         "div",
-        &[(
-            "style",
-            "grid-template-columns:repeat(auto-fill, minmax(0, 1fr));grid-column:1 / -1",
-        )],
+        &[("style", "grid-template-columns:10em;grid-column:1 / -1")],
     );
 
     let tree = StyleTree::compute(&document, &[]);
@@ -1972,6 +1969,56 @@ fn parses_grid_line_placement_and_spans() {
     assert_eq!(computed.grid_row_start, None);
     assert_eq!(computed.grid_row_end, Some(5));
     assert_eq!(computed.grid_row_span, 2);
+}
+
+#[test]
+fn parses_auto_repeat_and_minmax_tracks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let auto_fill = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template-columns:repeat(auto-fill, minmax(120px, 1fr))",
+        )],
+    );
+    let auto_fit = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template-rows:repeat(auto-fit, minmax(40px, 80px))",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+    let computed = style(&tree, auto_fill);
+    assert_eq!(
+        computed.grid_template_columns,
+        vec![TrackSize::Repeat {
+            auto_fit: false,
+            tracks: vec![TrackSize::MinMax {
+                min: TrackBreadth::Px(120.0),
+                max: TrackBreadth::Fr(1.0),
+            }],
+        }]
+    );
+
+    let computed = style(&tree, auto_fit);
+    assert_eq!(
+        computed.grid_template_rows,
+        vec![TrackSize::Repeat {
+            auto_fit: true,
+            tracks: vec![TrackSize::MinMax {
+                min: TrackBreadth::Px(40.0),
+                max: TrackBreadth::Px(80.0),
+            }],
+        }]
+    );
 }
 
 #[test]
