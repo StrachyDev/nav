@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nav_css::{
-    AlignItems, AlignSelf, BoxSizing, ComputedStyle, Dimension, Display, FlexDirection, FlexWrap,
-    GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight, Overflow, Position,
-    StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
+    FlexWrap, FloatSide, GridAutoFlow, GridPlacement, JustifyContent, MaxHeight, MinHeight,
+    Overflow, Position, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{TextEngine, TextStyle};
@@ -946,6 +946,7 @@ pub struct LayoutTree {
     parents: Vec<Option<BoxId>>,
     /// Positioned boxes waiting to be laid out once the normal flow is known.
     pending: Vec<PendingPositioned>,
+    float_exclusions: Vec<FloatExclusion>,
 }
 
 /// A horizontally scrollable box and its current scroll range.
@@ -963,6 +964,12 @@ struct PendingPositioned {
     /// Static position where the outline would have been in flow.
     static_x: f32,
     static_y: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FloatExclusion {
+    rect: Rect,
+    side: FloatSide,
 }
 
 impl LayoutTree {
@@ -1029,6 +1036,7 @@ impl LayoutTree {
             text,
             parents: Vec::new(),
             pending: Vec::new(),
+            float_exclusions: Vec::new(),
         };
 
         let Some(root_node) = document_root_element(document) else {
@@ -1351,8 +1359,11 @@ impl LayoutTree {
             && style.width == Dimension::Auto
             && (style.left.resolve(containing.width).is_none()
                 || style.right.resolve(containing.width).is_none());
-        let auto_width = if shrink_to_fit {
+        let auto_width = if shrink_to_fit
+            || (style.float != FloatSide::None && style.width == Dimension::Auto)
+        {
             self.max_content_width(&self.boxes[box_id.index()].children)
+                .min(available)
         } else {
             available
         };
@@ -1398,6 +1409,7 @@ impl LayoutTree {
 
     fn layout_block_children(&mut self, box_id: BoxId) {
         let children = self.boxes[box_id.index()].children.clone();
+        let inherited_float_count = self.float_exclusions.len();
         let content_x = self.boxes[box_id.index()].content.x;
         let content_y = self.boxes[box_id.index()].content.y;
         let content_width = self.boxes[box_id.index()].content.width;
@@ -1439,8 +1451,55 @@ impl LayoutTree {
                     // A line box separates the margins on either side.
                     pending_margin = 0.0;
                 }
+                let style = self.boxes[child.index()].style.clone();
+                if style.float != FloatSide::None {
+                    let float_y = cursor_y + self.effective_top_margin(child);
+                    let containing = Rect {
+                        x: content_x,
+                        y: float_y,
+                        width: content_width,
+                        height: 0.0,
+                    };
+                    self.layout_block(child, containing, float_y);
+                    let margin_box = self.boxes[child.index()].margin_box();
+                    let target_x = match style.float {
+                        FloatSide::Left => self
+                            .float_exclusions
+                            .iter()
+                            .filter(|float| {
+                                float.side == FloatSide::Left
+                                    && float.rect.y < float_y + margin_box.height
+                                    && float.rect.y + float.rect.height > float_y
+                            })
+                            .fold(content_x, |x, float| x.max(float.rect.x + float.rect.width)),
+                        FloatSide::Right => self
+                            .float_exclusions
+                            .iter()
+                            .filter(|float| {
+                                float.side == FloatSide::Right
+                                    && float.rect.y < float_y + margin_box.height
+                                    && float.rect.y + float.rect.height > float_y
+                            })
+                            .fold(content_x + content_width - margin_box.width, |x, float| {
+                                x.min(float.rect.x - margin_box.width)
+                            }),
+                        FloatSide::None => margin_box.x,
+                    };
+                    self.translate_subtree_by(child, target_x - margin_box.x, 0.0);
+                    self.float_exclusions.push(FloatExclusion {
+                        rect: self.boxes[child.index()].margin_box(),
+                        side: style.float,
+                    });
+                    laid_out.push(child);
+                    continue;
+                }
                 // When the parent's top margin already collapsed with its
                 // first child, that child starts flush with the content top.
+                let cleared_y = self.clearance_y(style.clear, cursor_y);
+                if cleared_y > cursor_y {
+                    cursor_y = cleared_y;
+                    pending_margin = 0.0;
+                }
                 let top_margin = if at_top && suppress_first_top {
                     0.0
                 } else {
@@ -1515,6 +1574,21 @@ impl LayoutTree {
         let static_x = b.content.x;
         let static_y = content_y;
         self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
+        self.float_exclusions.truncate(inherited_float_count);
+    }
+
+    fn clearance_y(&self, clear: Clear, y: f32) -> f32 {
+        self.float_exclusions
+            .iter()
+            .filter(|float| match clear {
+                Clear::None => false,
+                Clear::Left => float.side == FloatSide::Left,
+                Clear::Right => float.side == FloatSide::Right,
+                Clear::Both => true,
+            })
+            .fold(y, |bottom, float| {
+                bottom.max(float.rect.y + float.rect.height)
+            })
     }
 
     fn is_out_of_flow(&self, box_id: BoxId) -> bool {
@@ -1527,7 +1601,10 @@ impl LayoutTree {
             .children
             .iter()
             .copied()
-            .find(|child| !self.is_out_of_flow(*child))
+            .find(|child| {
+                !self.is_out_of_flow(*child)
+                    && self.boxes[child.index()].style.float == FloatSide::None
+            })
     }
 
     /// Returns the last in-flow child, skipping absolutely positioned ones.
@@ -1537,7 +1614,10 @@ impl LayoutTree {
             .iter()
             .rev()
             .copied()
-            .find(|child| !self.is_out_of_flow(*child))
+            .find(|child| {
+                !self.is_out_of_flow(*child)
+                    && self.boxes[child.index()].style.float == FloatSide::None
+            })
     }
 
     /// Returns whether a box establishes a new block formatting context, which
@@ -1791,7 +1871,8 @@ impl LayoutTree {
         max_width: f32,
         text_align: TextAlign,
     ) -> (Vec<BoxId>, f32) {
-        let mut inline = InlineLayout::new(start_x, start_y, max_width);
+        let mut inline =
+            InlineLayout::new(start_x, start_y, max_width, self.float_exclusions.clone());
         let mut out = Vec::new();
 
         for child in children {
@@ -3334,6 +3415,8 @@ struct TextFragment {
 
 /// Cursor shared by every box in one inline formatting context.
 struct InlineLayout {
+    base_x: f32,
+    base_width: f32,
     start_x: f32,
     max_width: f32,
     x: f32,
@@ -3341,18 +3424,52 @@ struct InlineLayout {
     line_height: f32,
     /// A collapsed space waiting for the next non-space token.
     pending_space: bool,
+    exclusions: Vec<FloatExclusion>,
 }
 
 impl InlineLayout {
-    fn new(start_x: f32, start_y: f32, max_width: f32) -> Self {
-        Self {
+    fn new(start_x: f32, start_y: f32, max_width: f32, exclusions: Vec<FloatExclusion>) -> Self {
+        let mut inline = Self {
+            base_x: start_x,
+            base_width: max_width,
             start_x,
             max_width,
             x: start_x,
             y: start_y,
             line_height: 0.0,
             pending_space: false,
+            exclusions,
+        };
+        inline.update_band();
+        inline
+    }
+
+    fn update_band(&mut self) {
+        let mut left = self.base_x;
+        let mut right = self.base_x + self.base_width;
+        let band_height = self.line_height.max(1.0);
+        for float in &self.exclusions {
+            let float_bottom = float.rect.y + float.rect.height;
+            if float.rect.y >= self.y + band_height || float_bottom <= self.y {
+                continue;
+            }
+            match float.side {
+                FloatSide::Left
+                    if float.rect.x <= left && float.rect.x + float.rect.width > left =>
+                {
+                    left = float.rect.x + float.rect.width;
+                }
+                FloatSide::Right
+                    if float.rect.x < right && float.rect.x + float.rect.width >= right =>
+                {
+                    right = float.rect.x;
+                }
+                _ => {}
+            }
         }
+        self.start_x = left;
+        self.max_width = (right - left).max(0.0);
+        self.x = self.x.max(self.start_x);
     }
 
     fn limit(&self) -> f32 {
@@ -3367,9 +3484,23 @@ impl InlineLayout {
         if self.line_height > 0.0 {
             self.y += self.line_height;
         }
-        self.x = self.start_x;
         self.line_height = 0.0;
         self.pending_space = false;
+        self.update_band();
+        while self.max_width <= 0.0 {
+            let next_bottom = self
+                .exclusions
+                .iter()
+                .map(|float| float.rect.y + float.rect.height)
+                .filter(|bottom| *bottom > self.y)
+                .min_by(f32::total_cmp);
+            let Some(next_bottom) = next_bottom else {
+                break;
+            };
+            self.y = next_bottom;
+            self.update_band();
+        }
+        self.x = self.start_x;
     }
 
     fn end_y(&self) -> f32 {

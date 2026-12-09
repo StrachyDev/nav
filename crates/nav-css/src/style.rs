@@ -385,6 +385,25 @@ pub enum Overflow {
     Hidden,
 }
 
+/// Side on which a block floats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FloatSide {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// Sides a block must clear before it is placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 /// Horizontal alignment of inline content inside a block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextAlign {
@@ -664,6 +683,8 @@ impl CustomProperties {
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
+    pub float: FloatSide,
+    pub clear: Clear,
     pub top: Dimension,
     pub right: Dimension,
     pub bottom: Dimension,
@@ -727,6 +748,8 @@ impl ComputedStyle {
         Self {
             display: Display::Inline,
             position: Position::Static,
+            float: FloatSide::None,
+            clear: Clear::None,
             top: Dimension::Auto,
             right: Dimension::Auto,
             bottom: Dimension::Auto,
@@ -789,6 +812,8 @@ impl ComputedStyle {
         Self {
             display: Display::Inline,
             position: Position::Static,
+            float: FloatSide::None,
+            clear: Clear::None,
             top: Dimension::Auto,
             right: Dimension::Auto,
             bottom: Dimension::Auto,
@@ -865,6 +890,8 @@ impl ComputedStyle {
         match declaration {
             Declaration::Display(value) => self.display = *value,
             Declaration::Position(value) => self.position = *value,
+            Declaration::Float(value) => self.float = *value,
+            Declaration::Clear(value) => self.clear = *value,
             Declaration::Top(value) => self.top = *value,
             Declaration::Right(value) => self.right = *value,
             Declaration::Bottom(value) => self.bottom = *value,
@@ -1003,6 +1030,8 @@ impl Default for ComputedStyle {
 pub(crate) enum Declaration {
     Display(Display),
     Position(Position),
+    Float(FloatSide),
+    Clear(Clear),
     Top(Dimension),
     Right(Dimension),
     Bottom(Dimension),

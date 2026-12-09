@@ -13,11 +13,11 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, Declaration,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontSizeSpec, FontWeight,
-    GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeightSpec,
-    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position,
-    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
+    Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
+    FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
+    LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow,
+    Position, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -863,6 +863,10 @@ fn parse_declaration(
         vec![Declaration::Display(parse_display(input)?)]
     } else if name.eq_ignore_ascii_case("position") {
         vec![Declaration::Position(parse_position(input)?)]
+    } else if name.eq_ignore_ascii_case("float") {
+        vec![Declaration::Float(parse_float(input)?)]
+    } else if name.eq_ignore_ascii_case("clear") {
+        vec![Declaration::Clear(parse_clear(input)?)]
     } else if name.eq_ignore_ascii_case("top") {
         vec![Declaration::Top(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("right") {
@@ -1012,6 +1016,25 @@ fn parse_position(input: &mut Parser<'_>) -> Result<Position, ParseError<()>> {
         "relative" => Ok(Position::Relative),
         "absolute" => Ok(Position::Absolute),
         "fixed" => Ok(Position::Fixed),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_float(input: &mut Parser<'_>) -> Result<FloatSide, ParseError<()>> {
+    match input.expect_ident()?.to_ascii_lowercase().as_str() {
+        "none" => Ok(FloatSide::None),
+        "left" => Ok(FloatSide::Left),
+        "right" => Ok(FloatSide::Right),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_clear(input: &mut Parser<'_>) -> Result<Clear, ParseError<()>> {
+    match input.expect_ident()?.to_ascii_lowercase().as_str() {
+        "none" => Ok(Clear::None),
+        "left" => Ok(Clear::Left),
+        "right" => Ok(Clear::Right),
+        "both" => Ok(Clear::Both),
         _ => Err(ParseError::unexpected_token()),
     }
 }

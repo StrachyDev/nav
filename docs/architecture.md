@@ -182,7 +182,7 @@ Responsabilité actuelle :
   pseudo-éléments non gérés ne matchent jamais, ce qui laisse `:not(:hover)`
   utilisable ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
-- propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `color`,
+- propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `float` (`left`/`right`/`none`) et `clear` (`left`/`right`/`both`/`none`), `color`,
   `background-color`, `background-image` limité à un `linear-gradient()`
   (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci
   `background` pour une couleur unie ou un dégradé,
@@ -282,6 +282,9 @@ Responsabilité actuelle :
   marges d'un bloc vide sans bordure ni remplissage se traversent, et un parent
   sans bordure/remplissage effondre sa marge avec celle de son premier enfant
   (ou de son dernier enfant quand sa hauteur est automatique) ;
+- flottants gauche/droite de largeur explicite ou shrink-to-fit ; les lignes inline
+  réduisent leur largeur au contact du flottant, et `clear` avance les blocs sous
+  les flottants ciblés ;
 - mise en ligne du texte avec les avances et métriques fournies par
   `nav-text` : effondrement des espaces blancs, suppression des espaces en
   début/fin de ligne, césure caractère par caractère des mots trop longs et
@@ -348,7 +351,9 @@ Responsabilité actuelle :
 Limites volontaires : l'effondrement des marges couvre les frères adjacents,
 les blocs vides et les marges d'un parent avec son premier/dernier enfant, mais
 ne traverse pas encore un premier ou dernier enfant vide qui relierait
-plusieurs groupes de marges ; pas de flottants, pas de shaping/bidi du texte,
+plusieurs groupes de marges ; les floats restent un MVP : pas de formes, de
+contexte de formatage indépendant complet, ni de placement complexe entre
+plusieurs floats ; pas de shaping/bidi du texte,
 pas de fond inline répété par ligne, pas de style de bordure autre que `solid`,
 et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec

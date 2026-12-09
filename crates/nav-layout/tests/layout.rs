@@ -3824,3 +3824,128 @@ fn applies_min_and_max_height_to_block_boxes() {
         200.0
     );
 }
+
+#[test]
+fn inline_text_flows_beside_a_left_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let float = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:60px;height:40px;margin:0")],
+    );
+    let paragraph = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let text_node = text(
+        &mut document,
+        paragraph,
+        "This sentence should begin beside the floating box and continue on the next line.",
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let float_box = find_box_for_node(&layout, float).expect("float box");
+    let text_box = find_box_for_node(&layout, text_node).expect("text box");
+    assert_eq!(float_box.content().x, 0.0);
+    assert!(text_box.content().x >= 60.0);
+}
+
+#[test]
+fn clear_both_places_block_below_preceding_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let float = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:60px;height:50px;margin:0")],
+    );
+    let cleared = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "clear:both;height:10px;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let float_box = find_box_for_node(&layout, float).expect("float box");
+    let cleared_box = find_box_for_node(&layout, cleared).expect("cleared box");
+    assert!(cleared_box.content().y >= float_box.content().y + float_box.content().height);
+}
+
+#[test]
+fn right_float_anchors_to_the_containing_block_edge() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let float = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:right;width:60px;height:40px;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let float_box = find_box_for_node(&layout, float).expect("float box");
+    assert_eq!(float_box.content().x, 140.0);
+}
+
+#[test]
+fn auto_width_float_shrinks_to_its_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let float = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;margin:0")],
+    );
+    text(&mut document, float, "Short label");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let float_box = find_box_for_node(&layout, float).expect("float box");
+    assert!(float_box.content().width > 0.0);
+    assert!(float_box.content().width < 200.0);
+}
+
+#[test]
+fn adjacent_left_floats_use_the_remaining_inline_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:60px;height:40px;margin:0")],
+    );
+    let second = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:50px;height:40px;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first float");
+    let second_box = find_box_for_node(&layout, second).expect("second float");
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 60.0);
+}

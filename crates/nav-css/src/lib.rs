@@ -14,6 +14,8 @@
 //! `height`, `min-width`, `max-width`, `margin`, `padding`, simple solid
 //! `border`s, `overflow`, `text-align`, `box-sizing`, `white-space`,
 //! `vertical-align`, and the flex properties `flex-direction`, `flex-wrap`,
+//! `float` (`left`, `right`, `none`) and `clear` (`left`, `right`, `both`,
+//! `none`),
 //! `justify-content`, `align-items`, `align-self`, `flex-grow`, `flex-shrink`,
 //! `flex-basis`, the `flex` shorthand, `gap`, its `row-gap`/`column-gap`
 //! longhands, `order`, and the grid properties `grid-template-columns`,
@@ -29,11 +31,11 @@ mod stylesheet;
 mod tree;
 
 pub use style::{
-    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FontWeight, GradientDirection,
-    GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
-    MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position, TextAlign,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
+    ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight,
+    GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight,
+    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Position,
+    TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

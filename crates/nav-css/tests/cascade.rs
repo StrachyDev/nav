@@ -3,10 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Color, ComputedStyle, Dimension,
-    Display, Edges, FlexDirection, FlexWrap, FontWeight, GradientDirection, GridAutoFlow,
-    JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow, Position,
-    StyleSheet, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Clear, Color, ComputedStyle,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontWeight, GradientDirection,
+    GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow,
+    Position, StyleSheet, StyleTree, TextAlign, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
     stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
@@ -418,6 +418,23 @@ fn parses_overflow_axes_independently() {
     assert_eq!(style(&tree, container).overflow_x, Overflow::Hidden);
     assert_eq!(style(&tree, container).overflow_y, Overflow::Hidden);
     assert_eq!(style(&tree, body).overflow_x, Overflow::Visible);
+}
+
+#[test]
+fn parses_float_and_clear_values() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let float = element(&mut document, body, "div", &[]);
+    let cleared = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { float: right; } p { clear: both; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, float).float, FloatSide::Right);
+    assert_eq!(style(&tree, cleared).clear, Clear::Both);
 }
 
 #[test]

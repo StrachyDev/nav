@@ -11,6 +11,7 @@
 mod page;
 mod source;
 
+pub use nav_css::{Clear, FloatSide};
 pub use nav_css::{
     Color, ComputedStyle, Dimension, Display, Edges, FontWeight, LineHeight, MarginValue, Margins,
     StyleSheet, StyleTree,
