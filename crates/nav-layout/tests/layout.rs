@@ -3404,6 +3404,52 @@ fn justifies_grid_items_horizontally_within_cells() {
 }
 
 #[test]
+fn distributes_fixed_grid_columns_with_justify_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let centered = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;justify-content:center;grid-template-columns:50px 50px",
+        )],
+    );
+    let center_first = element(&mut document, centered, "div", &[]);
+    let center_second = element(&mut document, centered, "div", &[]);
+    let spaced = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;justify-content:space-between;grid-template-columns:50px 50px",
+        )],
+    );
+    let spaced_first = element(&mut document, spaced, "div", &[]);
+    let spaced_second = element(&mut document, spaced, "div", &[]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    // 200px of free space split on both sides of the centered pair.
+    let first = find_box_for_node(&layout, center_first).expect("center first");
+    let second = find_box_for_node(&layout, center_second).expect("center second");
+    assert!((first.content().x - 100.0).abs() < 0.01);
+    assert!((second.content().x - 150.0).abs() < 0.01);
+    assert!((first.content().width - 50.0).abs() < 0.01);
+
+    // The pair spans the row and the free space becomes one large gap.
+    let first = find_box_for_node(&layout, spaced_first).expect("spaced first");
+    let second = find_box_for_node(&layout, spaced_second).expect("spaced second");
+    assert!(first.content().x.abs() < 0.01);
+    assert!((second.content().x - 250.0).abs() < 0.01);
+}
+
+#[test]
 fn places_items_in_named_grid_areas() {
     let mut document = Document::new();
     let root = document.root();

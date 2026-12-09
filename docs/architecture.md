@@ -310,7 +310,9 @@ Responsabilité actuelle :
   `grid-area` et le raccourci `grid-area` par lignes ; les items sont placés
   automatiquement ligne par ligne, `grid-column`/`grid-row` peuvent demander
   `span N` ou des numéros de ligne explicites (négatifs compris, `1 / -1`
-  couvrant toute la grille), `gap` espace les pistes, les colonnes `fr` et
+  couvrant toute la grille), `gap` espace les pistes, `justify-content`
+  répartit l'espace libre entre des colonnes fixes (`flex-start`, `flex-end`,
+  `center`, `space-between`, `space-around`, `space-evenly`), les colonnes `fr` et
   `auto` se partagent l'espace libre,
   les lignes `fr` se partagent la hauteur définie du conteneur et les lignes
   automatiques prennent la hauteur de leur contenu ; les items à hauteur

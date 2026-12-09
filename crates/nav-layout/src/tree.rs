@@ -694,6 +694,45 @@ fn track_offsets(tracks: &[f32], gap: f32) -> Vec<f32> {
     offsets
 }
 
+/// Distributes leftover inline space between grid columns.
+///
+/// Returns the offset before the first column and the effective gap between
+/// columns. `fr` and `auto` columns already consume the free space, so this is
+/// a no-op for most grids with flexible tracks.
+fn grid_column_distribution(
+    tracks: &[f32],
+    available: f32,
+    gap: f32,
+    justify: JustifyContent,
+) -> (f32, f32) {
+    let count = tracks.len();
+    if count == 0 {
+        return (0.0, gap);
+    }
+    let used = tracks.iter().sum::<f32>() + gap * count.saturating_sub(1) as f32;
+    let free = (available - used).max(0.0);
+    match justify {
+        JustifyContent::FlexStart => (0.0, gap),
+        JustifyContent::FlexEnd => (free, gap),
+        JustifyContent::Center => (free / 2.0, gap),
+        JustifyContent::SpaceBetween => {
+            if count > 1 {
+                (0.0, gap + free / (count - 1) as f32)
+            } else {
+                (0.0, gap)
+            }
+        }
+        JustifyContent::SpaceAround => {
+            let extra = free / count as f32;
+            (extra / 2.0, gap + extra)
+        }
+        JustifyContent::SpaceEvenly => {
+            let extra = free / (count + 1) as f32;
+            (extra, gap + extra)
+        }
+    }
+}
+
 /// Partitions flex items into lines along the main axis.
 ///
 /// Wrapping only applies when the container has a definite main size, matching
@@ -1667,7 +1706,16 @@ impl LayoutTree {
             expand_auto_repeat(&style.grid_template_rows, row_available, style.row_gap);
         let columns = resolve_grid_columns(&column_tracks, content.width, style.column_gap);
         let column_count = columns.len();
-        let column_offsets = track_offsets(&columns, style.column_gap);
+        let (column_offset, column_gap) = grid_column_distribution(
+            &columns,
+            content.width,
+            style.column_gap,
+            style.justify_content,
+        );
+        let mut column_offsets = track_offsets(&columns, column_gap);
+        for offset in &mut column_offsets {
+            *offset += column_offset;
+        }
 
         let mut ordered = children.clone();
         ordered.sort_by_key(|id| self.boxes[id.index()].style.order);
@@ -1738,7 +1786,7 @@ impl LayoutTree {
             let row_span = row_span.min(row_count - row).max(1);
             let column_span = column_span.min(column_count - column).max(1);
             let cell_width = columns[column..column + column_span].iter().sum::<f32>()
-                + style.column_gap * column_span.saturating_sub(1) as f32;
+                + column_gap * column_span.saturating_sub(1) as f32;
             let cell = Rect {
                 x: content.x + column_offsets[column],
                 y: content.y,
@@ -1840,7 +1888,7 @@ impl LayoutTree {
                 let cell_width = columns[item.column..item.column + item.column_span]
                     .iter()
                     .sum::<f32>()
-                    + style.column_gap * item.column_span.saturating_sub(1) as f32;
+                    + column_gap * item.column_span.saturating_sub(1) as f32;
                 let outer_width = self.boxes[item.id.index()].margin_box().width;
                 let free = (cell_width - outer_width).max(0.0);
                 let dx = match item.justify {

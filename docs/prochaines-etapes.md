@@ -310,7 +310,8 @@ représenterait qu'environ 5 % de la frame actuelle.
   les pistes vides, le nombre de répétitions ne tient pas compte des pistes
   voisines, zones non rectangulaires ignorées, pas de `grid-auto-flow`) ;
   `justify-items`/`justify-self` alignent horizontalement les items à largeur
-  définie ou au contenu dans leur cellule, les pistes `auto` des colonnes sont
+  définie ou au contenu dans leur cellule, `justify-content` répartit l'espace
+  libre entre les colonnes fixes, les pistes `auto` des colonnes sont
   traitées comme une part d'espace libre et les items à hauteur automatique
   sont étirés sans repositionner leur contenu interne.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
