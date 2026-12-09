@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,24 +19,75 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-const USAGE: &str =
-    "usage: nav-viewer <file.html>\n\nLoads a local UTF-8 HTML file and displays it in a window.";
+const DEFAULT_WIDTH: u32 = 800;
+const DEFAULT_HEIGHT: u32 = 600;
+const USAGE: &str = "usage: nav-viewer <file.html> [--width pixels] [--height pixels]\n\nLoads a local UTF-8 HTML file and displays it in a window. --width and --height set the initial window size. Press R or F5 to reload the file from disk; a failed reload keeps the current frame.";
+
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+}
+
+fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
+    let mut arguments = arguments.into_iter();
+    let Some(path) = arguments.next() else {
+        return Err("missing file path".to_owned());
+    };
+    let mut options = Options {
+        path: PathBuf::from(path),
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+    };
+    while let Some(argument) = arguments.next() {
+        match argument.to_string_lossy().as_ref() {
+            "--width" => {
+                let Some(value) = arguments.next() else {
+                    return Err("--width expects a positive number of pixels".to_owned());
+                };
+                options.width = parse_size(&value, "--width")?;
+            }
+            "--height" => {
+                let Some(value) = arguments.next() else {
+                    return Err("--height expects a positive number of pixels".to_owned());
+                };
+                options.height = parse_size(&value, "--height")?;
+            }
+            _ => return Err("unexpected argument".to_owned()),
+        }
+    }
+    Ok(options)
+}
+
+fn parse_size(value: &OsStr, option: &str) -> Result<u32, String> {
+    match value.to_string_lossy().parse::<u32>() {
+        Ok(value) if value > 0 => Ok(value),
+        _ => Err(format!("{option} expects a positive number of pixels")),
+    }
+}
+
+fn window_title(page: &Page) -> String {
+    let name = page
+        .source()
+        .path()
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "page".into());
+    format!("Nav — {name}")
+}
 
 fn main() -> ExitCode {
-    let mut arguments = env::args_os().skip(1);
-    let Some(path) = arguments.next() else {
-        eprintln!("nav-viewer: missing file path");
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let options = match parse_args(env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("nav-viewer: {error}");
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
     };
-    if arguments.next().is_some() {
-        eprintln!("nav-viewer: expected exactly one file path");
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    }
 
-    let path = PathBuf::from(path);
-    let page = match Page::load(&path) {
+    let page = match Page::load(&options.path) {
         Ok(page) => page,
         Err(error) => {
             eprintln!("nav-viewer: {error}");
@@ -51,7 +103,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut app = ViewerApp::new(page);
+    let mut app = ViewerApp::new(page, options.width, options.height);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("nav-viewer: {error}");
         return ExitCode::FAILURE;
@@ -62,6 +114,7 @@ fn main() -> ExitCode {
 
 struct ViewerApp {
     page: Page,
+    initial_size: (u32, u32),
     layout: Option<LayoutTree>,
     layout_size: (u32, u32),
     window: Option<Rc<Window>>,
@@ -74,9 +127,10 @@ struct ViewerApp {
 }
 
 impl ViewerApp {
-    fn new(page: Page) -> Self {
+    fn new(page: Page, width: u32, height: u32) -> Self {
         Self {
             page,
+            initial_size: (width, height),
             layout: None,
             layout_size: (0, 0),
             window: None,
@@ -86,6 +140,27 @@ impl ViewerApp {
             scroll_x: HashMap::new(),
             cursor: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
+        }
+    }
+
+    /// Reloads the page from disk, keeping the current frame when it fails.
+    fn reload(&mut self) {
+        let path = self.page.source().path().to_path_buf();
+        match Page::load(&path) {
+            Ok(page) => {
+                self.page = page;
+                self.layout = None;
+                self.layout_size = (0, 0);
+                // Node identifiers belong to the old document.
+                self.scroll_x.clear();
+                if let Some(window) = &self.window {
+                    window.set_title(&window_title(&self.page));
+                    window.request_redraw();
+                }
+            }
+            Err(error) => {
+                eprintln!("nav-viewer: reload failed: {error}; keeping current frame");
+            }
         }
     }
 
@@ -155,8 +230,8 @@ impl ApplicationHandler for ViewerApp {
         }
 
         let attributes = Window::default_attributes()
-            .with_title("Nav")
-            .with_inner_size(PhysicalSize::new(800_u32, 600_u32));
+            .with_title(window_title(&self.page))
+            .with_inner_size(PhysicalSize::new(self.initial_size.0, self.initial_size.1));
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Rc::new(window),
             Err(error) => {
@@ -276,7 +351,21 @@ impl ApplicationHandler for ViewerApp {
                 if event.state != ElementState::Pressed {
                     return;
                 }
+                if !event.repeat
+                    && let Key::Character(text) = &event.logical_key
+                    && text.as_str().eq_ignore_ascii_case("r")
+                {
+                    self.reload();
+                    return;
+                }
                 let delta = match event.logical_key {
+                    Key::Named(NamedKey::F5) => {
+                        if event.repeat {
+                            return;
+                        }
+                        self.reload();
+                        return;
+                    }
                     Key::Named(NamedKey::ArrowDown) => 40.0,
                     Key::Named(NamedKey::ArrowUp) => -40.0,
                     Key::Named(NamedKey::PageDown) => 400.0,
@@ -312,5 +401,44 @@ impl ApplicationHandler for ViewerApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Result<Options, String> {
+        parse_args(values.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn parses_defaults() {
+        let options = args(&["page.html"]).expect("parsed");
+        assert_eq!(options.path, PathBuf::from("page.html"));
+        assert_eq!(
+            (options.width, options.height),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn parses_viewport_options() {
+        let options = args(&["page.html", "--width", "1280", "--height", "720"]).expect("parsed");
+        assert_eq!(options.width, 1280);
+        assert_eq!(options.height, 720);
+    }
+
+    #[test]
+    fn rejects_invalid_viewport_options() {
+        assert!(args(&["page.html", "--width", "0"]).is_err());
+        assert!(args(&["page.html", "--height", "wide"]).is_err());
+        assert!(args(&["page.html", "--width"]).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_path_and_unknown_arguments() {
+        assert!(args(&[]).is_err());
+        assert!(args(&["page.html", "--unknown"]).is_err());
     }
 }

@@ -15,7 +15,7 @@ Fonctionnel :
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, DejaVu Sans embarquée) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
-- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; snap horizontal `mandatory`/`proximity` sur enfants directs.
+- Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
@@ -209,15 +209,18 @@ Fait :
 
 Règle : chaque ajout = parsing + cascade + layout/paint + tests ciblés.
 
-### 4. Viewer / UX de debug
+### 4. Viewer / UX de debug — terminé
 
 Objectif : rendre les itérations visuelles plus rapides.
 
-À faire :
-- Afficher le titre/chemin dans la fenêtre (déjà titre “Nav”, possible d’ajouter le nom du fichier).
-- Ajouter zoom simple ou taille de viewport configurable (option CLI/env).
-- Ajouter mode “reload” manuel (touche `R`) en rechargeant le fichier depuis disque.
-- Gérer erreurs de rendu de façon non bloquante (garder la dernière frame si reload échoue, log stderr).
+Fait :
+- le titre de la fenêtre affiche le nom du fichier ;
+- la taille de fenêtre initiale est configurable avec `--width`/`--height` ;
+- `R` ou `F5` recharge le fichier depuis le disque, vide le cache de layout et
+  reconstruit les styles au prochain rendu ;
+- un rechargement en échec journalise l'erreur et conserve la dernière frame
+  affichée ; les offsets de scroll par nœud sont réinitialisés au rechargement
+  réussi car les `NodeId` appartiennent à l'ancien document.
 
 ### 5. Texte réel (avant GPU) — terminé (spike intégré)
 

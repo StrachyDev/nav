@@ -102,7 +102,12 @@ Ouvrir la page dans une fenêtre (rendu logiciel) :
 
 ```sh
 cargo run -p nav-viewer -- chemin/vers/page.html
+cargo run -p nav-viewer -- chemin/vers/page.html --width 1280 --height 720
 ```
+
+Le titre de la fenêtre reprend le nom du fichier. `R` ou `F5` recharge la page
+depuis le disque sans quitter le viewer ; si le rechargement échoue, la dernière
+frame reste affichée et l'erreur est écrite sur stderr.
 
 Exécuter les tests :
 
