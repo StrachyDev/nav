@@ -14,6 +14,9 @@ fn inside_rounded_rect(
     height: f32,
     radius: nav_css::BorderRadius,
 ) -> bool {
+    if x < 0.0 || y < 0.0 || x >= width || y >= height {
+        return false;
+    }
     let resolve = |value: f32| {
         if value < 0.0 {
             -value * width.min(height)
@@ -59,6 +62,70 @@ fn inside_rounded_rect(
         }
     }
     true
+}
+
+/// Averages the source pixels covered by one destination pixel's footprint.
+///
+/// `center_x`/`center_y` are in source-pixel coordinates. A footprint of at
+/// least one pixel keeps the edges crisp while still interpolating enlarged
+/// images; larger footprints average the whole source region for downscaling.
+fn sample_image_area(
+    image: &nav_layout::ImageData,
+    center_x: f32,
+    center_y: f32,
+    footprint_x: f32,
+    footprint_y: f32,
+) -> Color {
+    let width = image.width as f32;
+    let height = image.height as f32;
+    let x0 = (center_x - footprint_x / 2.0).clamp(0.0, width);
+    let x1 = (center_x + footprint_x / 2.0).clamp(0.0, width);
+    let y0 = (center_y - footprint_y / 2.0).clamp(0.0, height);
+    let y1 = (center_y + footprint_y / 2.0).clamp(0.0, height);
+    if x1 <= x0 || y1 <= y0 {
+        return Color::TRANSPARENT;
+    }
+
+    let mut red = 0.0;
+    let mut green = 0.0;
+    let mut blue = 0.0;
+    let mut alpha_sum = 0.0;
+    let mut total = 0.0;
+    let first_x = x0.floor() as u32;
+    let first_y = y0.floor() as u32;
+    let last_x = (x1.ceil() as u32).min(image.width);
+    let last_y = (y1.ceil() as u32).min(image.height);
+    for sy in first_y..last_y {
+        let wy = (y1.min(sy as f32 + 1.0) - y0.max(sy as f32)).max(0.0);
+        if wy == 0.0 {
+            continue;
+        }
+        for sx in first_x..last_x {
+            let wx = (x1.min(sx as f32 + 1.0) - x0.max(sx as f32)).max(0.0);
+            if wx == 0.0 {
+                continue;
+            }
+            let weight = wx * wy;
+            let index = ((sy * image.width + sx) as usize) * 4;
+            let alpha = image.pixels[index + 3] as f32 / 255.0;
+            let premultiplied = weight * alpha;
+            red += image.pixels[index] as f32 * premultiplied;
+            green += image.pixels[index + 1] as f32 * premultiplied;
+            blue += image.pixels[index + 2] as f32 * premultiplied;
+            alpha_sum += premultiplied;
+            total += weight;
+        }
+    }
+    if total <= 0.0 || alpha_sum <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let coverage = alpha_sum / total;
+    Color {
+        red: (red / alpha_sum).round().clamp(0.0, 255.0) as u8,
+        green: (green / alpha_sum).round().clamp(0.0, 255.0) as u8,
+        blue: (blue / alpha_sum).round().clamp(0.0, 255.0) as u8,
+        alpha: (coverage * 255.0).round().clamp(0.0, 255.0) as u8,
+    }
 }
 
 /// An RGBA pixel buffer.
@@ -271,8 +338,12 @@ impl Canvas {
         }
     }
 
-    /// Draws a decoded RGBA image, scaled to `rect` with nearest-neighbour
-    /// sampling, blending each source pixel onto the canvas.
+    /// Draws a decoded RGBA image, scaled to `rect` and filtered by averaging
+    /// the source pixels that fall under each destination pixel.
+    ///
+    /// The sampling footprint is at least one source pixel wide, so enlarged
+    /// images are interpolated smoothly and reduced images are box-filtered
+    /// instead of point-sampled.
     pub fn draw_image(
         &mut self,
         rect: nav_layout::Rect,
@@ -302,23 +373,91 @@ impl Canvas {
         let y1 = (y1.max(0) as u32).min(self.height);
         let scale_x = image.width as f32 / rect.width;
         let scale_y = image.height as f32 / rect.height;
+        let footprint_x = scale_x.max(1.0);
+        let footprint_y = scale_y.max(1.0);
         for py in y0..y1 {
-            let sy = (((py as f32 + 0.5 - rect.y) * scale_y) as u32).min(image.height - 1);
             for px in x0..x1 {
                 let local_x = px as f32 + 0.5 - rect.x;
                 let local_y = py as f32 + 0.5 - rect.y;
                 if !inside_rounded_rect(local_x, local_y, rect.width, rect.height, radius) {
                     continue;
                 }
-                let sx = (((px as f32 + 0.5 - rect.x) * scale_x) as u32).min(image.width - 1);
-                let idx = ((sy * image.width + sx) as usize) * 4;
-                let color = Color {
-                    red: image.pixels[idx],
-                    green: image.pixels[idx + 1],
-                    blue: image.pixels[idx + 2],
-                    alpha: image.pixels[idx + 3],
-                };
+                let color = sample_image_area(
+                    image,
+                    local_x * scale_x,
+                    local_y * scale_y,
+                    footprint_x,
+                    footprint_y,
+                );
                 self.blend_pixel(px, py, color);
+            }
+        }
+    }
+
+    /// Draws a rounded outline ring. `rect` is the outer edge and `width` is
+    /// the stroke thickness, so the ring covers `rect` minus its inset copy.
+    pub fn draw_outline(
+        &mut self,
+        rect: nav_layout::Rect,
+        radius: nav_css::BorderRadius,
+        width: f32,
+        color: Color,
+        clip: Option<nav_layout::Rect>,
+    ) {
+        if width <= 0.0 || color.alpha == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let mut x0 = rect.x.floor() as i32;
+        let mut y0 = rect.y.floor() as i32;
+        let mut x1 = (rect.x + rect.width).ceil() as i32;
+        let mut y1 = (rect.y + rect.height).ceil() as i32;
+        if let Some(clip) = clip {
+            x0 = x0.max(clip.x.floor() as i32);
+            y0 = y0.max(clip.y.floor() as i32);
+            x1 = x1.min((clip.x + clip.width).ceil() as i32);
+            y1 = y1.min((clip.y + clip.height).ceil() as i32);
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let x0 = x0.max(0) as u32;
+        let y0 = y0.max(0) as u32;
+        let x1 = (x1.max(0) as u32).min(self.width);
+        let y1 = (y1.max(0) as u32).min(self.height);
+        let inner_width = rect.width - width * 2.0;
+        let inner_height = rect.height - width * 2.0;
+        let inset = |value: f32| {
+            if value < 0.0 {
+                value
+            } else {
+                (value - width).max(0.0)
+            }
+        };
+        let inner_radius = nav_css::BorderRadius {
+            top_left: inset(radius.top_left),
+            top_right: inset(radius.top_right),
+            bottom_right: inset(radius.bottom_right),
+            bottom_left: inset(radius.bottom_left),
+        };
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let local_x = px as f32 + 0.5 - rect.x;
+                let local_y = py as f32 + 0.5 - rect.y;
+                if !inside_rounded_rect(local_x, local_y, rect.width, rect.height, radius) {
+                    continue;
+                }
+                let in_hole = inner_width > 0.0
+                    && inner_height > 0.0
+                    && inside_rounded_rect(
+                        local_x - width,
+                        local_y - width,
+                        inner_width,
+                        inner_height,
+                        inner_radius,
+                    );
+                if !in_hole {
+                    self.blend_pixel(px, py, color);
+                }
             }
         }
     }
@@ -424,6 +563,91 @@ fn mix_color(from: Color, to: Color, factor: f32) -> Color {
     }
 }
 
+/// Thickness of the overlay scrollbars, in logical pixels.
+const SCROLLBAR_THICKNESS: f32 = 10.0;
+/// Gap between a scrollbar and the edge of its viewport or container.
+const SCROLLBAR_MARGIN: f32 = 2.0;
+/// Smallest thumb length so a long document still leaves something to grab.
+const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+/// Overlay thumb color: light enough to stand out on the dark page while
+/// letting the content show through.
+const SCROLLBAR_COLOR: Color = Color {
+    red: 200,
+    green: 200,
+    blue: 200,
+    alpha: 153,
+};
+
+/// Placement of a scrollbar thumb along its track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarThumb {
+    /// Distance from the start of the track to the start of the thumb.
+    pub offset: f32,
+    /// Thumb length along the track.
+    pub length: f32,
+}
+
+/// Computes a proportionally sized thumb for `content` scrolled inside a
+/// `track`-long viewport.
+///
+/// Returns `None` when the content fits and no scrollbar is needed.
+pub fn scrollbar_thumb(track: f32, content: f32, scroll: f32) -> Option<ScrollbarThumb> {
+    if track <= 0.0 || content <= track {
+        return None;
+    }
+    let length = (track * track / content)
+        .max(SCROLLBAR_MIN_THUMB.min(track))
+        .min(track);
+    let max_scroll = content - track;
+    let position = (scroll.clamp(0.0, max_scroll) / max_scroll) * (track - length);
+    Some(ScrollbarThumb {
+        offset: position,
+        length,
+    })
+}
+
+/// Paints the document scrollbar along the right edge of the viewport.
+pub fn paint_vertical_scrollbar(
+    canvas: &mut Canvas,
+    viewport_height: f32,
+    content_height: f32,
+    scroll_y: f32,
+) {
+    let Some(thumb) = scrollbar_thumb(viewport_height, content_height, scroll_y) else {
+        return;
+    };
+    let x = canvas.width() as f32 - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
+    let y = SCROLLBAR_MARGIN + thumb.offset;
+    canvas.fill_rect(
+        x.round() as i32,
+        y.round() as i32,
+        SCROLLBAR_THICKNESS as i32,
+        thumb.length.round() as i32,
+        SCROLLBAR_COLOR,
+    );
+}
+
+/// Paints a horizontal scrollbar along the bottom of a scroll container.
+pub fn paint_horizontal_scrollbar(
+    canvas: &mut Canvas,
+    rect: nav_layout::Rect,
+    max_scroll_x: f32,
+    scroll_x: f32,
+) {
+    let Some(thumb) = scrollbar_thumb(rect.width, rect.width + max_scroll_x, scroll_x) else {
+        return;
+    };
+    let x = rect.x + thumb.offset;
+    let y = rect.y + rect.height - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
+    canvas.fill_rect(
+        x.round() as i32,
+        y.round() as i32,
+        thumb.length.round() as i32,
+        SCROLLBAR_THICKNESS as i32,
+        SCROLLBAR_COLOR,
+    );
+}
+
 /// Renders a display list into a canvas.
 pub fn render_to_canvas(list: &DisplayList, width: u32, height: u32, background: Color) -> Canvas {
     render_to_canvas_scrolled(list, width, height, background, 0.0)
@@ -514,6 +738,25 @@ pub fn render_to_canvas_scrolled(
                     },
                     image,
                     *radius,
+                    clip,
+                );
+            }
+            DisplayItem::Outline {
+                rect,
+                radius,
+                width,
+                color,
+                clip,
+            } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                canvas.draw_outline(
+                    nav_layout::Rect {
+                        y: rect.y - scroll_y as f32,
+                        ..*rect
+                    },
+                    *radius,
+                    *width,
+                    *color,
                     clip,
                 );
             }

@@ -541,24 +541,62 @@ fn paints_an_outline_outside_the_border_box() {
         .expect("outlined box")
         .border_box();
     let list = build_display_list(&layout);
-    let reds: Vec<_> = list
+    let outlines: Vec<_> = list
         .items()
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::FillRect { rect, color, .. } if *color == Color::rgb(255, 0, 0) => {
-                Some(*rect)
-            }
+            DisplayItem::Outline {
+                rect, width, color, ..
+            } if *color == Color::rgb(255, 0, 0) => Some((*rect, *width)),
             _ => None,
         })
         .collect();
 
-    assert_eq!(reds.len(), 4);
-    assert!(reds.iter().any(|rect| {
-        rect.x == border.x - 3.0
-            && rect.y == border.y - 3.0
-            && rect.width == border.width + 6.0
-            && rect.height == 2.0
-    }));
+    assert_eq!(outlines.len(), 1);
+    let (rect, width) = outlines[0];
+    assert_eq!(width, 2.0);
+    // The outline's inner edge is `outline-offset` outside the border box and
+    // its stroke grows outwards from there.
+    assert_eq!(rect.x, border.x - 5.0);
+    assert_eq!(rect.y, border.y - 5.0);
+    assert_eq!(rect.width, border.width + 10.0);
+    assert_eq!(rect.height, border.height + 10.0);
+}
+
+#[test]
+fn paints_rounded_outlines_without_square_corners() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:40px;height:40px;margin:20px;background-color:#000000;border-radius:16px;outline:2px solid #ff0000;outline-offset:2px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 100, 100, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 100 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+
+    assert_eq!(pixel(19, 19), Color::WHITE, "corner stays rounded");
+    assert_eq!(
+        pixel(40, 17),
+        Color::rgb(255, 0, 0),
+        "outline is painted outside the box"
+    );
+    assert_eq!(pixel(40, 19), Color::WHITE, "outline-offset leaves a gap");
+    assert_eq!(pixel(40, 40), Color::BLACK, "the border box stays intact");
 }
 
 #[test]
@@ -588,4 +626,105 @@ fn text_items_carry_the_requested_face() {
         .expect("text item");
 
     assert_eq!(face, nav_text::FontFace::BoldItalic);
+}
+
+#[test]
+fn scrollbar_thumb_scales_with_the_scrolled_range() {
+    assert_eq!(nav_paint::scrollbar_thumb(100.0, 100.0, 0.0), None);
+    let top = nav_paint::scrollbar_thumb(100.0, 400.0, 0.0).expect("thumb");
+    assert_eq!(top.offset, 0.0);
+    assert_eq!(top.length, 25.0);
+    let bottom = nav_paint::scrollbar_thumb(100.0, 400.0, 300.0).expect("thumb");
+    assert_eq!(bottom.offset, 75.0);
+    assert_eq!(bottom.length, 25.0);
+    // Long content keeps a minimum grab size and cannot overshoot the track.
+    let long = nav_paint::scrollbar_thumb(100.0, 100_000.0, 0.0).expect("thumb");
+    assert_eq!(long.length, 24.0);
+}
+
+#[test]
+fn paints_vertical_and_horizontal_scrollbars() {
+    let mut canvas = nav_paint::Canvas::new(50, 50, Color::WHITE);
+    nav_paint::paint_vertical_scrollbar(&mut canvas, 50.0, 150.0, 0.0);
+    // The vertical thumb sits on the right edge and covers a third of the
+    // track.
+    assert_ne!(
+        canvas.pixels()[(5 * 50 + 45) * 4..(5 * 50 + 45) * 4 + 3],
+        [255, 255, 255]
+    );
+    assert_eq!(
+        canvas.pixels()[(40 * 50 + 45) * 4..(40 * 50 + 45) * 4 + 3],
+        [255, 255, 255],
+        "the thumb stops after a third of the viewport"
+    );
+
+    let rect = nav_layout::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 40.0,
+    };
+    let mut canvas = nav_paint::Canvas::new(100, 40, Color::WHITE);
+    nav_paint::paint_horizontal_scrollbar(&mut canvas, rect, 100.0, 100.0);
+    assert_eq!(
+        canvas.pixels()[(30 * 100 + 5) * 4..(30 * 100 + 5) * 4 + 3],
+        [255, 255, 255],
+        "the thumb is pushed to the right when fully scrolled"
+    );
+    assert_ne!(
+        canvas.pixels()[(30 * 100 + 80) * 4..(30 * 100 + 80) * 4 + 3],
+        [255, 255, 255]
+    );
+}
+
+#[test]
+fn downscaled_images_are_box_filtered() {
+    let image = nav_layout::ImageData {
+        width: 2,
+        height: 1,
+        pixels: vec![255, 0, 0, 255, 0, 0, 255, 255].into(),
+    };
+    let mut canvas = nav_paint::Canvas::new(1, 1, Color::WHITE);
+    canvas.draw_image(
+        nav_layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+        &image,
+        nav_css::BorderRadius::default(),
+        None,
+    );
+    assert_eq!(
+        canvas.pixels(),
+        [128, 0, 128, 255],
+        "reducing two source pixels to one averages them instead of picking a neighbour"
+    );
+}
+
+#[test]
+fn enlarged_images_are_interpolated() {
+    let image = nav_layout::ImageData {
+        width: 2,
+        height: 1,
+        pixels: vec![255, 0, 0, 255, 0, 0, 255, 255].into(),
+    };
+    let mut canvas = nav_paint::Canvas::new(4, 1, Color::WHITE);
+    canvas.draw_image(
+        nav_layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 4.0,
+            height: 1.0,
+        },
+        &image,
+        nav_css::BorderRadius::default(),
+        None,
+    );
+    let middle = &canvas.pixels()[4..8];
+    assert!(
+        middle[0] > 0 && middle[0] < 255 && middle[2] > 0 && middle[2] < 255,
+        "the pixel between the two sources blends them: {middle:?}"
+    );
 }

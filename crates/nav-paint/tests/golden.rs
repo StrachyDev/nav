@@ -80,6 +80,21 @@ fn dump(list: &DisplayList) -> String {
                     format_clip(*clip)
                 ));
             }
+            DisplayItem::Outline {
+                rect,
+                width,
+                color,
+                clip,
+                ..
+            } => {
+                output.push_str(&format!(
+                    "outline rect={} width={} color={} clip={}\n",
+                    format_rect(*rect),
+                    number(*width),
+                    format_color(*color),
+                    format_clip(*clip)
+                ));
+            }
         }
     }
     output

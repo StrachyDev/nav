@@ -46,6 +46,14 @@ pub enum DisplayItem {
         radius: nav_css::BorderRadius,
         clip: Option<Rect>,
     },
+    /// Draw a rounded outline ring inside `rect`, with the given stroke width.
+    Outline {
+        rect: Rect,
+        radius: nav_css::BorderRadius,
+        width: f32,
+        color: Color,
+        clip: Option<Rect>,
+    },
 }
 
 /// A list of display items in paint order.
@@ -347,38 +355,41 @@ fn paint_outline(
     }
     let offset = layout_box.outline_offset();
     let border = layout_box.border_box();
+    let delta = offset + width;
     let rect = Rect {
-        x: border.x - offset + x_offset,
-        y: border.y - offset,
-        width: border.width + 2.0 * offset,
-        height: border.height + 2.0 * offset,
+        x: border.x - delta + x_offset,
+        y: border.y - delta,
+        width: border.width + 2.0 * delta,
+        height: border.height + 2.0 * delta,
     };
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
+    let radius = expand_radius(layout_box.border_radius(), delta);
+    list.push(DisplayItem::Outline {
+        rect,
+        radius,
+        width,
+        color,
+        clip,
+    });
+}
 
-    let middle_height = (rect.height - width - width).max(0.0);
-    let middle_y = rect.y + width;
-    push_rect(list, rect.x, rect.y, rect.width, width, color, clip);
-    push_rect(
-        list,
-        rect.x,
-        rect.y + rect.height - width,
-        rect.width,
-        width,
-        color,
-        clip,
-    );
-    push_rect(list, rect.x, middle_y, width, middle_height, color, clip);
-    push_rect(
-        list,
-        rect.x + rect.width - width,
-        middle_y,
-        width,
-        middle_height,
-        color,
-        clip,
-    );
+/// Expands pixel radii by `delta`; percentage radii stay proportional.
+fn expand_radius(radius: nav_css::BorderRadius, delta: f32) -> nav_css::BorderRadius {
+    let expand = |value: f32| {
+        if value < 0.0 {
+            value
+        } else {
+            (value + delta).max(0.0)
+        }
+    };
+    nav_css::BorderRadius {
+        top_left: expand(radius.top_left),
+        top_right: expand(radius.top_right),
+        bottom_right: expand(radius.bottom_right),
+        bottom_left: expand(radius.bottom_left),
+    }
 }
 
 fn push_rect(

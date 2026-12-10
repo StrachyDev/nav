@@ -10,4 +10,7 @@ mod raster;
 pub use display_list::{
     DisplayItem, DisplayList, build_display_list, build_display_list_with_scroll,
 };
-pub use raster::{Canvas, render_to_canvas, render_to_canvas_scrolled};
+pub use raster::{
+    Canvas, ScrollbarThumb, paint_horizontal_scrollbar, paint_vertical_scrollbar, render_to_canvas,
+    render_to_canvas_scrolled, scrollbar_thumb,
+};
