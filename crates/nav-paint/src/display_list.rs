@@ -103,6 +103,105 @@ impl DisplayList {
     pub fn text_engine(&self) -> &TextEngine {
         &self.text
     }
+
+    /// Returns a copy of the list magnified by `factor`, for page zoom and
+    /// high-DPI screens.
+    ///
+    /// Geometry, clips, radii, stroke widths and text metrics are all
+    /// multiplied, and glyphs are rasterized again at the larger size, so
+    /// text stays sharp instead of being stretched as a bitmap would be.
+    pub fn scaled(&self, factor: f32) -> DisplayList {
+        let scale_rect = |rect: Rect| Rect {
+            x: rect.x * factor,
+            y: rect.y * factor,
+            width: rect.width * factor,
+            height: rect.height * factor,
+        };
+        let scale_clip = |clip: Option<Rect>| clip.map(scale_rect);
+        let scale_radius = |radius: nav_css::BorderRadius| nav_css::BorderRadius {
+            top_left: radius.top_left * factor,
+            top_right: radius.top_right * factor,
+            bottom_right: radius.bottom_right * factor,
+            bottom_left: radius.bottom_left * factor,
+        };
+        let items = self
+            .items
+            .iter()
+            .map(|item| match item {
+                DisplayItem::FillRect {
+                    rect,
+                    color,
+                    radius,
+                    clip,
+                } => DisplayItem::FillRect {
+                    rect: scale_rect(*rect),
+                    color: *color,
+                    radius: scale_radius(*radius),
+                    clip: scale_clip(*clip),
+                },
+                DisplayItem::LinearGradient {
+                    rect,
+                    gradient,
+                    radius,
+                    clip,
+                } => DisplayItem::LinearGradient {
+                    rect: scale_rect(*rect),
+                    gradient: gradient.clone(),
+                    radius: scale_radius(*radius),
+                    clip: scale_clip(*clip),
+                },
+                DisplayItem::Text {
+                    x,
+                    y,
+                    text,
+                    color,
+                    font_size,
+                    line_height,
+                    letter_spacing,
+                    face,
+                    clip,
+                } => DisplayItem::Text {
+                    x: x * factor,
+                    y: y * factor,
+                    text: text.clone(),
+                    color: *color,
+                    font_size: font_size * factor,
+                    line_height: line_height * factor,
+                    letter_spacing: letter_spacing * factor,
+                    face: *face,
+                    clip: scale_clip(*clip),
+                },
+                DisplayItem::Image {
+                    rect,
+                    image,
+                    radius,
+                    clip,
+                } => DisplayItem::Image {
+                    rect: scale_rect(*rect),
+                    image: image.clone(),
+                    radius: scale_radius(*radius),
+                    clip: scale_clip(*clip),
+                },
+                DisplayItem::Outline {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                    clip,
+                } => DisplayItem::Outline {
+                    rect: scale_rect(*rect),
+                    radius: scale_radius(*radius),
+                    width: width * factor,
+                    color: *color,
+                    clip: scale_clip(*clip),
+                },
+            })
+            .collect();
+        DisplayList {
+            items,
+            text: Arc::clone(&self.text),
+        }
+    }
 }
 
 /// Builds a display list from a laid-out tree.
