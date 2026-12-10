@@ -10,11 +10,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use nav_engine::{LayoutTree, Page};
+use nav_engine::{
+    LayoutTree, Page, Rect, ScrollableArea, Scrollbar, horizontal_scrollbar, vertical_scrollbar,
+};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
@@ -112,6 +114,39 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The scrollbar currently being dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollTarget {
+    Page,
+    Area(nav_dom::NodeId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScrollDrag {
+    target: ScrollTarget,
+    start: (f32, f32),
+    start_scroll: f32,
+    max_scroll: f32,
+    track_length: f32,
+    thumb_length: f32,
+}
+
+fn contains(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+/// Maps mouse movement along a scrollbar track to a new scroll offset.
+fn drag_scroll(
+    origin: f32,
+    delta: f32,
+    max_scroll: f32,
+    track_length: f32,
+    thumb_length: f32,
+) -> f32 {
+    let usable = (track_length - thumb_length).max(1.0);
+    (origin + delta * max_scroll / usable).clamp(0.0, max_scroll)
+}
+
 struct ViewerApp {
     page: Page,
     initial_size: (u32, u32),
@@ -122,6 +157,7 @@ struct ViewerApp {
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     scroll_y: f32,
     scroll_x: HashMap<nav_dom::NodeId, f32>,
+    scroll_drag: Option<ScrollDrag>,
     cursor: (f32, f32),
     modifiers: ModifiersState,
 }
@@ -138,9 +174,126 @@ impl ViewerApp {
             surface: None,
             scroll_y: 0.0,
             scroll_x: HashMap::new(),
+            scroll_drag: None,
             cursor: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
         }
+    }
+
+    fn request_redraw(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn page_scrollbar(&self) -> Option<Scrollbar> {
+        let layout = self.layout.as_ref()?;
+        vertical_scrollbar(
+            self.layout_size.0 as f32,
+            self.layout_size.1 as f32,
+            layout.content_height(),
+            self.scroll_y,
+        )
+    }
+
+    fn area_scrollbar(&self, area: &ScrollableArea) -> Option<Scrollbar> {
+        let offset = self.scroll_x.get(&area.node).copied().unwrap_or(0.0);
+        let rect = Rect {
+            y: area.rect.y - self.scroll_y,
+            ..area.rect
+        };
+        horizontal_scrollbar(rect, area.max_scroll_x, offset)
+    }
+
+    /// Starts dragging a scrollbar or pages towards a click on its track.
+    fn begin_scroll(&mut self, x: f32, y: f32) {
+        let Some(layout) = self.layout.as_ref() else {
+            return;
+        };
+        let content_height = layout.content_height();
+        let areas = layout.scrollable_areas();
+        let page = self.page_scrollbar();
+        let area_bars: Vec<_> = areas
+            .into_iter()
+            .filter_map(|area| self.area_scrollbar(&area).map(|bar| (area, bar)))
+            .collect();
+
+        // Container bars are painted after the page bar, so they win overlaps.
+        for (area, bar) in &area_bars {
+            if !contains(bar.track, x, y) {
+                continue;
+            }
+            if contains(bar.thumb, x, y) {
+                let offset = self.scroll_x.get(&area.node).copied().unwrap_or(0.0);
+                self.scroll_drag = Some(ScrollDrag {
+                    target: ScrollTarget::Area(area.node),
+                    start: (x, y),
+                    start_scroll: offset,
+                    max_scroll: area.max_scroll_x,
+                    track_length: bar.track.width,
+                    thumb_length: bar.thumb.width,
+                });
+            } else {
+                let step = if x < bar.thumb.x {
+                    -area.rect.width
+                } else {
+                    area.rect.width
+                };
+                let offset = self.scroll_x.entry(area.node).or_default();
+                *offset = (*offset + step).clamp(0.0, area.max_scroll_x);
+            }
+            self.request_redraw();
+            return;
+        }
+
+        let Some(bar) = page else {
+            return;
+        };
+        if !contains(bar.track, x, y) {
+            return;
+        }
+        if contains(bar.thumb, x, y) {
+            self.scroll_drag = Some(ScrollDrag {
+                target: ScrollTarget::Page,
+                start: (x, y),
+                start_scroll: self.scroll_y,
+                max_scroll: (content_height - self.layout_size.1 as f32).max(0.0),
+                track_length: bar.track.height,
+                thumb_length: bar.thumb.height,
+            });
+        } else {
+            let step = if y < bar.thumb.y {
+                -(self.layout_size.1 as f32)
+            } else {
+                self.layout_size.1 as f32
+            };
+            self.scroll_y = (self.scroll_y + step).max(0.0);
+        }
+        self.request_redraw();
+    }
+
+    fn update_scroll_drag(&mut self, x: f32, y: f32) {
+        let Some(drag) = self.scroll_drag else {
+            return;
+        };
+        let delta = match drag.target {
+            ScrollTarget::Page => y - drag.start.1,
+            ScrollTarget::Area(_) => x - drag.start.0,
+        };
+        let next = drag_scroll(
+            drag.start_scroll,
+            delta,
+            drag.max_scroll,
+            drag.track_length,
+            drag.thumb_length,
+        );
+        match drag.target {
+            ScrollTarget::Page => self.scroll_y = next,
+            ScrollTarget::Area(node) => {
+                self.scroll_x.insert(node, next);
+            }
+        }
+        self.request_redraw();
     }
 
     /// Reloads the page from disk, keeping the current frame when it fails.
@@ -154,6 +307,7 @@ impl ViewerApp {
                 // Content and node identifiers belong to the old document.
                 self.scroll_y = 0.0;
                 self.scroll_x.clear();
+                self.scroll_drag = None;
                 if let Some(window) = &self.window {
                     window.set_title(&window_title(&self.page));
                     window.request_redraw();
@@ -396,6 +550,22 @@ impl ApplicationHandler for ViewerApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
+                if self.scroll_drag.is_some() {
+                    self.update_scroll_drag(self.cursor.0, self.cursor.1);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if button != MouseButton::Left {
+                    return;
+                }
+                match state {
+                    ElementState::Pressed => self.begin_scroll(self.cursor.0, self.cursor.1),
+                    ElementState::Released => {
+                        if self.scroll_drag.take().is_some() {
+                            self.request_redraw();
+                        }
+                    }
+                }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
@@ -441,5 +611,27 @@ mod tests {
     fn rejects_missing_path_and_unknown_arguments() {
         assert!(args(&[]).is_err());
         assert!(args(&["page.html", "--unknown"]).is_err());
+    }
+
+    #[test]
+    fn drag_scroll_maps_thumb_travel_to_the_scroll_range() {
+        // A quarter-long thumb has three quarters of the track to travel.
+        assert!((drag_scroll(0.0, 75.0, 300.0, 100.0, 25.0) - 300.0).abs() < 0.001);
+        assert_eq!(drag_scroll(0.0, 500.0, 300.0, 100.0, 25.0), 300.0);
+        assert_eq!(drag_scroll(300.0, -500.0, 300.0, 100.0, 25.0), 0.0);
+    }
+
+    #[test]
+    fn hit_testing_uses_the_rounded_track() {
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        assert!(contains(rect, 10.0, 20.0));
+        assert!(contains(rect, 39.9, 59.9));
+        assert!(!contains(rect, 40.0, 30.0));
+        assert!(!contains(rect, 20.0, 60.0));
     }
 }

@@ -19,8 +19,11 @@ pub use nav_css::{
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
-pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect};
-pub use nav_paint::{Canvas, DisplayItem, DisplayList, build_display_list, render_to_canvas};
+pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
+pub use nav_paint::{
+    Canvas, DisplayItem, DisplayList, Scrollbar, build_display_list, horizontal_scrollbar,
+    render_to_canvas, vertical_scrollbar,
+};
 pub use nav_text::{GlyphBitmap, LineMetrics, TextEngine, TextStyle};
 pub use page::Page;
 pub use source::{Source, SourceError};

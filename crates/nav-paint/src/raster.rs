@@ -606,6 +606,79 @@ pub fn scrollbar_thumb(track: f32, content: f32, scroll: f32) -> Option<Scrollba
     })
 }
 
+/// A scrollbar groove and its thumb, in canvas coordinates.
+///
+/// The viewer uses the same geometry for hit-testing and dragging that the
+/// rasterizer uses for painting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrollbar {
+    /// The full draggable groove.
+    pub track: nav_layout::Rect,
+    /// The thumb inside the groove.
+    pub thumb: nav_layout::Rect,
+}
+
+/// Computes the document scrollbar along the right edge of the viewport.
+pub fn vertical_scrollbar(
+    viewport_width: f32,
+    viewport_height: f32,
+    content_height: f32,
+    scroll_y: f32,
+) -> Option<Scrollbar> {
+    let thumb = scrollbar_thumb(viewport_height, content_height, scroll_y)?;
+    let x = viewport_width - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
+    Some(Scrollbar {
+        track: nav_layout::Rect {
+            x,
+            y: 0.0,
+            width: SCROLLBAR_THICKNESS,
+            height: viewport_height,
+        },
+        thumb: nav_layout::Rect {
+            x,
+            y: thumb.offset,
+            width: SCROLLBAR_THICKNESS,
+            height: thumb.length,
+        },
+    })
+}
+
+/// Computes a horizontal scrollbar along the bottom of a scroll container.
+pub fn horizontal_scrollbar(
+    rect: nav_layout::Rect,
+    max_scroll_x: f32,
+    scroll_x: f32,
+) -> Option<Scrollbar> {
+    let thumb = scrollbar_thumb(rect.width, rect.width + max_scroll_x, scroll_x)?;
+    let y = rect.y + rect.height - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
+    Some(Scrollbar {
+        track: nav_layout::Rect {
+            x: rect.x,
+            y,
+            width: rect.width,
+            height: SCROLLBAR_THICKNESS,
+        },
+        thumb: nav_layout::Rect {
+            x: rect.x + thumb.offset,
+            y,
+            width: thumb.length,
+            height: SCROLLBAR_THICKNESS,
+        },
+    })
+}
+
+/// Paints a thumb into the canvas.
+pub fn paint_scrollbar(canvas: &mut Canvas, scrollbar: Scrollbar) {
+    let thumb = scrollbar.thumb;
+    canvas.fill_rect(
+        thumb.x.round() as i32,
+        thumb.y.round() as i32,
+        thumb.width.round() as i32,
+        thumb.height.round() as i32,
+        SCROLLBAR_COLOR,
+    );
+}
+
 /// Paints the document scrollbar along the right edge of the viewport.
 pub fn paint_vertical_scrollbar(
     canvas: &mut Canvas,
@@ -613,18 +686,10 @@ pub fn paint_vertical_scrollbar(
     content_height: f32,
     scroll_y: f32,
 ) {
-    let Some(thumb) = scrollbar_thumb(viewport_height, content_height, scroll_y) else {
-        return;
-    };
-    let x = canvas.width() as f32 - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
-    let y = SCROLLBAR_MARGIN + thumb.offset;
-    canvas.fill_rect(
-        x.round() as i32,
-        y.round() as i32,
-        SCROLLBAR_THICKNESS as i32,
-        thumb.length.round() as i32,
-        SCROLLBAR_COLOR,
-    );
+    let width = canvas.width() as f32;
+    if let Some(scrollbar) = vertical_scrollbar(width, viewport_height, content_height, scroll_y) {
+        paint_scrollbar(canvas, scrollbar);
+    }
 }
 
 /// Paints a horizontal scrollbar along the bottom of a scroll container.
@@ -634,18 +699,9 @@ pub fn paint_horizontal_scrollbar(
     max_scroll_x: f32,
     scroll_x: f32,
 ) {
-    let Some(thumb) = scrollbar_thumb(rect.width, rect.width + max_scroll_x, scroll_x) else {
-        return;
-    };
-    let x = rect.x + thumb.offset;
-    let y = rect.y + rect.height - SCROLLBAR_MARGIN - SCROLLBAR_THICKNESS;
-    canvas.fill_rect(
-        x.round() as i32,
-        y.round() as i32,
-        thumb.length.round() as i32,
-        SCROLLBAR_THICKNESS as i32,
-        SCROLLBAR_COLOR,
-    );
+    if let Some(scrollbar) = horizontal_scrollbar(rect, max_scroll_x, scroll_x) {
+        paint_scrollbar(canvas, scrollbar);
+    }
 }
 
 /// Renders a display list into a canvas.
