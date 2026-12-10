@@ -6,8 +6,10 @@ Ce document décrit la fondation technique du projet et le pipeline réellement
 implémenté. Le parsing HTML5 est intégré via `html5ever`, produit un DOM
 `nav-dom`, un sous-ensemble CSS calcule des styles, un étage de disposition
 calcule des boîtes et rectangles, une display list les traduit en primitives, et
-un rasteriseur logiciel headless les peint. JavaScript, le réseau et le rendu
-GPU restent volontairement hors périmètre.
+un rasteriseur logiciel headless les peint. `nav-net` charge les documents et
+leurs ressources par URL (`file`, `data`, `about:blank`, `http`/`https`), et
+`nav-viewer` en fait un navigateur fenêtré (barre d'adresse, liens, historique).
+JavaScript et le rendu GPU restent volontairement hors périmètre.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -25,8 +27,9 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à neuf crates.
-2. Chargement d'un fichier local en UTF-8.
+1. Workspace Cargo à dix crates.
+2. Chargement d'un fichier local en UTF-8 strict, ou d'un document et de ses
+   ressources par URL avec décodage des encodages (`nav-net`).
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
 4. Parsing HTML5 via `html5ever`, avec adaptation `TreeSink` vers `nav-dom`.
 5. Sous-ensemble CSS via `cssparser` : sélecteurs simples, cascade, styles
@@ -87,6 +90,13 @@ nav/
 │   │   ├── src/display_list.rs
 │   │   ├── src/raster.rs
 │   │   └── tests/paint.rs
+│   ├── nav-net/
+│   │   ├── src/lib.rs
+│   │   ├── src/address.rs
+│   │   ├── src/data.rs
+│   │   ├── src/decode.rs
+│   │   ├── src/fetch.rs
+│   │   └── tests/fetch.rs
 │   ├── nav-cli/
 │   │   ├── src/main.rs
 │   │   ├── src/layout.rs
@@ -94,7 +104,14 @@ nav/
 │   │   ├── src/tree.rs
 │   │   └── tests/cli.rs
 │   └── nav-viewer/
-│       └── src/main.rs
+│       ├── src/main.rs
+│       ├── src/app.rs
+│       ├── src/address_bar.rs
+│       ├── src/chrome.rs
+│       ├── src/frame.rs
+│       ├── src/history.rs
+│       ├── src/pages.rs
+│       └── src/snapshot.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -107,13 +124,25 @@ n'accède pas au GPU et n'écrit pas sur la console.
 Responsabilité actuelle :
 
 - `source` : charger un fichier local, vérifier qu'il est en UTF-8 et exposer
-  son chemin et son contenu ;
+  son URL, son chemin éventuel et son contenu ; envelopper un texte déjà décodé
+  avec son URL (`Source::from_text`) ;
+- `loader` : `PageLoader` récupère un document par URL avec `nav-net`, choisit
+  le traitement selon le type MIME (HTML, image ou texte enveloppés dans un
+  document généré, erreur `UnsupportedType` sinon) et partage un moteur de
+  texte entre toutes les pages ;
+- `subresources` : récupérer et décoder feuilles et images sur au plus 8 fils
+  d'E/S (`std::thread::scope`), résultats remis dans l'ordre des requêtes ;
+  c'est le seul usage de threads du moteur ;
 - `page` : charger, parser, calculer les styles, et exposer le document, le mode
   de compatibilité, les erreurs récupérables, les feuilles de style et
-  l'arbre de styles ; charger les feuilles `<link rel="stylesheet">` locales
-  relatives au document ; décoder les images `<img>` locales (JPEG, PNG, GIF,
-  WebP, ICO) ; détenir le moteur de texte partagé par la disposition et la peinture ;
-  construire un arbre de disposition et rasteriser à la demande.
+  l'arbre de styles ; résoudre l'URL de base (`<base href>`) ; charger les
+  feuilles `<link rel="stylesheet">` et décoder les images `<img>` (JPEG, PNG,
+  GIF, WebP, ICO) via un `Fetcher` (hors ligne pour `Page::load`) ; détenir le
+  moteur de texte partagé par la disposition et la peinture ; construire un
+  arbre de disposition et rasteriser à la demande, éventuellement zoomé ;
+  refuser les ressources `file:` d'un document qui n'est pas lui-même `file:` ;
+  répondre aux questions de l'interface : titre, lien sous un point
+  (`link_at`, via `LayoutTree::hit_test`), position d'un `#fragment`.
 
 Responsabilités futures :
 
@@ -245,6 +274,48 @@ compatibilité, nombre d'erreurs de parsing, nombre de feuilles de style auteur)
 l'arbre DOM indenté, les styles calculés de chaque élément, puis l'arbre de
 disposition (viewport fixe de 800 px). Les messages de parsing récupérables
 sont écrits sur la sortie d'erreur.
+
+### `nav-net`
+
+Chargement des ressources, sans dépendance vers le reste du moteur :
+
+- `Fetcher` : `file:` (avec index HTML des dossiers), `data:` (RFC 2397,
+  base64 tolérant), `about:blank` et, en ligne, `http`/`https` via `ureq`
+  (HTTP/1.1, redirections, gzip, délais de 10 s à la connexion et 30 s au
+  total, 32 Mio par ressource). Le TLS passe par `rustls` avec le fournisseur
+  `ring`, qui ne demande qu'un compilateur C (contrairement à `aws-lc-rs`), et
+  les racines Mozilla de `webpki-roots`. Les statuts HTTP d'erreur ne sont pas
+  des erreurs : leur corps est rendu. `Fetcher::offline` n'ouvre jamais de
+  socket, ce qui garde `Page::load` et les tests déterministes ;
+- `decode_html` / `decode_text` : BOM, `charset` HTTP, `<meta charset>` (ou
+  `@charset`), puis UTF-8, avec repli windows-1252 pour du HTML non UTF-8, via
+  `encoding_rs` ;
+- `parse_address` : interprétation de la barre d'adresse (URL, chemins
+  Windows/Unix, chemins relatifs existants, `localhost` et IP en `http`,
+  domaines nus en `https`, recherche DuckDuckGo HTML sinon).
+
+Les tests HTTP utilisent un petit serveur sur la boucle locale : ils ne
+dépendent pas d'Internet.
+
+### `nav-viewer`
+
+Navigateur fenêtré, adaptateur périphérique au-dessus de `nav-engine` :
+
+- `app` : boucle d'événements `winit`, navigation (empilement, rechargement,
+  parcours de l'historique, ancres sans rechargement), chargement sur un fil
+  dédié qui renvoie la `Page` par `EventLoopProxy` (un identifiant écarte les
+  résultats périmés), zoom, défilement, raccourcis ;
+- `address_bar` : modèle d'édition de la barre d'adresse (curseur, sélection,
+  mots), indépendant de l'affichage ;
+- `chrome` : géométrie, rendu et hit-test de la barre d'outils ; rectangles et
+  texte passent par la display list du moteur, les icônes sont des traits
+  anticrénelés (la police embarquée n'a pas de flèches) ;
+- `frame` : composition dans le tampon `softbuffer` ; la page n'est repeinte
+  que si sa clé (génération, taille, zoom, défilements) change ;
+- `history`, `pages` : historique de session et pages générées (accueil,
+  erreurs) ;
+- `snapshot` (tests) : composition headless d'une frame complète vérifiée au
+  pixel près, exportable en PNG avec `NAV_SNAPSHOT_DIR`.
 
 ### `nav-text`
 
@@ -424,6 +495,7 @@ au-delà de l'alpha simple ni rendu GPU/fenêtre.
 ### Dépendances actuelles
 
 ```text
+nav-cli, nav-viewer ──▶ nav-engine ──▶ nav-net ──▶ url, encoding_rs, ureq (rustls/ring)
 nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
                         ├──▶ nav-css ──▶ nav-dom
                         │            └──▶ cssparser
@@ -437,11 +509,12 @@ nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
                         └──▶ nav-dom
 nav-html ──▶ html5ever
 nav-engine ──▶ image
-nav-viewer ──▶ winit, softbuffer
+nav-viewer ──▶ winit, softbuffer, arboard
 ```
 
-`html5ever`, `cssparser`, `image`, `fontdue`, `winit` et `softbuffer` sont les
-dépendances externes directes de production. Le `Cargo.lock` est versionné, car
+`html5ever`, `cssparser`, `image`, `fontdue`, `url`, `encoding_rs`, `ureq`,
+`rustls`, `winit`, `softbuffer` et `arboard` sont les dépendances externes
+directes de production. Le `Cargo.lock` est versionné, car
 le projet produit une application.
 
 ## Dépendances externes
@@ -450,10 +523,15 @@ le projet produit une application.
 |---|---|---|
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
-| `image` | Décodage JPEG/PNG/GIF/WebP/ICO | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
+| `image` | Décodage JPEG/PNG/GIF/WebP/ICO | Intégré dans `nav-engine` pour les `<img>`, quelle que soit leur origine |
 | `fontdue` | Rasterisation TrueType/OpenType | Intégré dans `nav-text` ; la police Noto Sans est embarquée |
+| `url` | URL WHATWG, résolution des références | Intégré dans `nav-net`, réexporté par `nav-engine` |
+| `encoding_rs` | Encoding Standard (celui de Firefox) | Intégré dans `nav-net` pour décoder HTML et CSS |
+| `ureq` | Client HTTP/1.1 synchrone, redirections, gzip | Intégré dans `nav-net` ; préféré à `reqwest` pour éviter un runtime asynchrone |
+| `rustls` + `ring` + `webpki-roots` | TLS sans OpenSSL, racines Mozilla | Fournisseur `ring` choisi car `aws-lc-rs` exige CMake/NASM sous Windows |
 | `winit` | Fenêtrage multiplateforme | Intégré dans `nav-viewer` |
 | `softbuffer` | Présentation logicielle dans une fenêtre | Intégré dans `nav-viewer` |
+| `arboard` | Presse-papiers texte | Intégré dans `nav-viewer`, sans la fonction image (`default-features = false`) |
 | `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
 | `markup5ever_rcdom` | DOM de test de html5ever | À éviter en production : structure explicitement non supportée |
@@ -941,14 +1019,16 @@ celles des dépendances actuelles et futures sont documentées dans
 3. Ajouter des golden tests de disposition/display list et des benchmarks
    avant d'attaquer l'incrémental.
 4. Étudier `wgpu` dans un spike isolé.
-5. Seulement ensuite, envisager l'interaction et le réseau.
+5. Interaction et réseau : faits (navigation, liens, historique). Suivants
+   naturels : formulaires `GET`, cookies, onglets, cache HTTP, puis
+   invalidation fine pour éviter de recalculer toute la page.
 
 ## Non-objectifs actuels
 
 - JavaScript ;
 - moteur CSS complet ;
 - rendu GPU ;
-- accès réseau ;
+- formulaires, cookies, cache HTTP et HTTP/2 ;
 - abstractions de plateforme ;
 - optimisation prématurée de la mémoire ou du CPU ;
 - compatibilité avec l'ensemble du Web.

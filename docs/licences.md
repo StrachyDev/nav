@@ -18,8 +18,10 @@ de l'Exhibit A de la licence.
 ## Licences des dépendances
 
 Le projet utilise aujourd'hui `html5ever` pour le parsing HTML5, `cssparser`
-pour la syntaxe CSS, `image` pour le décodage des images locales, `fontdue`
-pour le rendu du texte, et `winit`/`softbuffer` pour le viewer fenêtré. Les
+pour la syntaxe CSS, `image` pour le décodage des images, `fontdue` pour le
+rendu du texte, `url`, `encoding_rs`, `ureq` et `rustls` (avec `ring` et
+`webpki-roots`) pour le chargement réseau, et `winit`/`softbuffer`/`arboard`
+pour le navigateur fenêtré. Les
 licences des dépendances utilisées et étudiées pour la suite sont les suivantes :
 
 | Dépendance | Licence | Famille |
@@ -29,6 +31,17 @@ licences des dépendances utilisées et étudiées pour la suite sont les suivan
 | `fontdue` | MIT OR Apache-2.0 OR Zlib | permissive |
 | `softbuffer` | MIT OR Apache-2.0 | permissive |
 | `winit` | Apache-2.0 | permissive |
+| `url` | MIT OR Apache-2.0 | permissive |
+| `ureq` | MIT OR Apache-2.0 | permissive |
+| `rustls` | Apache-2.0 OR ISC OR MIT | permissive |
+| `ring` | Apache-2.0 AND ISC | permissive (les deux licences s'appliquent) |
+| `rustls-webpki`, `untrusted` | ISC | permissive |
+| `webpki-roots` (racines de confiance Mozilla) | CDLA-Permissive-2.0 | permissive, licence de données |
+| `encoding_rs` | (Apache-2.0 OR MIT) AND BSD-3-Clause | permissive avec clause de non-endossement |
+| `arboard` | MIT OR Apache-2.0 | permissive |
+| `clipboard-win` (dépendance Windows d'`arboard`) | BSL-1.0 | permissive |
+| `subtle` (dépendance de `rustls`) | BSD-3-Clause | permissive avec clause de non-endossement |
+| `icu_*`, `zerovec`, `yoke`, `tinystr`… (dépendances d'`url` via `idna`) | Unicode-3.0 | permissive, licence de données et logiciels Unicode |
 | `wgpu` | MIT OR Apache-2.0 | permissive |
 | Police `Noto Sans` (asset) | SIL Open Font License 1.1 | permissive |
 | `vello`, `cosmic-text`, `parley`, `swash` | MIT OR Apache-2.0 | permissive |

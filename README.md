@@ -6,23 +6,24 @@ Le projet vise à terme un moteur léger, mesuré et compréhensible, capable de
 
 ## État actuel
 
-Le dépôt contient les **fondations techniques** du projet, pas encore un navigateur fonctionnel :
+Le dépôt contient un **navigateur minimal utilisable pour les pages statiques** : une fenêtre avec barre d'adresse, liens cliquables et historique, au-dessus d'un moteur dont chaque étage reste volontairement limité :
 
 - workspace Cargo ;
-- chargement d'un fichier HTML local en UTF-8 ;
+- chargement des documents et ressources par URL (`nav-net`) : `http`/`https` (HTTP/1.1 via `ureq`, TLS via `rustls`), `file` (avec index des dossiers), `data` et `about:blank`, redirections, décodage des encodages (BOM, `charset` HTTP, `<meta charset>`, repli UTF-8/windows-1252) ;
+- chargement d'un fichier HTML local en UTF-8 strict pour la CLI et les tests (`Page::load`) ;
 - DOM minimal en arène (`nav-dom`) avec liens parent/enfants/frères et mutations ;
 - parsing HTML5 (`nav-html`) via `html5ever`, avec adaptation vers `nav-dom`, validé sur le corpus `html5lib-tests` de construction d'arbre ;
 - sous-ensemble CSS (`nav-css`) : sélecteurs simples, cascade, `style` inline et styles par défaut du navigateur ;
 - mesure et rasterisation du texte partagées (`nav-text`) : police TrueType embarquée (Noto Sans), métriques communes à la disposition et à la peinture, fallback bitmap 5x7 déterministe ;
 - disposition minimale (`nav-layout`) : boîtes bloc/inline/texte, conteneurs flex et grid minimaux, flottants gauche/droite avec `clear`, images remplacées, marges et remplissages, effondrement des marges verticales adjacentes, largeur disponible et hauteur selon le contenu, effondrement des espaces et retour à la ligne ;
 - display list et rasterisation logicielle headless (`nav-paint`) : rectangles de fond, coins arrondis simples, texte et images, export PPM ; `nav-engine` propage au canvas le fond CSS du document (fond de `html`, ou de `body` lorsque `html` est transparent) ;
-- orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` ;
-- CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ;
-- viewer fenêtré minimal (`nav-viewer`, `winit` + `softbuffer`) qui affiche la page rendue dans une fenêtre ;
+- orchestration chargement + parsing + styles + layout + rendu via `nav-engine::Page` et `PageLoader` (URL de base et `<base href>`, feuilles et images récupérées en parallèle, titre, lien sous un point, cible d'un `#fragment`, rendu zoomé) ;
+- CLI de diagnostic `nav` qui affiche l'arbre DOM, les styles calculés, l'arbre de disposition, et peut exporter une image PPM ou PNG, depuis un fichier ou une URL ;
+- navigateur fenêtré (`nav-viewer`, `winit` + `softbuffer`) : barre d'adresse éditable (URL, chemin local ou recherche DuckDuckGo), boutons précédent/suivant/recharger, liens cliquables avec URL au survol, historique avec restauration du défilement, ancres, chargement en arrière-plan avec barre de progression et arrêt, pages d'erreur, zoom (adapté par défaut à l'échelle de l'écran), presse-papiers et glisser-déposer de fichiers ;
 - tests automatisés ;
 - script de vérification locale, Rustfmt et Clippy.
 
-Ne sont pas encore implémentés : rendu GPU, réseau et JavaScript. Le CSS, la disposition et le rendu restent volontairement limités (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
+Ne sont pas encore implémentés : JavaScript, formulaires, cookies, onglets, cache HTTP et rendu GPU. Le CSS, la disposition et le rendu restent volontairement limités (voir les limites ci-dessous). Ces étapes seront ajoutées progressivement, avec des tests et des critères de validation propres.
 
 ## Prérequis
 
@@ -45,8 +46,9 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-text/               # mesures et rasterisation de texte partagées
 │   ├── nav-layout/             # disposition bloc/inline/texte
 │   ├── nav-paint/              # display list + rasterisation logicielle/PPM
+│   ├── nav-net/                # URL, fetch file/data/http(s), décodage du texte
 │   ├── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
-│   └── nav-viewer/             # viewer fenêtré minimal (winit + softbuffer)
+│   └── nav-viewer/             # navigateur fenêtré (winit + softbuffer)
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/profiling.md           # mesures, benchmarks et outils de profiling
 ├── docs/licences.md            # synthèse des obligations de licence
@@ -65,21 +67,26 @@ Compiler le workspace :
 cargo build --workspace
 ```
 
-Lancer la CLI sur un fichier local :
+Lancer la CLI sur un fichier local ou une URL :
 
 ```sh
 cargo run -p nav-cli -- chemin/vers/page.html
+cargo run -p nav-cli --release -- https://example.com/ --out rendu.png
 ```
+
+Un chemin est lu strictement (UTF-8, ressources locales uniquement) ; une URL
+(`http`, `https`, `file`, `data`, `about`) passe par le chargeur réseau.
 
 La CLI affiche la taille de la source, le mode de compatibilité, le nombre
 d'erreurs de parsing, le nombre de feuilles de style auteur, l'arbre DOM indenté,
 les styles calculés puis l'arbre de disposition. Les erreurs récupérables sont
 écrites sur la sortie d'erreur.
 
-Exporter un rendu headless (PPM P6, 800x600) :
+Exporter un rendu headless (PPM P6, ou PNG si le nom finit par `.png`, 800x600) :
 
 ```sh
 cargo run -p nav-cli -- chemin/vers/page.html --out rendu.ppm
+cargo run -p nav-cli -- chemin/vers/page.html --out rendu.png
 ```
 
 Afficher les durées de chargement, de layout et de rendu :
@@ -98,16 +105,34 @@ cargo run -p nav-cli --release -- examples/shaped.html --width 360 --height 800 
 `--scroll-x` accepte un sélecteur simple par nom de balise, `#id` ou `.classe`
 et borne l'offset à la plage de défilement du conteneur.
 
-Ouvrir la page dans une fenêtre (rendu logiciel) :
+Ouvrir le navigateur (rendu logiciel) :
 
 ```sh
-cargo run -p nav-viewer -- chemin/vers/page.html
-cargo run -p nav-viewer -- chemin/vers/page.html --width 1280 --height 720
+cargo run -p nav-viewer --release
+cargo run -p nav-viewer --release -- https://example.com/
+cargo run -p nav-viewer --release -- chemin/vers/page.html --width 1280 --height 720
 ```
 
-Le titre de la fenêtre reprend le nom du fichier. `R` ou `F5` recharge la page
-depuis le disque sans quitter le viewer ; si le rechargement échoue, la dernière
-frame reste affichée et l'erreur est écrite sur stderr.
+Sans argument, la page d'accueil s'ouvre avec la barre d'adresse active. Un
+argument peut être un fichier, une URL ou un nom de domaine. `--width` et
+`--height` fixent la taille initiale en pixels logiques.
+
+| Action | Raccourci |
+|---|---|
+| Aller à la barre d'adresse | `Ctrl+L`, `F6`, `Alt+D` ou clic |
+| Ouvrir l'adresse saisie | `Entrée` (URL, chemin, domaine nu ou recherche) |
+| Page précédente / suivante | `Alt+Gauche` / `Alt+Droite`, boutons de la souris, boutons ‹ › |
+| Recharger / arrêter | `F5`, `Ctrl+R` ou `R` / `Échap` |
+| Zoom | `Ctrl+plus`, `Ctrl+moins`, `Ctrl+0`, `Ctrl+molette` |
+| Défiler | molette, flèches, `Espace`, `Page préc./suiv.`, `Début`/`Fin` ; `Maj+molette` à l'horizontale |
+| Copier / couper / coller dans la barre | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
+
+Le titre de la fenêtre reprend le `<title>` de la page. Les liens s'ouvrent au
+clic, leur URL s'affiche en bas à gauche au survol, et un lien `#ancre` fait
+défiler la page sans la recharger. Les chargements se font hors du fil de
+l'interface ; une erreur réseau ou un type non pris en charge affiche une page
+d'erreur, et le rechargement conserve la position de défilement. Un fichier
+déposé sur la fenêtre est ouvert.
 
 Exécuter les tests :
 
@@ -166,17 +191,18 @@ Aucune CI distante n'est configurée. Le script `scripts/check.sh` peut être ex
 
 ## Limites volontaires de cette étape
 
-- Un seul document HTML local est accepté ; il peut référencer des feuilles CSS locales via `<link rel="stylesheet">` (pas de chargement réseau).
-- Le contenu doit être en UTF-8.
+- Les documents sont chargés par URL : `http`/`https` (HTTP/1.1, pas de HTTP/2, de cookies, de cache ni d'authentification ; limite de 32 Mio par ressource, délai global de 30 s), `file`, `data` et `about:blank`. Les sous-ressources sont les feuilles `<link rel="stylesheet">` et les `<img>` (au plus 300 par page), récupérées en parallèle sur 8 fils au plus ; une ressource en échec est ignorée. Les liens `javascript:`, `mailto:`, etc. ne sont pas suivis. Une page web (non `file:`) ne peut ni charger de ressource `file:` ni ouvrir un lien vers un fichier local ; taper le chemin dans la barre d'adresse reste possible. Les formulaires ne sont pas envoyés et leurs contrôles ne sont pas dessinés.
+- Les documents réseau sont décodés selon le BOM, le `charset` HTTP, `<meta charset>` puis UTF-8 (ou windows-1252 si les octets ne sont pas de l'UTF-8 valide). `Page::load` et la CLI sur un chemin exigent de l'UTF-8 strict.
+- Les images sont affichées dans une page générée, le texte brut ligne par ligne ; les autres types (PDF, archives…) produisent une page d'erreur.
 - La CLI charge, parse, calcule les styles, construit une disposition (largeur de viewport fixe de 800 px) puis affiche un résumé, l'arbre DOM, les styles calculés et l'arbre de disposition.
-- Le rendu est logiciel : export PPM (800x600) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond, texte TrueType (quatre faces Noto Sans embarquées — regular, bold, italic, bold-italic —, fallback bitmap 5x7 pour les tests), métriques partagées entre disposition et peinture, et images locales JPEG/PNG/GIF/WebP/ICO. Les images réduites sont lissées par moyennage de la zone source. Pas de GPU. Le rendu de texte ne fait pas encore de shaping ni de bidi.
+- Le rendu est logiciel : export PPM ou PNG (800x600 par défaut) via la CLI et affichage dans une fenêtre via `nav-viewer` (`winit` + `softbuffer`), avec rectangles de fond, texte TrueType (quatre faces Noto Sans embarquées — regular, bold, italic, bold-italic —, fallback bitmap 5x7 pour les tests), métriques partagées entre disposition et peinture, et images JPEG/PNG/GIF/WebP/ICO. Les images réduites sont lissées par moyennage de la zone source. Le zoom du viewer agrandit la display list (géométrie, rayons, tailles de police) : le texte est re-rasterisé à la taille finale plutôt qu'étiré ; il vaut par défaut le facteur d'échelle de l'écran. Pas de GPU. Le rendu de texte ne fait pas encore de shaping ni de bidi.
 - Le CSS pris en charge se limite aux sélecteurs de type, universel, id, classe, attribut (`[attr]`, `[attr=value]`), descendant et aux combinateurs enfant, adjacent et général (`>`, `+`, `~`), et aux pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)` ; aux propriétés `display` (`block`, `inline`, `inline-block`, `flex`, `grid`, `contents`, `none`), `position` (`static`, `relative`, `absolute`, `fixed`) avec `top`/`right`/`bottom`/`left`, `float` (`left`, `right`, `none`) et `clear` (`left`, `right`, `both`, `none`), `color`, `background-color`, `background-image` limité à `linear-gradient()` (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci `background` pour une couleur unie ou un dégradé linéaire, `border-radius` avec rayons en pixels ou pourcentages, `min-height`/`max-height` en pixels ou `vh`, `font-size`, `font-weight`, `font-style`, `line-height`, `width`, `height`, `min-width`, `max-width`, `margin`, `padding`, `border` et ses variantes par côté (`border-top`/`right`/`bottom`/`left`, `border-*-width`/`style`/`color`, raccourcis `border-width`/`style`/`color`), `overflow`/`overflow-x`/`overflow-y` (avec découpe par axe ; défilement horizontal par conteneur dans le viewer au geste horizontal ou avec Maj + molette) et `scroll-snap-type: x mandatory | proximity` avec `scroll-snap-align: start | center | end` sur les enfants directs (MVP horizontal), `text-align`, `letter-spacing`, `text-transform` (`none`, `uppercase`, `lowercase`, `capitalize`), `text-decoration` (`underline`, `overline`, `line-through`), `outline` et `outline-offset`, `box-sizing`, `white-space`, `vertical-align` et aux propriétés de conteneur flex `flex-direction` (`row`, `row-reverse`, `column`, `column-reverse`), `flex-wrap` (`nowrap`, `wrap`, `wrap-reverse`), `justify-content`, `align-items`, `align-self`, `flex-grow`, `flex-shrink`, `flex-basis`, le raccourci `flex`, `gap`/`row-gap`/`column-gap` et `order`, ainsi qu'aux propriétés de grille `grid-template-columns`, `grid-template-rows`, `grid-column`, `grid-row`, `grid-template-areas`, `grid-area`, `grid-auto-flow`, `justify-items` et `justify-self` ; aux propriétés personnalisées `--x` avec `var(--x, fallback)` ; aux longueurs en pixels et aux expressions `calc()` avec `+`, `-`, `*`, `/` et parenthèses, ainsi qu'à `min()`, `max()` et `clamp()`, en pixels, pourcentages ou `rem` selon la propriété ; à `font-size` en `px`, `em`, `rem` ou `%` et `line-height` en `normal`, facteur sans unité, `px`, `em`, `rem` ou `%` ; aux pourcentages pour `width`, `min-width` et `max-width` ; aux marges automatiques horizontales (`margin: auto`) pour centrer une boîte de largeur définie, y compris dans une ligne flex (`margin-left: auto` pousse un item à droite) ; et aux couleurs nommées, hexadécimales, `rgb()`/`rgba()` et `transparent`. L'attribut HTML `hidden` masque l'élément via la feuille de style par défaut ; `overflow: hidden` et les propriétés par axe découpent le contenu débordant ; les valeurs `auto`/`scroll` découpent aussi, mais le viewer permet le défilement horizontal par conteneur au geste horizontal ou avec Maj + molette ; des barres de défilement superposées indiquent la position verticale de la page et horizontale de chaque conteneur, sans modifier la disposition ; le pouce peut être glissé et un clic sur la piste avance d'une page.
 - Le support grid est volontairement minimal : `display: grid`, `grid-template-columns` et `grid-template-rows` avec des pistes en pixels, pourcentages, `fr`, `auto` ou expressions `calc()`/`min()`/`max()`/`clamp()`, `repeat(n, …)`, `repeat(auto-fill/auto-fit, …)`, `minmax(min, max)` avec minimum réservé, `grid-column`/`grid-row` avec `span N`, numéros de ligne explicites (négatifs compris, `1 / -1` couvrant toute la grille) ou paires `début / fin`, le raccourci `grid-area` (`ligne-début / colonne-début / ligne-fin / colonne-fin` ou nom de zone), `grid-template-areas` avec `grid-area: <nom>` pour placer un élément dans une zone rectangulaire, `justify-items`/`justify-self` pour l'alignement horizontal dans la cellule, `justify-content` pour répartir l'espace libre entre les colonnes fixes, `grid-auto-flow` (`row`, `row dense`, `dense`) pour le remplissage ligne par ligne ou avec comblement des trous, et `gap`/`row-gap`/`column-gap`. Les items sont placés automatiquement ligne par ligne, les pistes `fr` et `auto` se partagent l'espace libre restant, les lignes automatiques prennent la hauteur de leur contenu, et les items à hauteur automatique sont étirés à la hauteur de leur cellule. Les noms de lignes, `grid-auto-flow: column` et les zones non rectangulaires ne sont pas pris en charge ; `auto-fit` ne replie pas les pistes vides et le nombre de répétitions ignore les pistes voisines.
 - Le support flexbox est volontairement partiel : main axis horizontal ou vertical (`row`/`row-reverse`/`column`/`column-reverse`) avec `flex-wrap` (`nowrap`, `wrap`, `wrap-reverse`), `flex-grow`, `flex-shrink`, `flex-basis`, le raccourci `flex`, `gap` (`row-gap`/`column-gap`), `align-self` et `order`, sans `align-content` ni alignement sur la ligne de base. Les items partent de leur `flex-basis` quand il est défini, sinon de leur taille intrinsèque ou explicite ; `order` les réordonne, l'espace libre est réparti selon `flex-grow`, les items qui débordent sont réduits selon `flex-shrink` (sans tenir compte des tailles min-content), les gaps espacent les items et les lignes, `align-self` surcharge `align-items` par item, `justify-content` répartit l'espace libre restant de chaque ligne, les marges automatiques absorbent l'espace libre avant `justify-content`, les lignes sont étirées transversalement comme avec `align-content: stretch`, et `align-items: stretch` étire la dimension transversale automatique. La page `examples/flex.html` sert de smoke test visuel.
 - Le positionnement est basique : les boîtes `absolute` et `fixed` sortent du flux et n'influencent pas la taille de leur parent. Une boîte absolue se résout contre la boîte de remplissage (padding box) de l'ancêtre positionné le plus proche, ou contre le viewport à défaut, et une boîte fixe contre le viewport ; `top`/`left` priment sur `bottom`/`right`, une boîte sans décalage conserve sa position statique, les décalages de `position: relative` sont appliqués après la disposition sans affecter le flux, et une largeur automatique sans encarts opposés utilise une approximation shrink-to-fit fondée sur la largeur max-content.
-- Les feuilles de style auteur sont lues dans les éléments `<style>`, les attributs `style` et les `<link rel="stylesheet">` locaux (chemins résolus relativement au fichier HTML). Les feuilles distantes et `@import` ne sont pas pris en charge. Les blocs `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels ; ils sont évalués à 800 px de large par `Page`.
-- Les images `<img>` locales (JPEG, PNG, GIF, WebP, ICO) sont décodées et dimensionnées par leurs métriques intrinsèques ou `width`/`height` CSS ; `srcset`, les images de fond via `url()`, SVG et les URL distantes ne sont pas pris en charge. Seul `linear-gradient()` est accepté comme `background-image` : pas de dégradés radiaux, répétés ni de couches multiples.
-- Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0), `cssparser` (MPL-2.0), `image` (MIT OR Apache-2.0), `fontdue` (MIT OR Apache-2.0 OR Zlib), `winit` (Apache-2.0) et `softbuffer` (MIT OR Apache-2.0). La police Noto Sans embarquée est distribuée sous licence SIL Open Font License 1.1 (les quatre faces regular, bold, italic et bold-italic partagent la même licence).
+- Les feuilles de style auteur sont lues dans les éléments `<style>`, les attributs `style` et les `<link rel="stylesheet">` (URL résolues contre l'URL de base du document). `@import` n'est pas pris en charge. Les blocs `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels ; ils sont évalués à 800 px de large par `Page`.
+- Les images `<img>` (JPEG, PNG, GIF, WebP, ICO ; locales, distantes ou `data:`) sont décodées et dimensionnées par leurs métriques intrinsèques ou `width`/`height` CSS ; sans `src`, le premier candidat de `srcset` est utilisé. Les images de fond via `url()` et SVG ne sont pas pris en charge. Seul `linear-gradient()` est accepté comme `background-image` : pas de dégradés radiaux, répétés ni de couches multiples.
+- Les dépendances externes de production sont `html5ever` (MIT OR Apache-2.0), `cssparser` (MPL-2.0), `image` (MIT OR Apache-2.0), `fontdue` (MIT OR Apache-2.0 OR Zlib), `url` (MIT OR Apache-2.0), `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause), `ureq` (MIT OR Apache-2.0), `rustls` (Apache-2.0 OR ISC OR MIT) avec `ring` (Apache-2.0 AND ISC) et `webpki-roots` (CDLA-Permissive-2.0), `winit` (Apache-2.0), `softbuffer` (MIT OR Apache-2.0) et `arboard` (MIT OR Apache-2.0). Le détail est dans [`docs/licences.md`](docs/licences.md). La police Noto Sans embarquée est distribuée sous licence SIL Open Font License 1.1 (les quatre faces regular, bold, italic et bold-italic partagent la même licence).
 - Les contenus de `<template>` sont stockés comme enfants ordinaires du template.
 - Les espaces de noms des éléments et des attributs (`xlink`, `xml`, `xmlns`) sont conservés.
 - Les cas `#document-fragment` du corpus `html5lib-tests` ne sont pas exécutés ; seul le parsing de documents complets est exposé.

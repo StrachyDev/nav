@@ -15,6 +15,8 @@ Fonctionnel :
 - Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, quatre faces Noto Sans embarquées : regular, bold, italic, bold-italic) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint, sélection de face par `font-weight` et `font-style`.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images JPEG/PNG/GIF/WebP/ICO lissées par moyennage de la zone source, contours arrondis, ascenseurs superposés pour la page et les conteneurs scrollables, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
+- Réseau (`nav-net`) : `Fetcher` pour `http`/`https` (`ureq` + `rustls`/`ring`), `file` (index des dossiers), `data` et `about:blank` ; décodage des encodages (`encoding_rs`) ; interprétation de la barre d'adresse. `PageLoader` (`nav-engine`) charge une page et ses feuilles/images par URL, en parallèle.
+- Navigateur (`nav-viewer`) : barre d'adresse, précédent/suivant/recharger/arrêter, liens cliquables, ancres, historique avec défilement restauré, chargement en arrière-plan, pages d'accueil et d'erreur, zoom, presse-papiers.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; barres de défilement superposées, pouce déplaçable et clic sur la piste ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 
@@ -319,7 +321,60 @@ sont documentées dans le backlog de `docs/architecture.md` et ne seront
 intégrées qu'après un déclencheur mesuré. Le cache de glyphes seul ne
 représenterait qu'environ 5 % de la frame actuelle.
 
-### 7. Étape suivante “grosse” (après 1-6)
+### 7. Navigation — terminé (MVP)
+
+Objectif : passer d'un afficheur de fichiers à un navigateur pour pages
+statiques.
+
+Fait :
+- crate `nav-net` : URL WHATWG (`url`), `Fetcher` en ligne ou hors ligne,
+  `file:` avec index HTML des dossiers, `data:` (base64 tolérant),
+  `about:blank`, HTTP/1.1 via `ureq` (redirections, gzip, délais, 32 Mio max)
+  et TLS `rustls` + `ring` + `webpki-roots` (compile avec MSVC seul, sans
+  CMake/NASM) ; décodage BOM / `charset` HTTP / `<meta charset>` / UTF-8 puis
+  windows-1252 ; `parse_address` (URL, chemins Windows/Unix, domaines nus,
+  `localhost`, recherche DuckDuckGo HTML) ;
+- `nav-engine` : `Source` porte une URL, `Page::from_source`, `PageLoader`
+  (documents HTML, images et texte enveloppés, types non pris en charge
+  signalés), `<base href>`, sous-ressources récupérées sur 8 fils au plus,
+  `Page::title`, `Page::link_at`, `Page::fragment_offset`,
+  `Page::render_layout_zoomed` ;
+- `nav-layout` : `LayoutTree::hit_test`, qui suit les mêmes découpes et
+  défilements horizontaux que la peinture ; `Rect::contains`/`intersect` ;
+- `nav-paint` : `DisplayList::scaled` pour le zoom et les écrans haute
+  densité (texte re-rasterisé à la taille finale) ;
+- `nav-cli` : URL en argument et export PNG ;
+- `nav-viewer` : barre d'outils dessinée avec la display list du moteur,
+  édition complète de l'adresse (sélection, mots, presse-papiers, AltGr),
+  liens au clic avec URL au survol, historique, ancres sans rechargement,
+  arrêt, pages d'erreur, zoom `Ctrl+±/0`, glisser-déposer de fichiers ;
+- `.gitattributes` force LF : sous Windows avec `core.autocrlf=true`, les
+  snapshots golden échouaient à cause des fins de ligne CRLF.
+
+Vérifié (Windows uniquement, Linux non construit) : `scripts/check.sh` complet ;
+pages réelles chargées et rendues par la CLI (example.com, Wikipédia, page
+historique du CERN en `http`, résultats DuckDuckGo HTML) ; certificats expirés
+et auto-signés refusés ; fenêtres réelles lancées sans argument, sur une URL, un
+domaine nu, un fichier local, Wikipédia et un fichier absent, avec le titre
+attendu et sans erreur ; composition de la barre d'outils vérifiée au pixel par
+les tests `snapshot`. La mise en page reste limitée par le sous-ensemble CSS.
+
+À valider à la main : les interactions dans la fenêtre (clics sur liens et
+boutons, saisie et sélection dans la barre d'adresse, AltGr, presse-papiers,
+glisser-déposer, boutons précédent/suivant de la souris), que l'outil de
+capture n'a pas pu piloter sur la machine de développement.
+
+Reste à faire, par ordre d'utilité :
+- formulaires `GET` (la recherche DuckDuckGo et beaucoup de sites en dépendent) ;
+- cookies (sessions, bandeaux de consentement) ;
+- styles recalculés à la taille réelle du viewport (`@media` est évalué à
+  800 px) ;
+- onglets ; cache HTTP ; HTTP/2 ;
+- finir `::before`/`::after` : le dernier commit n'en pose que
+  l'infrastructure (`content` est parsé mais ignoré, les sélecteurs de
+  pseudo-éléments ne matchent jamais).
+
+### 8. Étape suivante “grosse”
 
 - Pour le cas concret shaped, vérifier visuellement les points d'accroche dans
   le viewer à 360 px et 1280 px et contrôler le rendu des faces bold/oblique ;
