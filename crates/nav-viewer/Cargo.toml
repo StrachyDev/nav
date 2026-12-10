@@ -17,5 +17,8 @@ nav-engine = { path = "../nav-engine" }
 softbuffer = "0.4"
 winit = "0.30"
 
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
 [lints]
 workspace = true

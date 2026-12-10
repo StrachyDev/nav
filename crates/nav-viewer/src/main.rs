@@ -10,6 +10,8 @@ mod chrome;
 mod frame;
 mod history;
 mod pages;
+#[cfg(test)]
+mod snapshot;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
