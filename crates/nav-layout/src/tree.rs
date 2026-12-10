@@ -3194,6 +3194,13 @@ impl LayoutTree {
         None
     }
 
+    /// Tolerance for line-breaking width comparisons.
+    ///
+    /// Advancing token by token accumulates f32 rounding, so a line whose
+    /// advances sum to exactly a max-content width can exceed it by a few
+    /// ULPs and wrap spuriously.
+    const LINE_BREAK_EPSILON: f32 = 0.01;
+
     fn layout_text_box(&mut self, box_id: BoxId, inline: &mut InlineLayout, out: &mut Vec<BoxId>) {
         let (text, style, node) = {
             let b = &self.boxes[box_id.index()];
@@ -3265,7 +3272,10 @@ impl LayoutTree {
                 0.0
             };
 
-            if wraps && inline.x > inline.start_x && inline.x + space_width + token_width > limit {
+            if wraps
+                && inline.x > inline.start_x
+                && inline.x + space_width + token_width > limit + Self::LINE_BREAK_EPSILON
+            {
                 flush!();
                 inline.wrap();
             } else if space_width > 0.0 {
@@ -3281,7 +3291,10 @@ impl LayoutTree {
             }
             inline.pending_space = false;
 
-            if wraps && inline.x > inline.start_x && inline.x + token_width > limit {
+            if wraps
+                && inline.x > inline.start_x
+                && inline.x + token_width > limit + Self::LINE_BREAK_EPSILON
+            {
                 flush!();
                 inline.wrap();
             }
@@ -3294,7 +3307,7 @@ impl LayoutTree {
                 for ch in token.chars() {
                     let advance = text_engine.advance(ch, text_style);
                     if inline.x > inline.start_x
-                        && inline.x + advance > limit
+                        && inline.x + advance > limit + Self::LINE_BREAK_EPSILON
                         && !current.is_empty()
                     {
                         flush!();

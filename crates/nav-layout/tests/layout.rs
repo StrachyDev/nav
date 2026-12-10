@@ -4589,3 +4589,40 @@ fn inline_images_reserve_the_font_descent_below_their_margin_box() {
         "the image margin box sits on the baseline and the line keeps its descent"
     );
 }
+
+#[test]
+fn text_exactly_fitting_its_container_stays_on_one_line() {
+    let content = "Conditions générales d'utilisation";
+    let engine = Arc::new(TextEngine::embedded());
+    let text_style = nav_text::TextStyle::new(14.0);
+    let width = engine.text_width(content, text_style);
+
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", &format!("margin:0;width:{width}px;font-size:14px"))],
+    );
+    text(&mut document, div, content);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        &HashMap::new(),
+        Arc::clone(&engine),
+    );
+
+    let metrics = engine.line_metrics(text_style);
+    let line = metrics.ascent.ceil() + metrics.descent.ceil() + metrics.line_gap;
+    let div_box = find_box_for_node(&layout, div).expect("div box");
+    assert!(
+        (div_box.content().height - line).abs() < 0.01,
+        "a line whose advance equals the container width must not wrap"
+    );
+}
