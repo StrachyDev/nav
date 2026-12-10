@@ -11,7 +11,10 @@ use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_f
 use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::{ImageData, LayoutTree, ScrollableArea};
-use nav_paint::{Canvas, build_display_list_with_scroll, render_to_canvas_scrolled};
+use nav_paint::{
+    Canvas, build_display_list_with_scroll, paint_horizontal_scrollbar, paint_vertical_scrollbar,
+    render_to_canvas_scrolled,
+};
 use nav_text::TextEngine;
 
 use crate::{Source, SourceError};
@@ -178,7 +181,25 @@ impl Page {
         background: nav_css::Color,
     ) -> Canvas {
         let list = build_display_list_with_scroll(layout, scroll_x);
-        render_to_canvas_scrolled(&list, viewport_width, viewport_height, background, scroll_y)
+        let mut canvas =
+            render_to_canvas_scrolled(&list, viewport_width, viewport_height, background, scroll_y);
+        // Scrollbars are an overlay so they never change the laid-out content
+        // width, matching the overlay scrollbars Firefox uses.
+        paint_vertical_scrollbar(
+            &mut canvas,
+            viewport_height as f32,
+            layout.content_height(),
+            scroll_y,
+        );
+        for area in layout.scrollable_areas() {
+            let offset = scroll_x.get(&area.node).copied().unwrap_or(0.0);
+            let rect = nav_layout::Rect {
+                y: area.rect.y - scroll_y,
+                ..area.rect
+            };
+            paint_horizontal_scrollbar(&mut canvas, rect, area.max_scroll_x, offset);
+        }
+        canvas
     }
 
     /// Returns horizontal scroll containers for this viewport.

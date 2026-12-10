@@ -112,7 +112,7 @@ Responsabilité actuelle :
   de compatibilité, les erreurs récupérables, les feuilles de style et
   l'arbre de styles ; charger les feuilles `<link rel="stylesheet">` locales
   relatives au document ; décoder les images `<img>` locales (JPEG, PNG, GIF,
-  WebP) ; détenir le moteur de texte partagé par la disposition et la peinture ;
+  WebP, ICO) ; détenir le moteur de texte partagé par la disposition et la peinture ;
   construire un arbre de disposition et rasteriser à la demande.
 
 Responsabilités futures :
@@ -373,7 +373,7 @@ cellule ; un bloc à largeur automatique reste étiré. Le positionnement résou
 le plus proche, applique les décalages de `position: relative` après coup et
 approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
 gère pas encore `z-index`.
-Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`/`flex-basis`, le raccourci `flex`, `gap` et `order`, mais pas `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
+Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`/`flex-basis`, le raccourci `flex`, `gap`, les marges automatiques et `order`, mais pas `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
 
 ### `nav-paint`
 
@@ -394,15 +394,17 @@ Responsabilité actuelle :
   avec un viewport CSS non standard en conservant la couleur de canvas calculée
   pour ce même viewport ;
 - peinture des bordures `solid` sur les quatre côtés ;
-- peinture des contours `outline: <largeur> solid <couleur>` avec `outline-offset`, hors du border box et sans effet sur la disposition ;
+- peinture des contours `outline: <largeur> solid <couleur>` avec `outline-offset`, hors du border box, sans effet sur la disposition et en suivant le rayon du `border-radius` ;
 - peinture des décorations de texte (`underline`, `overline`, `line-through`) propagées aux descendants et des transformations de casse appliquées à la mesure ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
+- peinture de barres de défilement superposées (barre verticale de la page à droite, barre horizontale au bas de chaque conteneur scrollable) après la display list, sans affecter la largeur disponible ;
 - calcul des positions de snap horizontales pour `scroll-snap-type: x mandatory | proximity` et `scroll-snap-align: start | center | end` sur enfants directs des conteneurs scrollables ; le viewer réutilise le layout courant pour le hit-test et avance au prochain point dans le sens du geste pour `mandatory` ;
 - peinture du texte avec les masques de couverture fournis par `nav-text`
   (TrueType par défaut, bitmap 5x7 pour les tests), repositionnés sur la ligne
   de base avec un demi-interligne dérivé de `line-height` ;
-- peinture des images décodées, mises à l'échelle par échantillonnage du plus
-  proche voisin et mélangées avec l'alpha ;
+- peinture des images décodées, mises à l'échelle par moyennage pondéré de la
+  zone source couverte par chaque pixel de destination (lissage des réductions
+  et interpolation des agrandissements) puis mélangées avec l'alpha ;
 - rasterisation logicielle RGBA dans un `Canvas` ;
 - clipping implicite au viewport du canvas ;
 - export PPM (P6).
@@ -412,7 +414,9 @@ alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
 vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas de `srcset` ni
 d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
 couches, pas de SVG, pas de style de bordure autre que `solid`,
-`scroll`/`auto` traités comme `hidden` sans barres de défilement, pas de
+`scroll`/`auto` découpent le contenu et affichent une barre superposée indicative,
+mais le défilement reste limité à la molette/clavier et aux offsets horizontaux
+par conteneur (pas de glisser du pouce), pas de
 blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
 
 ### Dépendances actuelles
@@ -444,7 +448,7 @@ le projet produit une application.
 |---|---|---|
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
-| `image` | Décodage JPEG/PNG/GIF/WebP | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
+| `image` | Décodage JPEG/PNG/GIF/WebP/ICO | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
 | `fontdue` | Rasterisation TrueType/OpenType | Intégré dans `nav-text` ; la police DejaVu Sans est embarquée |
 | `winit` | Fenêtrage multiplateforme | Intégré dans `nav-viewer` |
 | `softbuffer` | Présentation logicielle dans une fenêtre | Intégré dans `nav-viewer` |
@@ -701,9 +705,11 @@ pub struct DisplayList {
 }
 
 pub enum DisplayItem {
-    FillRect { rect: Rect, color: Color, clip: Option<Rect> },
+    FillRect { rect: Rect, color: Color, radius: BorderRadius, clip: Option<Rect> },
+    LinearGradient { rect: Rect, gradient: LinearGradient, radius: BorderRadius, clip: Option<Rect> },
     Text { x: f32, y: f32, text: String, color: Color, font_size: f32, line_height: f32, letter_spacing: f32, face: FontFace, clip: Option<Rect> },
-    Image { rect: Rect, image: ImageData, clip: Option<Rect> },
+    Image { rect: Rect, image: ImageData, radius: BorderRadius, clip: Option<Rect> },
+    Outline { rect: Rect, radius: BorderRadius, width: f32, color: Color, clip: Option<Rect> },
 }
 ```
 
