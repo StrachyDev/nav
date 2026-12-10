@@ -4484,3 +4484,71 @@ fn stretched_column_flex_centers_its_children() {
     assert_eq!(first_box.content().y, column_box.content().y + 40.0);
     assert_eq!(second_box.content().y, column_box.content().y + 50.0);
 }
+
+#[test]
+fn normal_line_height_follows_the_font_metrics() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "margin:0;font-size:48px")],
+    );
+    let t = text(&mut document, p, "Nav");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let engine = Arc::new(TextEngine::embedded());
+    let metrics = engine.line_metrics(nav_text::TextStyle::new(48.0));
+    let expected = metrics.ascent.ceil() + metrics.descent.ceil() + metrics.line_gap;
+    let layout = LayoutTree::build_with_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        &HashMap::new(),
+        Arc::clone(&engine),
+    );
+
+    let text_box = find_box_for_node(&layout, t).expect("text box");
+    assert!((text_box.line_height() - expected).abs() < 0.01);
+    assert!((text_box.content().height - expected).abs() < 0.01);
+    assert!(
+        text_box.content().height != 57.6,
+        "normal must not be hard-coded to 1.2em"
+    );
+}
+
+#[test]
+fn trailing_whitespace_does_not_widen_an_inline_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "header",
+        &[("style", "display:flex;margin:0")],
+    );
+    let link = element(&mut document, row, "a", &[("style", "margin:0")]);
+    let img = element(&mut document, link, "img", &[("style", "display:inline")]);
+    text(&mut document, link, " ");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let image = Arc::new(ImageData {
+        width: 20,
+        height: 10,
+        pixels: Arc::from(vec![0u8; 20 * 10 * 4]),
+    });
+    let images = HashMap::from([(img, image)]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 300.0, &images);
+
+    let link_box = find_box_for_node(&layout, link).expect("link box");
+    assert_eq!(
+        link_box.content().width,
+        20.0,
+        "a trailing newline inside the link must not add a space"
+    );
+}

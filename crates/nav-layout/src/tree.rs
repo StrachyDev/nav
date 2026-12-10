@@ -8,8 +8,8 @@ use std::sync::Arc;
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
     FlexWrap, FloatSide, FontStyle, FontWeight, GridAutoFlow, GridPlacement, JustifyContent,
-    MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleTree,
-    TextAlign, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    LineHeight, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType,
+    StyleTree, TextAlign, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{FontFace, TextEngine, TextStyle};
@@ -37,6 +37,8 @@ pub struct LayoutBox {
     border: Edges,
     margin: Edges,
     children: Vec<BoxId>,
+    /// The used line height, resolved once so layout and paint agree.
+    line_height: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,7 +172,7 @@ impl LayoutBox {
 
     /// The used line height for this box.
     pub fn line_height(&self) -> f32 {
-        self.style.line_height.used(self.style.font_size)
+        self.line_height
     }
 
     /// Extra spacing after each character, in pixels.
@@ -270,6 +272,29 @@ fn text_style(style: &ComputedStyle) -> TextStyle {
     TextStyle::new(style.font_size)
         .with_letter_spacing(style.letter_spacing)
         .with_face(font_face(style))
+}
+
+/// The used line height, with `normal` resolved from the font's own metrics.
+///
+/// CSS leaves `normal` to the user agent. Using the font's ascent, descent and
+/// line gap (instead of a fixed `1.2em`) makes the line box match the family
+/// that is actually measured and painted.
+fn used_line_height(engine: &TextEngine, style: &ComputedStyle) -> f32 {
+    if engine.is_bitmap() {
+        // The deterministic bitmap backend has no real vertical metrics and
+        // historically used `1.2em`; keep its snapshots stable.
+        return style.line_height.used(style.font_size);
+    }
+    match style.line_height {
+        LineHeight::Normal => {
+            let metrics = engine.line_metrics(text_style(style));
+            // Match the integer font metrics browsers derive from FreeType:
+            // ascent and descent are rounded up independently, so their sum
+            // can be up to one pixel larger than the unrounded total.
+            metrics.ascent.ceil() + metrics.descent.ceil() + metrics.line_gap
+        }
+        line_height => line_height.used(style.font_size),
+    }
 }
 
 /// Maps CSS weight and style onto one of the bundled faces.
@@ -1242,6 +1267,7 @@ impl LayoutTree {
         images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
     ) -> BoxId {
         if let Some(image) = images.get(&node) {
+            let line_height = used_line_height(&self.text, &style);
             return self.push(LayoutBox {
                 node: Some(node),
                 kind: BoxKind::Image(image.clone()),
@@ -1251,6 +1277,7 @@ impl LayoutTree {
                 margin: Edges::ZERO,
                 border: Edges::ZERO,
                 children: Vec::new(),
+                line_height,
             });
         }
 
@@ -1280,6 +1307,7 @@ impl LayoutTree {
         let mut children = Vec::new();
         self.collect_children(document, styles, node, &mut children, images);
         let children = self.wrap_inline_children_if_needed(&kind, children);
+        let line_height = used_line_height(&self.text, &style);
 
         self.push(LayoutBox {
             node: Some(node),
@@ -1290,6 +1318,7 @@ impl LayoutTree {
             margin: Edges::ZERO,
             border: Edges::ZERO,
             children,
+            line_height,
         })
     }
 
@@ -1329,6 +1358,7 @@ impl LayoutTree {
                         continue;
                     };
                     let transformed = transform_text(&normalized, style.text_transform);
+                    let line_height = used_line_height(&self.text, style);
                     let id = self.push(LayoutBox {
                         node: Some(child),
                         kind: BoxKind::Text(transformed),
@@ -1338,6 +1368,7 @@ impl LayoutTree {
                         margin: Edges::ZERO,
                         border: Edges::ZERO,
                         children: Vec::new(),
+                        line_height,
                     });
                     out.push(id);
                 }
@@ -1401,6 +1432,7 @@ impl LayoutTree {
     fn make_anonymous_block(&mut self, children: Vec<BoxId>) -> BoxId {
         // Inherit a neutral style; real inheritance would need parent style.
         let style = ComputedStyle::initial();
+        let line_height = used_line_height(&self.text, &style);
         self.push(LayoutBox {
             node: None,
             kind: BoxKind::AnonymousBlock,
@@ -1410,6 +1442,7 @@ impl LayoutTree {
             margin: Edges::ZERO,
             border: Edges::ZERO,
             children,
+            line_height,
         })
     }
 
@@ -2374,7 +2407,7 @@ impl LayoutTree {
         let preferred = self.preferred_content_width(id);
         let available = (cell.width - edges.horizontal()).max(0.0);
         let width = resolve_content_width(&style, cell.width, available, preferred);
-        let line_height = style.line_height.used(style.font_size);
+        let line_height = used_line_height(&self.text, &style);
         let b = &mut self.boxes[id.index()];
         b.content = Rect {
             x: cell.x + edges.margin.left + edges.border.left + edges.padding.left,
@@ -2914,7 +2947,7 @@ impl LayoutTree {
             } else {
                 resolve_content_width(&style, container.width, available, preferred)
             };
-            let line_height = style.line_height.used(style.font_size);
+            let line_height = used_line_height(&self.text, &style);
             let height = if is_row {
                 line_height
             } else {
@@ -3123,7 +3156,7 @@ impl LayoutTree {
             (
                 b.content.x + offset,
                 b.content.y,
-                b.style.line_height.used(b.style.font_size),
+                b.line_height,
                 b.children.clone(),
             )
         };
@@ -3171,11 +3204,10 @@ impl LayoutTree {
             (text, b.style.clone(), b.node)
         };
 
-        let font_size = style.font_size;
         let text_engine = Arc::clone(&self.text);
         let text_style = text_style(&style);
         let space_advance = text_engine.advance(' ', text_style);
-        let line_h = style.line_height.used(font_size);
+        let line_h = used_line_height(&text_engine, &style);
         let wraps = style.white_space != WhiteSpace::Nowrap;
         let limit = if wraps { inline.limit() } else { f32::INFINITY };
 
@@ -3189,6 +3221,7 @@ impl LayoutTree {
             () => {
                 if !current.is_empty() {
                     let target = target.take().unwrap_or_else(|| {
+                        let line_height = used_line_height(&self.text, &style);
                         self.push(LayoutBox {
                             node,
                             kind: BoxKind::Text(String::new()),
@@ -3198,6 +3231,7 @@ impl LayoutTree {
                             margin: Edges::ZERO,
                             border: Edges::ZERO,
                             children: Vec::new(),
+                            line_height,
                         })
                     });
                     self.write_text_fragment(
@@ -3313,8 +3347,7 @@ impl LayoutTree {
         match self.boxes[box_id.index()].kind.clone() {
             BoxKind::Text(_) => self.layout_text_box(box_id, inline, out),
             BoxKind::LineBreak => {
-                let style = &self.boxes[box_id.index()].style;
-                let line_h = style.line_height.used(style.font_size);
+                let line_h = self.boxes[box_id.index()].line_height;
                 if inline.line_height <= 0.0 {
                     inline.line_height = line_h;
                 }
@@ -3422,7 +3455,7 @@ impl LayoutTree {
             right = right.max(b.content.x + b.content.width);
             bottom = bottom.max(b.content.y + b.content.height);
         }
-        let min_height = style.line_height.used(style.font_size);
+        let min_height = used_line_height(&self.text, &style);
         if laid_out.is_empty() {
             inline.line_height = inline.line_height.max(min_height);
         }
@@ -3497,9 +3530,21 @@ impl LayoutTree {
     /// Estimates the max-content width of a list of boxes without mutating the
     /// layout tree. Used by `inline-block` shrink-to-fit sizing.
     fn max_content_width(&self, children: &[BoxId]) -> f32 {
+        // Collapsible whitespace at the edges of a line contributes no width.
+        // Without this, an inline image followed by a newline in the markup
+        // would reserve a trailing space and widen its container.
+        let first = children
+            .iter()
+            .position(|id| !self.is_collapsible_space(*id));
+        let last = children
+            .iter()
+            .rposition(|id| !self.is_collapsible_space(*id));
+        let (Some(first), Some(last)) = (first, last) else {
+            return 0.0;
+        };
         let mut max_line = 0.0f32;
         let mut line = 0.0f32;
-        for &child in children {
+        for &child in &children[first..=last] {
             let b = &self.boxes[child.index()];
             let extras = UsedEdges::from_style(&b.style).horizontal();
             match &b.kind {
