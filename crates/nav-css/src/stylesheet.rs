@@ -1019,6 +1019,8 @@ fn parse_declaration(
         vec![Declaration::AlignItems(parse_align_items(input)?)]
     } else if name.eq_ignore_ascii_case("align-self") {
         vec![Declaration::AlignSelf(parse_align_self(input)?)]
+    } else if name.eq_ignore_ascii_case("content") {
+        vec![Declaration::Content(parse_content(input)?)]
     } else if name.eq_ignore_ascii_case("justify-items") {
         vec![Declaration::JustifyItems(parse_justify_items(input)?)]
     } else if name.eq_ignore_ascii_case("justify-self") {
@@ -2862,4 +2864,10 @@ fn parse_justify_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()
         "center" => Ok(AlignSelf::Center),
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+/// Parses the `content` property for `::before`/`::after` pseudo-elements.
+fn parse_content(input: &mut Parser<'_>) -> Result<String, ParseError<()>> {
+    let value = input.expect_string()?;
+    Ok(value.to_string())
 }

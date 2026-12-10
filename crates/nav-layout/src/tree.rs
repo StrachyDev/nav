@@ -57,6 +57,12 @@ enum BoxKind {
     LineBreak,
     /// A replaced image element.
     Image(std::sync::Arc<ImageData>),
+    /// A pseudo-element (`::before` or `::after`).
+    #[allow(dead_code)]
+    PseudoElement {
+        name: String,
+        is_before: bool,
+    },
 }
 
 /// Decoded RGBA image data used by replaced image boxes.
@@ -1386,7 +1392,7 @@ impl LayoutTree {
         kind: &BoxKind,
         children: Vec<BoxId>,
     ) -> Vec<BoxId> {
-        if !matches!(kind, BoxKind::Block) {
+        if !matches!(kind, BoxKind::Block | BoxKind::PseudoElement { .. }) {
             return children;
         }
         let has_block = children.iter().any(|id| self.boxes[id.index()].is_block());
@@ -1477,7 +1483,10 @@ impl LayoutTree {
         y: f32,
         top_margin: f32,
     ) {
-        if matches!(self.boxes[box_id.index()].kind, BoxKind::Image(_)) {
+        if matches!(
+            self.boxes[box_id.index()].kind,
+            BoxKind::Image(_) | BoxKind::PseudoElement { .. }
+        ) {
             self.layout_replaced(box_id, containing, y, false);
             return;
         }
@@ -1799,7 +1808,10 @@ impl LayoutTree {
     fn establishes_formatting_context(&self, box_id: BoxId) -> bool {
         let b = &self.boxes[box_id.index()];
         b.style.position.is_out_of_flow()
-            || !matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
+            || !matches!(
+                b.kind,
+                BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::PseudoElement { .. }
+            )
             || b.style.overflow != Overflow::Visible
             || b.style.overflow_x != Overflow::Visible
             || b.style.overflow_y != Overflow::Visible
@@ -1876,8 +1888,10 @@ impl LayoutTree {
     /// padding, an auto (or zero) height and no content height.
     fn collapses_through_margins(&self, box_id: BoxId) -> bool {
         let b = &self.boxes[box_id.index()];
-        matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-            && b.padding == Edges::ZERO
+        matches!(
+            b.kind,
+            BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::PseudoElement { .. }
+        ) && b.padding == Edges::ZERO
             && b.border == Edges::ZERO
             && b.content.height == 0.0
             && match b.style.height {
@@ -2307,7 +2321,7 @@ impl LayoutTree {
                 let b = &self.boxes[id.index()];
                 (
                     b.style.height == Dimension::Auto,
-                    matches!(b.kind, BoxKind::Image(_)),
+                    matches!(b.kind, BoxKind::Image(_) | BoxKind::PseudoElement { .. }),
                     matches!(b.kind, BoxKind::Text(_)),
                     b.style.align_self.resolve(style.align_items),
                     b.style.justify_self.resolve(style.justify_items),
@@ -2929,7 +2943,7 @@ impl LayoutTree {
         };
         let edges = UsedEdges::from_style(&style, container.width);
         let text = matches!(kind, BoxKind::Text(_));
-        let replaced = matches!(kind, BoxKind::Image(_));
+        let replaced = matches!(kind, BoxKind::Image(_) | BoxKind::PseudoElement { .. });
         let main_override = forced_main.or(initial_main);
         let forced_content = main_override.map(|outer| {
             let extra = if is_row {
@@ -2946,6 +2960,7 @@ impl LayoutTree {
                 let b = &mut self.boxes[box_id.index()];
                 let (intrinsic_w, intrinsic_h) = match &b.kind {
                     BoxKind::Image(image) => (image.width as f32, image.height as f32),
+                    BoxKind::PseudoElement { .. } => (1.0, 1.0),
                     _ => (1.0, 1.0),
                 };
                 if is_row {
@@ -3015,7 +3030,7 @@ impl LayoutTree {
                 b.border = edges.border;
                 b.margin = edges.margin;
             }
-            if matches!(kind, BoxKind::Flex) {
+            if matches!(kind, BoxKind::Flex | BoxKind::PseudoElement { .. }) {
                 self.layout_flex_children(box_id);
             } else {
                 self.layout_block_children(box_id);
@@ -3419,6 +3434,7 @@ impl LayoutTree {
             BoxKind::InlineBlock => {
                 self.layout_inline_block(box_id, inline, out);
             }
+            BoxKind::PseudoElement { .. } => {}
             BoxKind::Image(_) => {
                 let containing = Rect {
                     x: inline.start_x,
@@ -3634,6 +3650,7 @@ impl LayoutTree {
                     max_line = max_line.max(line);
                     line = 0.0;
                 }
+                BoxKind::PseudoElement { .. } => {}
                 BoxKind::Image(image) => {
                     let intrinsic = image.width as f32;
                     let width = match b.style.width {
@@ -3677,6 +3694,7 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             let (w, h) = match &b.kind {
                 BoxKind::Image(image) => (image.width as f32, image.height as f32),
+                BoxKind::PseudoElement { .. } => (1.0, 1.0),
                 _ => (0.0, 0.0),
             };
             (b.style.clone(), w.max(1.0), h.max(1.0))

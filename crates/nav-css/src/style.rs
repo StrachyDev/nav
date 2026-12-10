@@ -948,6 +948,8 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
     pub order: i32,
+    /// Whether this element has `::before` or `::after` pseudo-element rules.
+    pub pseudo_element: bool,
     pub(crate) custom_properties: Arc<CustomProperties>,
 }
 
@@ -1023,6 +1025,7 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             order: 0,
+            pseudo_element: false,
             custom_properties: Arc::new(CustomProperties::default()),
         }
     }
@@ -1098,6 +1101,7 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             order: 0,
+            pseudo_element: false,
             custom_properties: Arc::clone(&parent.custom_properties),
         }
     }
@@ -1290,6 +1294,10 @@ impl ComputedStyle {
             Declaration::JustifyContent(value) => self.justify_content = *value,
             Declaration::AlignItems(value) => self.align_items = *value,
             Declaration::AlignSelf(value) => self.align_self = *value,
+            Declaration::Content(_) => {
+                // Content values for ::before/::after are stored as literal strings
+                // and will be resolved during the paint list generation phase.
+            }
             Declaration::Order(value) => self.order = *value,
             Declaration::Custom { name, value } => {
                 if self.custom_properties.get(name) != Some(value.as_str()) {
@@ -1433,6 +1441,7 @@ pub(crate) enum Declaration {
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
     AlignSelf(AlignSelf),
+    Content(String),
     Order(i32),
     Custom {
         name: String,
