@@ -17,9 +17,9 @@ use crate::style::{
     CalcLength, Clear, Color, Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap,
     FloatSide, FontSizeSpec, FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow,
     GridPlacement, JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue,
-    Margins, MathOp, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType,
-    Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
-    WhiteSpace, apply_math,
+    Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign,
+    ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize,
+    VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -893,6 +893,10 @@ fn parse_declaration(
         vec![Declaration::FontStyle(parse_font_style(input)?)]
     } else if name.eq_ignore_ascii_case("line-height") {
         vec![Declaration::LineHeight(parse_line_height(input)?)]
+    } else if name.eq_ignore_ascii_case("-webkit-line-clamp")
+        || name.eq_ignore_ascii_case("line-clamp")
+    {
+        vec![Declaration::LineClamp(parse_line_clamp(input)?)]
     } else if name.eq_ignore_ascii_case("letter-spacing") {
         vec![Declaration::LetterSpacing(parse_letter_spacing(input)?)]
     } else if name.eq_ignore_ascii_case("text-transform") {
@@ -940,17 +944,15 @@ fn parse_declaration(
     } else if name.eq_ignore_ascii_case("margin-left") {
         vec![Declaration::MarginLeft(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding") {
-        vec![Declaration::Padding(parse_edges(input, true)?)]
+        vec![Declaration::Padding(parse_padding_edges(input)?)]
     } else if name.eq_ignore_ascii_case("padding-top") {
-        vec![Declaration::PaddingTop(parse_non_negative_length(input)?)]
+        vec![Declaration::PaddingTop(parse_padding_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding-right") {
-        vec![Declaration::PaddingRight(parse_non_negative_length(input)?)]
+        vec![Declaration::PaddingRight(parse_padding_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding-bottom") {
-        vec![Declaration::PaddingBottom(parse_non_negative_length(
-            input,
-        )?)]
+        vec![Declaration::PaddingBottom(parse_padding_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding-left") {
-        vec![Declaration::PaddingLeft(parse_non_negative_length(input)?)]
+        vec![Declaration::PaddingLeft(parse_padding_value(input)?)]
     } else if let Some(declaration) = parse_border_side_declaration(name, input)? {
         declaration
     } else if name.eq_ignore_ascii_case("border") {
@@ -1077,6 +1079,10 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::Flex)
     } else if value.eq_ignore_ascii_case("grid") {
         Ok(Display::Grid)
+    } else if value.eq_ignore_ascii_case("box") || value.eq_ignore_ascii_case("-webkit-box") {
+        // Legacy flexbox container. Treat it as a block so descendants are
+        // blockified; `-webkit-line-clamp` relies on this.
+        Ok(Display::Block)
     } else {
         Err(ParseError::unexpected_token())
     }
@@ -1511,20 +1517,18 @@ fn parse_margin_value(input: &mut Parser<'_>) -> Result<MarginValue, ParseError<
     Ok(MarginValue::Px(parse_length(input)?))
 }
 
-fn parse_edges(input: &mut Parser<'_>, non_negative: bool) -> Result<Edges, ParseError<()>> {
-    let top = parse_edge_value(input, non_negative)?;
-    let right = input
-        .try_parse(|input| parse_edge_value(input, non_negative))
-        .unwrap_or(top);
-    let bottom = input
-        .try_parse(|input| parse_edge_value(input, non_negative))
-        .unwrap_or(top);
-    let left = input
-        .try_parse(|input| parse_edge_value(input, non_negative))
-        .unwrap_or(right);
+/// Parses the `padding` shorthand, allowing percentages on every side.
+///
+/// Percentages resolve against the containing block width in layout, so they
+/// must stay unresolved here.
+fn parse_padding_edges(input: &mut Parser<'_>) -> Result<Padding, ParseError<()>> {
+    let top = parse_padding_value(input)?;
+    let right = input.try_parse(parse_padding_value).unwrap_or(top);
+    let bottom = input.try_parse(parse_padding_value).unwrap_or(top);
+    let left = input.try_parse(parse_padding_value).unwrap_or(right);
     input.expect_exhausted()?;
 
-    Ok(Edges {
+    Ok(Padding {
         top,
         right,
         bottom,
@@ -1532,12 +1536,12 @@ fn parse_edges(input: &mut Parser<'_>, non_negative: bool) -> Result<Edges, Pars
     })
 }
 
-fn parse_edge_value(input: &mut Parser<'_>, non_negative: bool) -> Result<f32, ParseError<()>> {
-    if non_negative {
-        parse_non_negative_length(input)
-    } else {
-        parse_length(input)
+fn parse_padding_value(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> {
+    let dimension = parse_non_negative_dimension(input)?;
+    if dimension == Dimension::Auto {
+        return Err(ParseError::unexpected_token());
     }
+    Ok(dimension)
 }
 
 fn parse_length(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
@@ -2766,6 +2770,17 @@ fn parse_flex(input: &mut Parser<'_>) -> Result<(f32, f32, Dimension), ParseErro
 
 fn parse_integer(input: &mut Parser<'_>) -> Result<i32, ParseError<()>> {
     input.expect_integer().map_err(Into::into)
+}
+
+fn parse_line_clamp(input: &mut Parser<'_>) -> Result<Option<u32>, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let value = parse_integer(input)?;
+    Ok(Some(value.max(0) as u32))
 }
 
 fn parse_gap(input: &mut Parser<'_>) -> Result<(f32, f32), ParseError<()>> {

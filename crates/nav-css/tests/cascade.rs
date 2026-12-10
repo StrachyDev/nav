@@ -6,7 +6,7 @@ use nav_css::{
     AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
     FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet,
+    MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet,
     StyleTree, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
     WhiteSpace, stylesheets_from_document,
 };
@@ -196,8 +196,8 @@ fn parses_margin_and_padding_shorthands() {
     assert_eq!(computed.margin.right.px(), 2.0);
     assert_eq!(computed.margin.bottom.px(), 3.0);
     assert_eq!(computed.margin.left.px(), 2.0);
-    assert_eq!(computed.padding.top, 4.0);
-    assert_eq!(computed.padding.left, 4.0);
+    assert_eq!(computed.padding.top.resolve(0.0), Some(4.0));
+    assert_eq!(computed.padding.left.resolve(0.0), Some(4.0));
 }
 
 #[test]
@@ -2008,7 +2008,7 @@ fn parses_calc_dimensions_and_pixel_lengths() {
     );
     assert_eq!(computed.height, Dimension::Px(60.0));
     assert_eq!(computed.margin.left, MarginValue::Px(10.0));
-    assert_eq!(computed.padding.left, 6.0);
+    assert_eq!(computed.padding.left.resolve(0.0), Some(6.0));
     assert_eq!(
         computed.max_width,
         Dimension::Calc(CalcLength {
@@ -2018,7 +2018,13 @@ fn parses_calc_dimensions_and_pixel_lengths() {
     );
 
     let computed = style(&tree, invalid);
-    assert_eq!(computed.padding, Edges::ZERO);
+    assert_eq!(
+        computed.padding.left,
+        Dimension::Calc(CalcLength {
+            px: 2.0,
+            percent: 50.0
+        })
+    );
     assert_eq!(computed.margin.top, MarginValue::Px(0.0));
 }
 
@@ -2064,7 +2070,7 @@ fn resolves_rem_units_in_calc_and_variables() {
             percent: 100.0
         })
     );
-    assert_eq!(computed.padding.left, 12.0);
+    assert_eq!(computed.padding.left.resolve(0.0), Some(12.0));
     assert_eq!(computed.margin.left, MarginValue::Px(24.0));
     assert_eq!(computed.margin.right, MarginValue::Px(4.0));
 }
@@ -2085,7 +2091,7 @@ fn uses_the_root_font_size_for_rem_lengths() {
     let tree = StyleTree::compute(&document, &[]);
     let computed = style(&tree, sized);
 
-    assert_eq!(computed.padding.top, 20.0);
+    assert_eq!(computed.padding.top.resolve(0.0), Some(20.0));
     assert_eq!(computed.margin.top, MarginValue::Px(36.0));
 }
 
@@ -2128,7 +2134,7 @@ fn parses_min_max_and_clamp() {
     );
     assert_eq!(computed.width.resolve(800.0), Some(300.0));
     assert_eq!(computed.max_width.resolve(800.0), Some(400.0));
-    assert_eq!(computed.padding.top, 8.0);
+    assert_eq!(computed.padding.top.resolve(0.0), Some(8.0));
     assert_eq!(computed.height.resolve(800.0), Some(200.0));
 }
 
@@ -2172,7 +2178,7 @@ fn parses_nested_math_functions_and_rejects_bad_arguments() {
     }
     assert_eq!(computed.height, Dimension::Px(10.0));
     assert_eq!(computed.max_width, Dimension::Auto);
-    assert_eq!(style(&tree, invalid).padding, Edges::ZERO);
+    assert_eq!(style(&tree, invalid).padding, Padding::ZERO);
 }
 
 #[test]
@@ -2665,4 +2671,38 @@ fn parses_font_style_and_inherits_it() {
     assert_eq!(style(&tree, body).font_style, FontStyle::Italic);
     assert_eq!(style(&tree, child).font_style, FontStyle::Italic);
     assert_eq!(style(&tree, root).font_style, FontStyle::Normal);
+}
+
+#[test]
+fn parses_webkit_line_clamp_and_legacy_box_display() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[("class", "title")]);
+    let sheets = [StyleSheet::parse(
+        ".title { width: 100%; overflow: hidden; display: block; \
+         display: box; display: -webkit-box; -webkit-box-orient: vertical; \
+         -webkit-line-clamp: 2; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let div_style = style(&tree, div);
+    // `-webkit-box` is treated as a block so its descendants are blockified,
+    // and the vendor-prefixed properties must not discard the whole rule.
+    assert_eq!(div_style.display, Display::Block);
+    assert_eq!(div_style.line_clamp, Some(2));
+}
+
+#[test]
+fn line_clamp_none_clears_the_limit() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { -webkit-line-clamp: 3; line-clamp: none; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    assert_eq!(style(&tree, div).line_clamp, None);
 }

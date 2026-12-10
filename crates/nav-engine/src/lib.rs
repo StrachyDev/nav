@@ -13,8 +13,8 @@ mod source;
 
 pub use nav_css::{
     BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontStyle, FontWeight,
-    LineHeight, MarginValue, Margins, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree,
-    TextDecoration, TextTransform,
+    LineHeight, MarginValue, Margins, Padding, ScrollSnapAlign, ScrollSnapType, StyleSheet,
+    StyleTree, TextDecoration, TextTransform,
 };
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};

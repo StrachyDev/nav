@@ -316,9 +316,13 @@ struct UsedEdges {
 }
 
 impl UsedEdges {
-    fn from_style(style: &ComputedStyle) -> Self {
+    /// Resolves the used padding, border and margin of a box.
+    ///
+    /// `containing_width` is the reference used by percentage padding, which
+    /// resolves against the containing block width on every axis.
+    fn from_style(style: &ComputedStyle, containing_width: f32) -> Self {
         Self {
-            padding: style.padding.into(),
+            padding: style.padding.resolve(containing_width).into(),
             border: style.border_edges().into(),
             margin: style.margin.px().into(),
         }
@@ -899,11 +903,11 @@ fn partition_flex_lines(
 ///
 /// Only absolute heights are definite for now; percentages have no definite
 /// containing height and fall back to the line's cross size.
-fn flex_container_height(style: &ComputedStyle, auto_height: f32) -> f32 {
+fn flex_container_height(style: &ComputedStyle, auto_height: f32, containing_width: f32) -> f32 {
     match style.height {
         Dimension::Px(value) => {
             let extra = if style.box_sizing == BoxSizing::BorderBox {
-                UsedEdges::from_style(style).vertical_extra()
+                UsedEdges::from_style(style, containing_width).vertical_extra()
             } else {
                 0.0
             };
@@ -959,7 +963,7 @@ fn resolve_content_width(
     auto_width: f32,
 ) -> f32 {
     let extra = {
-        let edges = UsedEdges::from_style(style);
+        let edges = UsedEdges::from_style(style, containing_width);
         edges.horizontal_extra()
     };
     let width = match style.width.resolve(containing_width) {
@@ -1426,7 +1430,7 @@ impl LayoutTree {
     fn is_collapsible_space(&self, id: BoxId) -> bool {
         self.boxes[id.index()]
             .text()
-            .is_some_and(|text| text.chars().all(char::is_whitespace))
+            .is_some_and(|text| text.chars().all(is_collapsible_space))
     }
 
     fn make_anonymous_block(&mut self, children: Vec<BoxId>) -> BoxId {
@@ -1495,7 +1499,7 @@ impl LayoutTree {
 
     fn calculate_block_width(&mut self, box_id: BoxId, containing: Rect) {
         let style = self.boxes[box_id.index()].style.clone();
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, containing.width);
         let mut margin = edges.margin;
         let extra = edges.horizontal_extra();
 
@@ -1570,6 +1574,16 @@ impl LayoutTree {
             .partition(|child| !self.is_out_of_flow(*child));
 
         let has_block = in_flow.iter().any(|id| self.boxes[id.index()].is_block());
+        // `-webkit-line-clamp` only truncates a container whose contents all
+        // participate in one inline formatting context.
+        let max_lines = if has_block {
+            None
+        } else {
+            self.boxes[box_id.index()]
+                .style
+                .line_clamp
+                .map(|lines| lines as usize)
+        };
         let suppress_first_top = self.collapses_top_with_first_child(box_id);
         let collapse_bottom = self.collapses_bottom_with_last_child(box_id);
         let laid_out = if has_block {
@@ -1594,6 +1608,7 @@ impl LayoutTree {
                         cursor_y,
                         content_width,
                         text_align,
+                        None,
                     );
                     laid_out.extend(fragments);
                     cursor_y = end_y;
@@ -1690,6 +1705,7 @@ impl LayoutTree {
                     cursor_y,
                     content_width,
                     text_align,
+                    None,
                 );
                 laid_out.extend(fragments);
                 cursor_y = end_y;
@@ -1709,13 +1725,20 @@ impl LayoutTree {
                 cursor_y,
                 content_width,
                 text_align,
+                max_lines,
             );
             cursor_y = end_y;
             new_children
         };
 
         let b = &mut self.boxes[box_id.index()];
-        let auto_height = (cursor_y - b.content.y).max(0.0);
+        let mut auto_height = (cursor_y - b.content.y).max(0.0);
+        // A line clamp caps the box at N used line heights even when its
+        // children are blockified (as `display:-webkit-box` does).
+        if let Some(lines) = b.style.line_clamp {
+            let line_height = used_line_height(&self.text, &b.style);
+            auto_height = auto_height.min(lines as f32 * line_height);
+        }
         let height = apply_height_limits(
             &b.style,
             resolve_block_height(&b.style, auto_height),
@@ -1793,7 +1816,7 @@ impl LayoutTree {
         }
         // `padding`/`border` are only known once the box has been laid out;
         // fall back to the style before that.
-        let edges = UsedEdges::from_style(&b.style);
+        let edges = UsedEdges::from_style(&b.style, b.content.width);
         if edges.padding.top != 0.0 || edges.border.top != 0.0 {
             return false;
         }
@@ -1813,7 +1836,7 @@ impl LayoutTree {
         if b.padding.bottom != 0.0 || b.border.bottom != 0.0 {
             return false;
         }
-        let edges = UsedEdges::from_style(&b.style);
+        let edges = UsedEdges::from_style(&b.style, b.content.width);
         if edges.padding.bottom != 0.0 || edges.border.bottom != 0.0 {
             return false;
         }
@@ -2021,9 +2044,15 @@ impl LayoutTree {
         start_y: f32,
         max_width: f32,
         text_align: TextAlign,
+        max_lines: Option<usize>,
     ) -> (Vec<BoxId>, f32) {
-        let mut inline =
-            InlineLayout::new(start_x, start_y, max_width, self.float_exclusions.clone());
+        let mut inline = InlineLayout::new(
+            start_x,
+            start_y,
+            max_width,
+            max_lines,
+            self.float_exclusions.clone(),
+        );
         let mut out = Vec::new();
 
         for child in children {
@@ -2151,7 +2180,7 @@ impl LayoutTree {
         let definite_height = match style.height {
             Dimension::Px(value) => {
                 let extra = if style.box_sizing == BoxSizing::BorderBox {
-                    UsedEdges::from_style(&style).vertical_extra()
+                    UsedEdges::from_style(&style, content.width).vertical_extra()
                 } else {
                     0.0
                 };
@@ -2403,7 +2432,7 @@ impl LayoutTree {
 
     fn layout_grid_text(&mut self, id: BoxId, cell: Rect) {
         let style = self.boxes[id.index()].style.clone();
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, cell.width);
         let preferred = self.preferred_content_width(id);
         let available = (cell.width - edges.horizontal()).max(0.0);
         let width = resolve_content_width(&style, cell.width, available, preferred);
@@ -2503,7 +2532,7 @@ impl LayoutTree {
             height
         } else {
             let gaps = main_gap * items.len().saturating_sub(1) as f32;
-            flex_container_height(&style, total_main + gaps)
+            flex_container_height(&style, total_main + gaps, container_width)
         };
         let main_size = if is_row {
             container_width
@@ -2539,7 +2568,11 @@ impl LayoutTree {
         let container_height = if is_row {
             forced_height.unwrap_or_else(|| {
                 let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
-                flex_container_height(&style, line_cross.iter().sum::<f32>() + gaps)
+                flex_container_height(
+                    &style,
+                    line_cross.iter().sum::<f32>() + gaps,
+                    container_width,
+                )
             })
         } else {
             container_height
@@ -2845,7 +2878,7 @@ impl LayoutTree {
         container: Rect,
         is_row: bool,
     ) -> Option<f32> {
-        let edges = UsedEdges::from_style(style);
+        let edges = UsedEdges::from_style(style, container.width);
         let extra = if is_row {
             edges.horizontal()
         } else {
@@ -2894,7 +2927,7 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.kind.clone())
         };
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, container.width);
         let text = matches!(kind, BoxKind::Text(_));
         let replaced = matches!(kind, BoxKind::Image(_));
         let main_override = forced_main.or(initial_main);
@@ -3019,7 +3052,7 @@ impl LayoutTree {
         match b.style.width {
             Dimension::Px(value) => {
                 let extra = if b.style.box_sizing == BoxSizing::BorderBox {
-                    UsedEdges::from_style(&b.style).horizontal()
+                    UsedEdges::from_style(&b.style, b.content.width).horizontal()
                 } else {
                     0.0
                 };
@@ -3047,7 +3080,7 @@ impl LayoutTree {
                 continue;
             }
             let child_box = &self.boxes[child.index()];
-            let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
+            let child_extras = UsedEdges::from_style(&child_box.style, 0.0).horizontal();
             let child_style = &child_box.style;
             let child_width = if child_style.flex_basis == Dimension::Percent(0.0)
                 && child_style.flex_grow > 0.0
@@ -3260,7 +3293,7 @@ impl LayoutTree {
         }
 
         for token in tokenize_text(&text) {
-            if token.chars().all(char::is_whitespace) {
+            if token.chars().all(is_collapsible_space) {
                 inline.pending_space = true;
                 continue;
             }
@@ -3277,6 +3310,9 @@ impl LayoutTree {
                 && inline.x + space_width + token_width > limit + Self::LINE_BREAK_EPSILON
             {
                 flush!();
+                if !inline.can_wrap() {
+                    return;
+                }
                 inline.wrap();
             } else if space_width > 0.0 {
                 if current.is_empty() {
@@ -3296,10 +3332,17 @@ impl LayoutTree {
                 && inline.x + token_width > limit + Self::LINE_BREAK_EPSILON
             {
                 flush!();
+                if !inline.can_wrap() {
+                    return;
+                }
                 inline.wrap();
             }
 
+            // A word joined by non-breaking spaces must never be split, even
+            // when it is wider than its container. Let it overflow instead.
+            let unbreakable = token.chars().any(|ch| ch == '\u{a0}' || ch == '\u{202f}');
             if wraps
+                && !unbreakable
                 && inline.max_width > 0.0
                 && token_width > inline.max_width
                 && inline.x <= inline.start_x
@@ -3311,6 +3354,9 @@ impl LayoutTree {
                         && !current.is_empty()
                     {
                         flush!();
+                        if !inline.can_wrap() {
+                            return;
+                        }
                         inline.wrap();
                     }
                     if current.is_empty() {
@@ -3454,7 +3500,7 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone())
         };
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, inline.max_width);
 
         let left = edges.margin.left + edges.border.left + edges.padding.left;
         if inline.x > inline.start_x && inline.x + left > inline.limit() {
@@ -3476,10 +3522,22 @@ impl LayoutTree {
             right = right.max(b.content.x + b.content.width);
             bottom = bottom.max(b.content.y + b.content.height);
         }
+        // An empty inline with zero margins, padding and borders does not
+        // generate a line box: it must not contribute its font metrics to the
+        // line height. Empty custom elements and `<style>`-like hosts are
+        // common in real pages and used to add a stray line above content.
+        let has_extras = edges.padding != Edges::ZERO
+            || edges.border != Edges::ZERO
+            || edges.margin != Edges::ZERO;
         let min_height = used_line_height(&self.text, &style);
-        if laid_out.is_empty() {
+        if laid_out.is_empty() && has_extras {
             inline.line_height = inline.line_height.max(min_height);
         }
+        let content_height = if laid_out.is_empty() && !has_extras {
+            0.0
+        } else {
+            (bottom - content_y).max(min_height)
+        };
 
         let b = &mut self.boxes[box_id.index()];
         b.children = laid_out;
@@ -3487,7 +3545,7 @@ impl LayoutTree {
             x: content_x,
             y: content_y,
             width: (right - content_x).max(0.0),
-            height: (bottom - content_y).max(min_height),
+            height: content_height,
         };
         b.padding = edges.padding;
         b.border = edges.border;
@@ -3513,7 +3571,7 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone())
         };
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, inline.max_width.max(0.0));
         let containing_width = inline.max_width.max(0.0);
         let content_available = (containing_width - edges.horizontal_extra()).max(0.0);
         let preferred = self.max_content_width(&children);
@@ -3567,7 +3625,7 @@ impl LayoutTree {
         let mut line = 0.0f32;
         for &child in &children[first..=last] {
             let b = &self.boxes[child.index()];
-            let extras = UsedEdges::from_style(&b.style).horizontal();
+            let extras = UsedEdges::from_style(&b.style, 0.0).horizontal();
             match &b.kind {
                 BoxKind::Text(text) => {
                     line += self.text.text_width(text, text_style(&b.style));
@@ -3623,7 +3681,7 @@ impl LayoutTree {
             };
             (b.style.clone(), w.max(1.0), h.max(1.0))
         };
-        let edges = UsedEdges::from_style(&style);
+        let edges = UsedEdges::from_style(&style, containing.width);
         let extra_h = edges.horizontal_extra();
         let extra_v = edges.vertical_extra();
         let available = (containing.width - edges.margin.horizontal()).max(0.0);
@@ -3705,13 +3763,23 @@ struct InlineLayout {
     x: f32,
     y: f32,
     line_height: f32,
+    /// Number of the line currently being filled (zero-based).
+    line_index: usize,
+    /// Maximum number of lines that may be laid out, from `line-clamp`.
+    max_lines: Option<usize>,
     /// A collapsed space waiting for the next non-space token.
     pending_space: bool,
     exclusions: Vec<FloatExclusion>,
 }
 
 impl InlineLayout {
-    fn new(start_x: f32, start_y: f32, max_width: f32, exclusions: Vec<FloatExclusion>) -> Self {
+    fn new(
+        start_x: f32,
+        start_y: f32,
+        max_width: f32,
+        max_lines: Option<usize>,
+        exclusions: Vec<FloatExclusion>,
+    ) -> Self {
         let mut inline = Self {
             base_x: start_x,
             base_width: max_width,
@@ -3720,11 +3788,19 @@ impl InlineLayout {
             x: start_x,
             y: start_y,
             line_height: 0.0,
+            line_index: 0,
+            max_lines,
             pending_space: false,
             exclusions,
         };
         inline.update_band();
         inline
+    }
+
+    /// Returns whether another line box may be started.
+    fn can_wrap(&self) -> bool {
+        self.max_lines
+            .is_none_or(|max| max > 0 && self.line_index + 1 < max)
     }
 
     fn update_band(&mut self) {
@@ -3764,9 +3840,13 @@ impl InlineLayout {
     }
 
     fn wrap(&mut self) {
+        if !self.can_wrap() {
+            return;
+        }
         if self.line_height > 0.0 {
             self.y += self.line_height;
         }
+        self.line_index += 1;
         self.line_height = 0.0;
         self.pending_space = false;
         self.update_band();
@@ -3791,6 +3871,16 @@ impl InlineLayout {
     }
 }
 
+/// Returns whether `ch` is collapsible CSS whitespace.
+///
+/// Non-breaking spaces (U+00A0) and narrow no-break spaces (U+202F) are
+/// whitespace for Unicode, but CSS neither collapses them nor breaks lines on
+/// them. Treating them as ordinary spaces used to split labels like
+/// `15\u{a0}k\u{a0}vues` across lines.
+fn is_collapsible_space(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\u{a0}' && ch != '\u{202f}'
+}
+
 /// Collapses runs of whitespace into a single space.
 ///
 /// The space is preserved at the edges of a text node so that it can be
@@ -3799,7 +3889,7 @@ fn normalize_text(text: &str) -> String {
     let mut normalized = String::new();
     let mut in_space = false;
     for ch in text.chars() {
-        if ch.is_whitespace() {
+        if is_collapsible_space(ch) {
             if !in_space {
                 normalized.push(' ');
                 in_space = true;
@@ -3828,7 +3918,7 @@ fn transform_text(text: &str, transform: TextTransform) -> String {
                 } else {
                     transformed.push(ch);
                 }
-                if ch.is_whitespace() {
+                if is_collapsible_space(ch) {
                     at_word_start = true;
                 }
             }
@@ -3842,7 +3932,7 @@ fn tokenize_text(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut current_is_space: Option<bool> = None;
     for ch in text.chars() {
-        let is_space = ch.is_whitespace();
+        let is_space = is_collapsible_space(ch);
         match current_is_space {
             Some(kind) if kind == is_space => current.push(ch),
             Some(_) => {

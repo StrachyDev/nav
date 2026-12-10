@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_engine::{
-    BorderStyle, Clear, Color, ComputedStyle, Display, Document, Edges, FloatSide, FontStyle,
-    FontWeight, LineHeight, MarginValue, Margins, NodeData, NodeId, StyleTree, TextDecoration,
-    TextTransform,
+    BorderStyle, Clear, Color, ComputedStyle, Dimension, Display, Document, FloatSide, FontStyle,
+    FontWeight, LineHeight, MarginValue, Margins, NodeData, NodeId, Padding, StyleTree,
+    TextDecoration, TextTransform,
 };
 
 /// Renders the computed style of every element as indented plain text.
@@ -113,7 +113,7 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
     output.push_str(&format_margins(style.margin));
 
     output.push_str("; padding: ");
-    output.push_str(&format_edges(style.padding));
+    output.push_str(&format_padding(style.padding));
 
     if style.outline_style == BorderStyle::Solid {
         output.push_str(&format!(
@@ -159,14 +159,27 @@ fn format_margins(margins: Margins) -> String {
     }
 }
 
-fn format_edges(edges: Edges) -> String {
-    if edges.top == edges.right && edges.top == edges.bottom && edges.top == edges.left {
-        format!("{}px", edges.top)
+fn format_padding(padding: Padding) -> String {
+    if padding.top == padding.right && padding.top == padding.bottom && padding.top == padding.left
+    {
+        format_dimension(padding.top)
     } else {
         format!(
-            "{}px {}px {}px {}px",
-            edges.top, edges.right, edges.bottom, edges.left
+            "{} {} {} {}",
+            format_dimension(padding.top),
+            format_dimension(padding.right),
+            format_dimension(padding.bottom),
+            format_dimension(padding.left)
         )
+    }
+}
+
+fn format_dimension(dimension: Dimension) -> String {
+    match dimension {
+        Dimension::Px(value) => format!("{value}px"),
+        Dimension::Percent(value) => format!("{value}%"),
+        Dimension::Auto => "auto".to_owned(),
+        other => format!("{other:?}"),
     }
 }
 

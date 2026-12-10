@@ -636,6 +636,46 @@ impl Edges {
     }
 }
 
+/// The four paddings of a box, before percentages are resolved.
+///
+/// Unlike margins, padding percentages always resolve against the containing
+/// block's *width*, even on the vertical axis. This is what makes the
+/// `height: 0; padding-top: 150%` aspect-ratio trick work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Padding {
+    pub top: Dimension,
+    pub right: Dimension,
+    pub bottom: Dimension,
+    pub left: Dimension,
+}
+
+impl Padding {
+    pub const ZERO: Self = Self {
+        top: Dimension::Px(0.0),
+        right: Dimension::Px(0.0),
+        bottom: Dimension::Px(0.0),
+        left: Dimension::Px(0.0),
+    };
+
+    /// Resolves every side against the containing block width.
+    pub fn resolve(self, containing_width: f32) -> Edges {
+        Edges {
+            top: self.top.resolve(containing_width).unwrap_or(0.0),
+            right: self.right.resolve(containing_width).unwrap_or(0.0),
+            bottom: self.bottom.resolve(containing_width).unwrap_or(0.0),
+            left: self.left.resolve(containing_width).unwrap_or(0.0),
+        }
+    }
+
+    /// Returns whether any side depends on the containing block width.
+    pub fn percentage_dependent(self) -> bool {
+        self.top.percentage_dependent()
+            || self.right.percentage_dependent()
+            || self.bottom.percentage_dependent()
+            || self.left.percentage_dependent()
+    }
+}
+
 /// One margin side: an absolute pixel length or an automatic margin.
 ///
 /// Automatic margins are resolved by layout against the containing block. On
@@ -852,6 +892,9 @@ pub struct ComputedStyle {
     pub font_weight: FontWeight,
     pub font_style: FontStyle,
     pub line_height: LineHeight,
+    /// Maximum number of lines painted by `-webkit-line-clamp`. Only applies
+    /// to block containers whose children are inline.
+    pub line_clamp: Option<u32>,
     pub letter_spacing: f32,
     pub text_transform: TextTransform,
     pub text_decoration: TextDecoration,
@@ -862,7 +905,8 @@ pub struct ComputedStyle {
     pub max_height: MaxHeight,
     pub min_height: MinHeight,
     pub margin: Margins,
-    pub padding: Edges,
+    /// Padding, resolved against the containing block width at layout time.
+    pub padding: Padding,
     pub border_width: Edges,
     pub border_style: BorderStyles,
     pub border_color: BorderColors,
@@ -926,6 +970,7 @@ impl ComputedStyle {
             font_weight: FontWeight::Normal,
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
+            line_clamp: None,
             letter_spacing: 0.0,
             text_transform: TextTransform::None,
             text_decoration: TextDecoration::NONE,
@@ -936,7 +981,7 @@ impl ComputedStyle {
             max_height: MaxHeight::None,
             min_height: MinHeight::Auto,
             margin: Margins::ZERO,
-            padding: Edges::ZERO,
+            padding: Padding::ZERO,
             border_width: Edges::ZERO,
             border_style: BorderStyles::NONE,
             border_color: BorderColors::BLACK,
@@ -1000,6 +1045,7 @@ impl ComputedStyle {
             font_weight: parent.font_weight,
             font_style: parent.font_style,
             line_height: parent.line_height,
+            line_clamp: None,
             letter_spacing: parent.letter_spacing,
             text_transform: parent.text_transform,
             text_decoration: TextDecoration::NONE,
@@ -1010,7 +1056,7 @@ impl ComputedStyle {
             max_height: MaxHeight::None,
             min_height: MinHeight::Auto,
             margin: Margins::ZERO,
-            padding: Edges::ZERO,
+            padding: Padding::ZERO,
             border_width: Edges::ZERO,
             border_style: BorderStyles::NONE,
             border_color: BorderColors::BLACK,
@@ -1126,6 +1172,7 @@ impl ComputedStyle {
             Declaration::FontWeight(value) => self.font_weight = *value,
             Declaration::FontStyle(value) => self.font_style = *value,
             Declaration::LineHeight(value) => *line_height = Some(*value),
+            Declaration::LineClamp(value) => self.line_clamp = *value,
             Declaration::LetterSpacing(value) => *letter_spacing = Some(*value),
             Declaration::TextTransform(value) => self.text_transform = *value,
             Declaration::TextDecoration(value) => self.text_decoration = *value,
@@ -1305,6 +1352,7 @@ pub(crate) enum Declaration {
     FontWeight(FontWeight),
     FontStyle(FontStyle),
     LineHeight(LineHeightSpec),
+    LineClamp(Option<u32>),
     LetterSpacing(LetterSpacingSpec),
     TextTransform(TextTransform),
     TextDecoration(TextDecoration),
@@ -1319,11 +1367,11 @@ pub(crate) enum Declaration {
     MarginRight(MarginValue),
     MarginBottom(MarginValue),
     MarginLeft(MarginValue),
-    Padding(Edges),
-    PaddingTop(f32),
-    PaddingRight(f32),
-    PaddingBottom(f32),
-    PaddingLeft(f32),
+    Padding(Padding),
+    PaddingTop(Dimension),
+    PaddingRight(Dimension),
+    PaddingBottom(Dimension),
+    PaddingLeft(Dimension),
     Border {
         width: f32,
         style: BorderStyle,
