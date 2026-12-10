@@ -3,12 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use nav_css::{
-    AlignItems, AlignSelf, BorderStyle, BoxSizing, CalcLength, Clear, Color, ComputedStyle,
-    Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle, FontWeight,
-    GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins, MaxHeight,
-    MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet, StyleTree,
-    TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
-    stylesheets_from_document,
+    AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
+    ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
+    FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
+    MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet,
+    StyleTree, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
+    WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -387,9 +387,9 @@ fn parses_solid_borders() {
     let tree = StyleTree::compute(&document, &sheets);
 
     let first_style = style(&tree, first);
-    assert_eq!(first_style.border_style, BorderStyle::Solid);
+    assert_eq!(first_style.border_style.top, BorderStyle::Solid);
     assert_eq!(first_style.border_width, Edges::all(2.0));
-    assert_eq!(first_style.border_color, Color::RED);
+    assert_eq!(first_style.border_color.top, Color::RED);
     assert_eq!(first_style.border_edges(), Edges::all(2.0));
 
     let second_style = style(&tree, second);
@@ -402,7 +402,77 @@ fn parses_solid_borders() {
             left: 2.0,
         }
     );
-    assert_eq!(second_style.border_color, Color::BLUE);
+    assert_eq!(second_style.border_color.top, Color::BLUE);
+}
+
+#[test]
+fn parses_per_side_borders_and_longhands() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { border: 2px solid red; border-top: 4px solid blue; \
+         border-left-width: 6px; border-bottom-style: none; \
+         border-right-color: green; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let div_style = style(&tree, div);
+
+    assert_eq!(
+        div_style.border_edges(),
+        Edges {
+            top: 4.0,
+            right: 2.0,
+            bottom: 0.0,
+            left: 6.0,
+        }
+    );
+    assert_eq!(
+        div_style.border_color,
+        BorderColors {
+            top: Color::BLUE,
+            right: Color::GREEN,
+            bottom: Color::RED,
+            left: Color::RED,
+        }
+    );
+    assert_eq!(div_style.border_style.bottom, BorderStyle::None);
+}
+
+#[test]
+fn border_style_and_color_accept_four_sides() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let div = element(&mut document, body, "div", &[]);
+    let sheets = [StyleSheet::parse(
+        "div { border-width: 1px; border-style: solid none; \
+         border-color: red green blue; }",
+    )];
+
+    let tree = StyleTree::compute(&document, &sheets);
+    let div_style = style(&tree, div);
+
+    assert_eq!(
+        div_style.border_edges(),
+        Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 1.0,
+            left: 0.0,
+        }
+    );
+    assert_eq!(
+        div_style.border_color,
+        BorderColors {
+            top: Color::RED,
+            right: Color::GREEN,
+            bottom: Color::BLUE,
+            left: Color::GREEN,
+        }
+    );
 }
 
 #[test]
@@ -1486,11 +1556,11 @@ fn matches_nth_child_formulas() {
     let tree = StyleTree::compute(&document, &sheets);
 
     assert_eq!(style(&tree, items[0]).color, Color::RED);
-    assert_eq!(style(&tree, items[0]).border_color, Color::GREEN);
+    assert_eq!(style(&tree, items[0]).border_color.top, Color::GREEN);
     assert_eq!(style(&tree, items[1]).background_color, Color::BLUE);
-    assert_eq!(style(&tree, items[1]).border_color, Color::GREEN);
+    assert_eq!(style(&tree, items[1]).border_color.top, Color::GREEN);
     assert_eq!(style(&tree, items[2]).color, Color::RED);
-    assert_eq!(style(&tree, items[2]).border_color, Color::BLACK);
+    assert_eq!(style(&tree, items[2]).border_color.top, Color::BLACK);
     assert_eq!(style(&tree, items[3]).color, Color::BLACK);
     assert_eq!(style(&tree, items[4]).color, Color::RED);
     assert_eq!(style(&tree, items[4]).background_color, Color::BLACK);

@@ -189,8 +189,8 @@ Responsabilité actuelle :
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
   `font-style`,
   `min-height`/`max-height` en px ou `vh`, `line-height`, `width`,
-  `height`, `min-width`, `max-width`, `margin`, `padding`, `border`,
-  `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
+  `height`, `min-width`, `max-width`, `margin`, `padding`, `border` et ses
+  variantes par côté, `overflow`, `overflow-x` et `overflow-y` avec découpe par axe, `text-align`,
   `letter-spacing`, `text-transform`, `text-decoration`, `outline` et
   `outline-offset`, `box-sizing`, `white-space`, `vertical-align`, les propriétés de conteneur
   flex `flex-direction`, `flex-wrap`, `justify-content` et `align-items`, et
@@ -395,7 +395,7 @@ Responsabilité actuelle :
 - API `Page::render_layout_with_background` pour peindre un layout construit
   avec un viewport CSS non standard en conservant la couleur de canvas calculée
   pour ce même viewport ;
-- peinture des bordures `solid` sur les quatre côtés ;
+- peinture des bordures `solid` côté par côté, chacune avec sa propre couleur ;
 - peinture des contours `outline: <largeur> solid <couleur>` avec `outline-offset`, hors du border box, sans effet sur la disposition et en suivant le rayon du `border-radius` ;
 - peinture des décorations de texte (`underline`, `overline`, `line-through`) propagées aux descendants et des transformations de casse appliquées à la mesure ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;

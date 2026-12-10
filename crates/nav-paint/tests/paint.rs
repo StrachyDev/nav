@@ -728,3 +728,38 @@ fn enlarged_images_are_interpolated() {
         "the pixel between the two sources blends them: {middle:?}"
     );
 }
+
+#[test]
+fn paints_per_side_borders_with_their_own_color() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let _div = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:10px;height:10px;border-top:2px solid #ff0000;\
+             border-left:1px solid #00ff00",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 50.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 30, 30, Color::WHITE);
+
+    let pixel = |x: usize, y: usize| {
+        let offset = (y * canvas.width() as usize + x) * 4;
+        &canvas.pixels()[offset..offset + 4]
+    };
+
+    assert_eq!(pixel(0, 0), [255, 0, 0, 255], "top border is red");
+    assert_eq!(pixel(10, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(0, 5), [0, 255, 0, 255], "left border is green");
+    assert_eq!(pixel(1, 5), [255, 255, 255, 255]);
+    assert_eq!(pixel(5, 11), [255, 255, 255, 255], "no bottom border");
+    assert_eq!(pixel(10, 5), [255, 255, 255, 255], "no right border");
+}

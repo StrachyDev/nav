@@ -13,12 +13,13 @@ use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::{Selector, SelectorKey};
 use crate::style::{
-    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
-    Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
-    FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
-    JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins,
-    MathOp, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType, TextAlign,
-    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
+    CalcLength, Clear, Color, Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap,
+    FloatSide, FontSizeSpec, FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow,
+    GridPlacement, JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue,
+    Margins, MathOp, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType,
+    Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
+    WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -950,14 +951,16 @@ fn parse_declaration(
         )?)]
     } else if name.eq_ignore_ascii_case("padding-left") {
         vec![Declaration::PaddingLeft(parse_non_negative_length(input)?)]
+    } else if let Some(declaration) = parse_border_side_declaration(name, input)? {
+        declaration
     } else if name.eq_ignore_ascii_case("border") {
         vec![parse_border(input)?]
     } else if name.eq_ignore_ascii_case("border-width") {
         vec![Declaration::BorderWidth(parse_border_widths(input)?)]
     } else if name.eq_ignore_ascii_case("border-style") {
-        vec![Declaration::BorderStyle(parse_border_style(input)?)]
+        vec![Declaration::BorderStyle(parse_border_styles(input)?)]
     } else if name.eq_ignore_ascii_case("border-color") {
-        vec![Declaration::BorderColor(parse_color(input)?)]
+        vec![Declaration::BorderColor(parse_border_colors(input)?)]
     } else if name.eq_ignore_ascii_case("border-radius") {
         vec![Declaration::BorderRadius(parse_border_radius(input)?)]
     } else if name.eq_ignore_ascii_case("outline") {
@@ -1945,7 +1948,81 @@ fn parse_min_height(input: &mut Parser<'_>) -> Result<MinHeight, ParseError<()>>
     }
 }
 
+#[derive(Clone, Copy)]
+enum BorderComponent {
+    Width,
+    Style,
+    Color,
+}
+
 fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
+    let (width, style, color) = parse_border_parts(input)?;
+    Ok(Declaration::Border {
+        width,
+        style,
+        color,
+    })
+}
+
+fn parse_border_side_declaration(
+    name: &str,
+    input: &mut Parser<'_>,
+) -> Result<Option<Vec<Declaration>>, ParseError<()>> {
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("border-") else {
+        return Ok(None);
+    };
+    let (side, component) = if let Some(side) = rest.strip_suffix("-width") {
+        (side_from_name(side), Some(BorderComponent::Width))
+    } else if let Some(side) = rest.strip_suffix("-style") {
+        (side_from_name(side), Some(BorderComponent::Style))
+    } else if let Some(side) = rest.strip_suffix("-color") {
+        (side_from_name(side), Some(BorderComponent::Color))
+    } else {
+        (side_from_name(rest), None)
+    };
+    let Some(side) = side else {
+        return Ok(None);
+    };
+    let declaration = match component {
+        None => parse_border_side(input, side)?,
+        Some(BorderComponent::Width) => Declaration::BorderSideWidth {
+            side,
+            width: parse_border_width_value(input)?,
+        },
+        Some(BorderComponent::Style) => Declaration::BorderSideStyle {
+            side,
+            style: parse_border_style(input)?,
+        },
+        Some(BorderComponent::Color) => Declaration::BorderSideColor {
+            side,
+            color: parse_color(input)?,
+        },
+    };
+    Ok(Some(vec![declaration]))
+}
+
+fn side_from_name(name: &str) -> Option<Side> {
+    match name {
+        "top" => Some(Side::Top),
+        "right" => Some(Side::Right),
+        "bottom" => Some(Side::Bottom),
+        "left" => Some(Side::Left),
+        _ => None,
+    }
+}
+
+fn parse_border_side(input: &mut Parser<'_>, side: Side) -> Result<Declaration, ParseError<()>> {
+    let (width, style, color) = parse_border_parts(input)?;
+    Ok(Declaration::BorderSide {
+        side,
+        width,
+        style,
+        color,
+    })
+}
+
+fn parse_border_parts(input: &mut Parser<'_>) -> Result<(f32, BorderStyle, Color), ParseError<()>> {
     let mut width = None;
     let mut style = None;
     let mut color = None;
@@ -1972,11 +2049,11 @@ fn parse_border(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
         return Err(ParseError::unexpected_token());
     }
 
-    Ok(Declaration::Border {
-        width: width.unwrap_or(3.0),
-        style: style.unwrap_or(BorderStyle::None),
-        color: color.unwrap_or(Color::BLACK),
-    })
+    Ok((
+        width.unwrap_or(3.0),
+        style.unwrap_or(BorderStyle::None),
+        color.unwrap_or(Color::BLACK),
+    ))
 }
 
 fn parse_outline(input: &mut Parser<'_>) -> Result<Declaration, ParseError<()>> {
@@ -2045,6 +2122,42 @@ fn parse_border_radius(input: &mut Parser<'_>) -> Result<BorderRadius, ParseErro
         top_right: values[1],
         bottom_right: values[2],
         bottom_left: values[3],
+    })
+}
+
+fn parse_border_styles(input: &mut Parser<'_>) -> Result<BorderStyles, ParseError<()>> {
+    let top = parse_border_style(input)?;
+    let right = input
+        .try_parse(|input| parse_border_style(input))
+        .unwrap_or(top);
+    let bottom = input
+        .try_parse(|input| parse_border_style(input))
+        .unwrap_or(top);
+    let left = input
+        .try_parse(|input| parse_border_style(input))
+        .unwrap_or(right);
+    input.expect_exhausted()?;
+
+    Ok(BorderStyles {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn parse_border_colors(input: &mut Parser<'_>) -> Result<BorderColors, ParseError<()>> {
+    let top = parse_color(input)?;
+    let right = input.try_parse(|input| parse_color(input)).unwrap_or(top);
+    let bottom = input.try_parse(|input| parse_color(input)).unwrap_or(top);
+    let left = input.try_parse(|input| parse_color(input)).unwrap_or(right);
+    input.expect_exhausted()?;
+
+    Ok(BorderColors {
+        top,
+        right,
+        bottom,
+        left,
     })
 }
 

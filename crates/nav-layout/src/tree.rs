@@ -84,7 +84,7 @@ impl LayoutBox {
         self.border
     }
 
-    pub fn border_color(&self) -> nav_css::Color {
+    pub fn border_colors(&self) -> nav_css::BorderColors {
         self.style.border_color
     }
 

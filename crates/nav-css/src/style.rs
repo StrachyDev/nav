@@ -448,6 +448,64 @@ pub enum BorderStyle {
     Solid,
 }
 
+/// A physical side of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// The line style of each border side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BorderStyles {
+    pub top: BorderStyle,
+    pub right: BorderStyle,
+    pub bottom: BorderStyle,
+    pub left: BorderStyle,
+}
+
+impl BorderStyles {
+    pub const NONE: Self = Self {
+        top: BorderStyle::None,
+        right: BorderStyle::None,
+        bottom: BorderStyle::None,
+        left: BorderStyle::None,
+    };
+
+    pub const fn all(style: BorderStyle) -> Self {
+        Self {
+            top: style,
+            right: style,
+            bottom: style,
+            left: style,
+        }
+    }
+}
+
+/// The color of each border side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BorderColors {
+    pub top: Color,
+    pub right: Color,
+    pub bottom: Color,
+    pub left: Color,
+}
+
+impl BorderColors {
+    pub const BLACK: Self = Self::all(Color::BLACK);
+
+    pub const fn all(color: Color) -> Self {
+        Self {
+            top: color,
+            right: color,
+            bottom: color,
+            left: color,
+        }
+    }
+}
+
 /// How content overflowing a box is handled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overflow {
@@ -806,8 +864,8 @@ pub struct ComputedStyle {
     pub margin: Margins,
     pub padding: Edges,
     pub border_width: Edges,
-    pub border_style: BorderStyle,
-    pub border_color: Color,
+    pub border_style: BorderStyles,
+    pub border_color: BorderColors,
     pub border_radius: BorderRadius,
     pub outline_width: f32,
     pub outline_style: BorderStyle,
@@ -880,8 +938,8 @@ impl ComputedStyle {
             margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
-            border_style: BorderStyle::None,
-            border_color: Color::BLACK,
+            border_style: BorderStyles::NONE,
+            border_color: BorderColors::BLACK,
             border_radius: BorderRadius::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,
@@ -954,8 +1012,8 @@ impl ComputedStyle {
             margin: Margins::ZERO,
             padding: Edges::ZERO,
             border_width: Edges::ZERO,
-            border_style: BorderStyle::None,
-            border_color: Color::BLACK,
+            border_style: BorderStyles::NONE,
+            border_color: BorderColors::BLACK,
             border_radius: BorderRadius::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,
@@ -998,12 +1056,47 @@ impl ComputedStyle {
         }
     }
 
-    /// Returns the effective border widths, or zero when no border is painted.
+    /// Returns the effective border widths, or zero on sides not painted.
     pub fn border_edges(&self) -> Edges {
-        if self.border_style == BorderStyle::Solid {
-            self.border_width
-        } else {
-            Edges::ZERO
+        let width = |style: BorderStyle, width: f32| {
+            if style == BorderStyle::Solid {
+                width
+            } else {
+                0.0
+            }
+        };
+        Edges {
+            top: width(self.border_style.top, self.border_width.top),
+            right: width(self.border_style.right, self.border_width.right),
+            bottom: width(self.border_style.bottom, self.border_width.bottom),
+            left: width(self.border_style.left, self.border_width.left),
+        }
+    }
+
+    fn set_border_width(&mut self, side: Side, value: f32) {
+        match side {
+            Side::Top => self.border_width.top = value,
+            Side::Right => self.border_width.right = value,
+            Side::Bottom => self.border_width.bottom = value,
+            Side::Left => self.border_width.left = value,
+        }
+    }
+
+    fn set_border_style(&mut self, side: Side, value: BorderStyle) {
+        match side {
+            Side::Top => self.border_style.top = value,
+            Side::Right => self.border_style.right = value,
+            Side::Bottom => self.border_style.bottom = value,
+            Side::Left => self.border_style.left = value,
+        }
+    }
+
+    fn set_border_color(&mut self, side: Side, value: Color) {
+        match side {
+            Side::Top => self.border_color.top = value,
+            Side::Right => self.border_color.right = value,
+            Side::Bottom => self.border_color.bottom = value,
+            Side::Left => self.border_color.left = value,
         }
     }
 
@@ -1058,8 +1151,27 @@ impl ComputedStyle {
                 color,
             } => {
                 self.border_width = Edges::all(*width);
-                self.border_style = *style;
-                self.border_color = *color;
+                self.border_style = BorderStyles::all(*style);
+                self.border_color = BorderColors::all(*color);
+            }
+            Declaration::BorderSide {
+                side,
+                width,
+                style,
+                color,
+            } => {
+                self.set_border_width(*side, *width);
+                self.set_border_style(*side, *style);
+                self.set_border_color(*side, *color);
+            }
+            Declaration::BorderSideWidth { side, width } => {
+                self.set_border_width(*side, *width);
+            }
+            Declaration::BorderSideStyle { side, style } => {
+                self.set_border_style(*side, *style);
+            }
+            Declaration::BorderSideColor { side, color } => {
+                self.set_border_color(*side, *color);
             }
             Declaration::BorderWidth(value) => self.border_width = *value,
             Declaration::BorderStyle(value) => self.border_style = *value,
@@ -1217,9 +1329,27 @@ pub(crate) enum Declaration {
         style: BorderStyle,
         color: Color,
     },
+    BorderSide {
+        side: Side,
+        width: f32,
+        style: BorderStyle,
+        color: Color,
+    },
+    BorderSideWidth {
+        side: Side,
+        width: f32,
+    },
+    BorderSideStyle {
+        side: Side,
+        style: BorderStyle,
+    },
+    BorderSideColor {
+        side: Side,
+        color: Color,
+    },
     BorderWidth(Edges),
-    BorderStyle(BorderStyle),
-    BorderColor(Color),
+    BorderStyle(BorderStyles),
+    BorderColor(BorderColors),
     BorderRadius(BorderRadius),
     Outline {
         width: f32,

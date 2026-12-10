@@ -298,10 +298,7 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rec
     if border.top <= 0.0 && border.right <= 0.0 && border.bottom <= 0.0 && border.left <= 0.0 {
         return;
     }
-    let color = layout_box.border_color();
-    if color.alpha == 0 {
-        return;
-    }
+    let colors = layout_box.border_colors();
     let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
@@ -309,34 +306,44 @@ fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rec
 
     let middle_height = (rect.height - border.top - border.bottom).max(0.0);
     let middle_y = rect.y + border.top;
-    push_rect(list, rect.x, rect.y, rect.width, border.top, color, clip);
-    push_rect(
-        list,
-        rect.x,
-        rect.y + rect.height - border.bottom,
-        rect.width,
-        border.bottom,
-        color,
-        clip,
-    );
-    push_rect(
-        list,
-        rect.x,
-        middle_y,
-        border.left,
-        middle_height,
-        color,
-        clip,
-    );
-    push_rect(
-        list,
-        rect.x + rect.width - border.right,
-        middle_y,
-        border.right,
-        middle_height,
-        color,
-        clip,
-    );
+    if border.top > 0.0 && colors.top.alpha != 0 {
+        push_rect(
+            list, rect.x, rect.y, rect.width, border.top, colors.top, clip,
+        );
+    }
+    if border.bottom > 0.0 && colors.bottom.alpha != 0 {
+        push_rect(
+            list,
+            rect.x,
+            rect.y + rect.height - border.bottom,
+            rect.width,
+            border.bottom,
+            colors.bottom,
+            clip,
+        );
+    }
+    if border.left > 0.0 && colors.left.alpha != 0 {
+        push_rect(
+            list,
+            rect.x,
+            middle_y,
+            border.left,
+            middle_height,
+            colors.left,
+            clip,
+        );
+    }
+    if border.right > 0.0 && colors.right.alpha != 0 {
+        push_rect(
+            list,
+            rect.x + rect.width - border.right,
+            middle_y,
+            border.right,
+            middle_height,
+            colors.right,
+            clip,
+        );
+    }
 }
 
 fn paint_outline(

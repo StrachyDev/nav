@@ -31,12 +31,12 @@ mod stylesheet;
 mod tree;
 
 pub use style::{
-    AlignItems, AlignSelf, BorderRadius, BorderStyle, BoxSizing, CalcLength, Clear, Color,
-    ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
-    FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
-    LineHeight, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow,
-    Position, ScrollSnapAlign, ScrollSnapType, TextAlign, TextDecoration, TextTransform,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
+    CalcLength, Clear, Color, ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap,
+    FloatSide, FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
+    JustifyContent, LineHeight, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight,
+    Overflow, Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration,
+    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
