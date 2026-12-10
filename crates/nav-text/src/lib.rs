@@ -10,7 +10,7 @@
 //!
 //! Two backends are provided:
 //!
-//! - [`TextEngine::embedded`] uses the bundled DejaVu Sans font;
+//! - [`TextEngine::embedded`] uses the bundled Noto Sans font;
 //! - [`TextEngine::bitmap`] reproduces the historical 5x7 bitmap metrics and
 //!   keeps tests deterministic.
 
@@ -23,10 +23,10 @@ use std::sync::{Arc, OnceLock};
 use fontdue::{Font, FontSettings};
 
 /// The bundled fonts used by [`TextEngine::embedded`].
-const EMBEDDED_REGULAR: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
-const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
-const EMBEDDED_ITALIC: &[u8] = include_bytes!("../assets/DejaVuSans-Oblique.ttf");
-const EMBEDDED_BOLD_ITALIC: &[u8] = include_bytes!("../assets/DejaVuSans-BoldOblique.ttf");
+const EMBEDDED_REGULAR: &[u8] = include_bytes!("../assets/NotoSans-Regular.ttf");
+const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/NotoSans-Bold.ttf");
+const EMBEDDED_ITALIC: &[u8] = include_bytes!("../assets/NotoSans-Italic.ttf");
+const EMBEDDED_BOLD_ITALIC: &[u8] = include_bytes!("../assets/NotoSans-BoldItalic.ttf");
 
 /// Parsing the embedded fonts is expensive, so all engines share one set.
 static EMBEDDED_FONT_CACHE: OnceLock<FontSet> = OnceLock::new();
@@ -187,15 +187,15 @@ impl TextEngine {
         }
     }
 
-    /// Creates an engine backed by the bundled DejaVu Sans faces.
+    /// Creates an engine backed by the bundled Noto Sans faces.
     ///
     /// The parsed fonts are cached, so creating additional engines is cheap.
     pub fn embedded() -> Self {
         let fonts = EMBEDDED_FONT_CACHE.get_or_init(|| FontSet {
-            regular: parse_embedded(EMBEDDED_REGULAR, "DejaVuSans.ttf"),
-            bold: parse_embedded(EMBEDDED_BOLD, "DejaVuSans-Bold.ttf"),
-            italic: parse_embedded(EMBEDDED_ITALIC, "DejaVuSans-Oblique.ttf"),
-            bold_italic: parse_embedded(EMBEDDED_BOLD_ITALIC, "DejaVuSans-BoldOblique.ttf"),
+            regular: parse_embedded(EMBEDDED_REGULAR, "NotoSans-Regular.ttf"),
+            bold: parse_embedded(EMBEDDED_BOLD, "NotoSans-Bold.ttf"),
+            italic: parse_embedded(EMBEDDED_ITALIC, "NotoSans-Italic.ttf"),
+            bold_italic: parse_embedded(EMBEDDED_BOLD_ITALIC, "NotoSans-BoldItalic.ttf"),
         });
         Self {
             backend: Backend::TrueType(fonts.clone()),

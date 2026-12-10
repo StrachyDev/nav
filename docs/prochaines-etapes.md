@@ -12,7 +12,7 @@ Fonctionnel :
 - Parsing HTML5 via `html5ever` (`nav-html`), validé sur le corpus `tree-construction` d’`html5lib-tests` (3165 cas, 192 fragments ignorés, 0 échec).
 - CSS minimal (`nav-css`) : sélecteurs type/universel/id/classe/attribut/descendant et combinateurs `>`/`+`/`~`, pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`, `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`, `:not(...)`, `:is(...)`, `:where(...)` et `:has(...)`, blocs `@media` `screen`/`all` avec `min-width`/`max-width` en pixels, cascade, `!important`, `style` inline, UA stylesheet (dont `[hidden]`), `display/position/top/right/bottom/left/float/clear/color/background-color/background-image (linear-gradient)/background (couleur unie ou dégradé linéaire)/border-radius (px et %)/min-height/max-height (px et vh)/font-size/font-weight/font-style/line-height/width/height/min-width/max-width/margin/padding/border/overflow/overflow-x/overflow-y/letter-spacing/text-transform/text-decoration/outline/outline-offset/text-align/box-sizing/white-space/vertical-align/flex-direction/flex-wrap/flex-grow/flex-shrink/flex-basis/flex/justify-content/align-items/align-self/justify-items/justify-self/grid-auto-flow/order`, `font-size` en `px/em/rem/%`, `line-height` en `normal`/facteur/`px/em/rem/%`, `letter-spacing` en `px/em/rem`, `min-width`/`max-width` en `px/%` ou `none`, `calc()`/`min()`/`max()`/`clamp()` (`+`, `-`, `*`, `/`, parenthèses) en `px`/pourcentages/`rem`, propriétés personnalisées `--x` et `var()`, couleurs `rgb()`/`rgba()` ; chargement des `<link rel="stylesheet">` locaux par `nav-engine`.
 - Layout minimal (`nav-layout`) : bloc/inline/texte/inline-block, blocs anonymes, conteneurs flex (`row`/`row-reverse`/`column`/`column-reverse`, `flex-wrap`), conteneurs grid (pistes `px`/`%`/`fr`/`auto`, `repeat`, `minmax`, spans, gaps), positionnement absolu/fixe/relatif de base, marges/padding/bordures, effondrement des marges verticales (frères, blocs vides et premier/dernier enfant), `width` px/`%`/auto, `height` px/auto, contraintes `min-width`/`max-width`, marges automatiques horizontales (y compris `margin-left: auto` dans une ligne flex), largeur max-content des conteneurs flex tenant compte de leurs propres gaps, effondrement des espaces, wrapping texte et `<br>`, métriques de ligne issues de `line-height`, blocs insérés dans un contexte inline replacés sur leur propre ligne.
-- Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, quatre faces DejaVu Sans embarquées : regular, bold, oblique, bold-oblique) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint, sélection de face par `font-weight` et `font-style`.
+- Texte (`nav-text`) : `TextEngine` TrueType (`fontdue`, quatre faces Noto Sans embarquées : regular, bold, italic, bold-italic) et bitmap 5x7 de repli, avances/métriques/masques partagés par layout et paint, sélection de face par `font-weight` et `font-style`.
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images JPEG/PNG/GIF/WebP/ICO lissées par moyennage de la zone source, contours arrondis, ascenseurs superposés pour la page et les conteneurs scrollables, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; barres de défilement superposées ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
@@ -163,8 +163,9 @@ Fait :
 - `font-size` relatif (`em`, `rem`, `%`) résolu contre la taille du parent,
   la racine ou la valeur initiale selon le cas, avec héritage correct ;
 - `line-height` (`normal`, facteur sans unité, `px`/`em`/`rem`/`%`) : métriques
-  de ligne utilisées par le layout, héritage d'un facteur tel quel et d'une
-  longueur comme valeur absolue ;
+  de ligne utilisées par le layout, `normal` résolu depuis les métriques de la
+  police réellement mesurée, héritage d'un facteur tel quel et d'une longueur
+  comme valeur absolue ;
 - `calc()`, `min()`, `max()` et `clamp()` : additions, soustractions,
   multiplications et divisions avec parenthèses ; `min()`/`max()` acceptent
   jusqu'à quatre arguments et `clamp()` exactement trois ; les pourcentages
@@ -239,8 +240,8 @@ Objectif : remplacer la police bitmap 5x7 par une mesure/rendu de police réalis
 
 Fait :
 - crate `nav-text` : `TextEngine`, `TextStyle`, `LineMetrics`, `GlyphBitmap` ;
-- backend TrueType via `fontdue` avec quatre faces DejaVu Sans embarquées dans
-  `crates/nav-text/assets/` (regular, bold, oblique, bold-oblique) ;
+- backend TrueType via `fontdue` avec quatre faces Noto Sans embarquées dans
+  `crates/nav-text/assets/` (regular, bold, italic, bold-italic) ;
 - backend bitmap 5x7 conservé pour des tests déterministes et comme repli ;
 - avances proportionnelles, crénage quand la police le fournit, métriques
   verticales et masques de couverture ;
@@ -328,9 +329,9 @@ représenterait qu'environ 5 % de la frame actuelle.
 
 ## Limites connues
 
-- Police unique DejaVu Sans embarquée, déclinée en quatre faces (regular, bold, oblique, bold-oblique) ; pas de sélection par famille. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
+- Police unique Noto Sans embarquée, déclinée en quatre faces (regular, bold, italic, bold-italic) ; pas de sélection par famille. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
-- `line-height` positionne les glyphes avec un demi-interligne ; `normal` vaut toujours `font-size * 1.2`.
+- `line-height` positionne les glyphes avec un demi-interligne ; `normal` utilise les métriques de la police embarquée (le backend bitmap garde `font-size * 1.2`).
 - Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette, capture d'un offset dans la CLI ; snap horizontal limité aux enfants directs et alignements start/center/end ; pas de barres de défilement visibles.
 - Fonds des boîtes inline non répétés par ligne quand elles se poursuivent sur plusieurs lignes.
 - Effondrement des marges verticales limité aux frères adjacents, aux blocs

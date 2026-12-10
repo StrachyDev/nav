@@ -76,7 +76,7 @@ nav/
 │   ├── nav-text/
 │   │   ├── src/lib.rs
 │   │   ├── src/bitmap.rs
-│   │   └── assets/DejaVuSans{,-Bold,-Oblique,-BoldOblique}.ttf
+│   │   └── assets/NotoSans{,-Bold,-Italic,-BoldItalic}.ttf
 │   ├── nav-layout/
 │   │   ├── src/lib.rs
 │   │   ├── src/geometry.rs
@@ -253,8 +253,10 @@ fournit l'unique source de vérité pour les métriques de texte.
 
 Responsabilité actuelle :
 
-- `TextEngine` avec deux backends : TrueType via `fontdue` (quatre faces DejaVu
-  Sans embarquées) et bitmap 5x7 déterministe pour les tests ;
+- `TextEngine` avec deux backends : TrueType via `fontdue` (quatre faces Noto
+  Sans embarquées) et bitmap 5x7 déterministe pour les tests ; Noto Sans est la
+  famille que `system-ui` résout couramment sous Linux via fontconfig, ce qui
+  rapproche les métriques de celles de Firefox ;
 - avance d'un caractère, largeur d'une chaîne (avec crénage quand la police le
   fournit), métriques verticales (`ascent`, `descent`, `line_gap`) ;
 - rasterisation d'un caractère en masque de couverture 8 bits, avec offset
@@ -449,7 +451,7 @@ le projet produit une application.
 | `html5ever` | Tokenizer et constructeur d'arbre HTML5 | Intégré dans `nav-html` via un adaptateur `TreeSink` |
 | `cssparser` | Syntaxe CSS | Intégré dans `nav-css` comme couche lexicale, pas comme moteur CSS complet |
 | `image` | Décodage JPEG/PNG/GIF/WebP/ICO | Intégré dans `nav-engine` pour les `<img>` locaux ; pas de réseau |
-| `fontdue` | Rasterisation TrueType/OpenType | Intégré dans `nav-text` ; la police DejaVu Sans est embarquée |
+| `fontdue` | Rasterisation TrueType/OpenType | Intégré dans `nav-text` ; la police Noto Sans est embarquée |
 | `winit` | Fenêtrage multiplateforme | Intégré dans `nav-viewer` |
 | `softbuffer` | Présentation logicielle dans une fenêtre | Intégré dans `nav-viewer` |
 | `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
@@ -669,6 +671,13 @@ d'une chaîne et les métriques verticales. `nav-layout` l'utilise pour le retou
 à la ligne et `nav-paint` pour positionner les glyphes sur la ligne de base. Le
 même `Arc<TextEngine>` est transporté jusqu'à la display list, ce qui interdit
 une divergence entre mesure et peinture.
+
+`line-height: normal` est résolu au layout à partir des métriques de la face
+réellement mesurée. L'ascension et la descente sont arrondies séparément vers le
+haut, comme FreeType, puis additionnées à l'interligne de la police ; la valeur
+est stockée dans la boîte afin que la peinture réutilise exactement la même
+hauteur de ligne. Le backend bitmap conserve son `1.2em` historique pour garder
+les snapshots déterministes.
 
 ### Disposition (implémentée dans `nav-layout`)
 

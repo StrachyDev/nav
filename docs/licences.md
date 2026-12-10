@@ -30,7 +30,7 @@ licences des dépendances utilisées et étudiées pour la suite sont les suivan
 | `softbuffer` | MIT OR Apache-2.0 | permissive |
 | `winit` | Apache-2.0 | permissive |
 | `wgpu` | MIT OR Apache-2.0 | permissive |
-| Police `DejaVu Sans` (asset) | Bitstream Vera | permissive |
+| Police `Noto Sans` (asset) | SIL Open Font License 1.1 | permissive |
 | `vello`, `cosmic-text`, `parley`, `swash` | MIT OR Apache-2.0 | permissive |
 | `criterion`, `divan`, `cargo-deny` | MIT OR Apache-2.0 | permissive |
 | `cssparser` | MPL-2.0 | copyleft faible, au niveau du fichier |
@@ -194,9 +194,10 @@ dépendances. `cssparser` étant sous MPL-2.0, ses fichiers doivent rester sous
 MPL-2.0 et toute modification publiée de ces fichiers doit être rendue
 disponible. Nav l'utilise comme dépendance sans le modifier.
 
-La police `DejaVuSans.ttf` embarquée dans `crates/nav-text/assets/` est
-distribuée sous licence Bitstream Vera ; son texte est conservé dans
-`crates/nav-text/assets/LICENSE-DejaVu.txt`.
+La police `NotoSans-Regular.ttf` (avec ses variantes bold, italic et
+bold-italic) embarquée dans `crates/nav-text/assets/` est distribuée sous
+licence SIL Open Font License 1.1 ; son texte est conservé dans
+`crates/nav-text/assets/LICENSE-Noto.txt`.
 
 Les crates transitives amenées par `html5ever` (`markup5ever`, `tendril`,
 `string_cache`, etc.) et par `cssparser` (`cssparser-macros`, `phf`, etc.) sont

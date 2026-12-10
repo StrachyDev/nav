@@ -63,7 +63,7 @@ feuilles de style, du décodage d'images ou de l'initialisation de la police.
 
 - `layout_bitmap` : backend de texte déterministe, utile pour comparer les
   changements de layout sans le coût de la police TrueType.
-- `layout_embedded` : police DejaVu Sans embarquée, plus représentatif du rendu
+- `layout_embedded` : police Noto Sans embarquée, plus représentatif du rendu
   réel.
 - Mesurer les deux : une régression qui n'apparaît qu'avec la police pointe vers
   la mesure du texte, pas vers l'empilement des boîtes.
