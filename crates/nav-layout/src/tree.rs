@@ -1477,8 +1477,7 @@ impl LayoutTree {
         let auto_width = if shrink_to_fit
             || (style.float != FloatSide::None && style.width == Dimension::Auto)
         {
-            self.max_content_width(&self.boxes[box_id.index()].children)
-                .min(available)
+            self.preferred_content_width(box_id).min(available)
         } else {
             available
         };
@@ -2579,6 +2578,66 @@ impl LayoutTree {
                 .sum::<f32>()
                 + main_gap * line.len().saturating_sub(1) as f32;
             let free = (main_size - line_main).max(0.0);
+            // Automatic main-axis margins absorb any positive free space
+            // before `justify-content` is applied. This is what makes
+            // `margin-left: auto` push an item to the far end of a flex line.
+            let auto_margins: usize = line
+                .iter()
+                .map(|&index| {
+                    let style = &self.boxes[items[index].id.index()].style;
+                    if is_row {
+                        usize::from(style.margin.left.is_auto())
+                            + usize::from(style.margin.right.is_auto())
+                    } else {
+                        usize::from(style.margin.top.is_auto())
+                            + usize::from(style.margin.bottom.is_auto())
+                    }
+                })
+                .sum();
+            let auto_share = if auto_margins > 0 {
+                free / auto_margins as f32
+            } else {
+                0.0
+            };
+            if auto_share > 0.0 {
+                for &index in line {
+                    let id = items[index].id;
+                    let (start_auto, end_auto) = {
+                        let style = &self.boxes[id.index()].style;
+                        if is_row {
+                            (style.margin.left.is_auto(), style.margin.right.is_auto())
+                        } else {
+                            (style.margin.top.is_auto(), style.margin.bottom.is_auto())
+                        }
+                    };
+                    let mut added = 0.0;
+                    {
+                        let b = &mut self.boxes[id.index()];
+                        if start_auto {
+                            if is_row {
+                                b.margin.left += auto_share;
+                            } else {
+                                b.margin.top += auto_share;
+                            }
+                            added += auto_share;
+                        }
+                        if end_auto {
+                            if is_row {
+                                b.margin.right += auto_share;
+                            } else {
+                                b.margin.bottom += auto_share;
+                            }
+                            added += auto_share;
+                        }
+                    }
+                    if is_row {
+                        items[index].outer_width += added;
+                    } else {
+                        items[index].outer_height += added;
+                    }
+                }
+            }
+            let free = (free - auto_share * auto_margins as f32).max(0.0);
             let (start, spacing) = justify_offsets(style.justify_content, free, line.len());
 
             if is_row {
@@ -2779,9 +2838,9 @@ impl LayoutTree {
         forced_main: Option<f32>,
         is_row: bool,
     ) -> FlexItem {
-        let (style, kind, children) = {
+        let (style, kind) = {
             let b = &self.boxes[box_id.index()];
-            (b.style.clone(), b.kind.clone(), b.children.clone())
+            (b.style.clone(), b.kind.clone())
         };
         let edges = UsedEdges::from_style(&style);
         let text = matches!(kind, BoxKind::Text(_));
@@ -2853,7 +2912,7 @@ impl LayoutTree {
             b.border = edges.border;
             b.margin = edges.margin;
         } else {
-            let preferred = self.max_content_width(&children);
+            let preferred = self.preferred_content_width(box_id);
             let available = (container.width - edges.horizontal()).max(0.0);
             let width = if let Some(main) = forced_content {
                 clamp_width(&style, main, container.width, edges.horizontal_extra())
@@ -2899,11 +2958,63 @@ impl LayoutTree {
     /// Returns the preferred content width of a box used as a flex item.
     fn preferred_content_width(&self, id: BoxId) -> f32 {
         let b = &self.boxes[id.index()];
-        match &b.kind {
+        let intrinsic = match &b.kind {
             BoxKind::Text(text) => self.text.text_width(text, text_style(&b.style)),
             BoxKind::Image(image) => image.width as f32,
+            BoxKind::Flex => self.flex_max_content_width(&b.style, &b.children),
             _ => self.max_content_width(&b.children),
+        };
+        match b.style.width {
+            Dimension::Px(value) => {
+                let extra = if b.style.box_sizing == BoxSizing::BorderBox {
+                    UsedEdges::from_style(&b.style).horizontal()
+                } else {
+                    0.0
+                };
+                (value - extra).max(0.0)
+            }
+            _ => intrinsic,
         }
+    }
+
+    /// Returns the max-content width of a flex container's children.
+    ///
+    /// A row container sums its items and the gaps between them; a column
+    /// container is as wide as its widest item. This is the natural width used
+    /// when the container itself is sized as a flex item.
+    fn flex_max_content_width(&self, style: &ComputedStyle, children: &[BoxId]) -> f32 {
+        let is_row = matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let mut total = 0.0;
+        let mut widest = 0.0_f32;
+        let mut count = 0;
+        for &child in children {
+            if self.is_collapsible_space(child) {
+                continue;
+            }
+            let child_box = &self.boxes[child.index()];
+            let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
+            let child_style = &child_box.style;
+            let child_width = if child_style.flex_basis == Dimension::Percent(0.0)
+                && child_style.flex_grow > 0.0
+            {
+                child_extras
+            } else {
+                self.preferred_content_width(child) + child_extras
+            };
+            if is_row {
+                if count > 0 {
+                    total += style.column_gap;
+                }
+                total += child_width;
+            } else {
+                widest = widest.max(child_width);
+            }
+            count += 1;
+        }
+        if is_row { total } else { widest }
     }
 
     fn align_inline_run(
@@ -3403,36 +3514,7 @@ impl LayoutTree {
                     max_line = max_line.max(inner + extras);
                 }
                 BoxKind::Flex => {
-                    let is_row = matches!(
-                        b.style.flex_direction,
-                        FlexDirection::Row | FlexDirection::RowReverse
-                    );
-                    let mut inner = 0.0;
-                    let mut count = 0;
-                    for &child in &b.children {
-                        if self.is_collapsible_space(child) {
-                            continue;
-                        }
-                        let child_box = &self.boxes[child.index()];
-                        let child_extras = UsedEdges::from_style(&child_box.style).horizontal();
-                        let child_style = &child_box.style;
-                        let child_width = if child_style.flex_basis == Dimension::Percent(0.0)
-                            && child_style.flex_grow > 0.0
-                        {
-                            child_extras
-                        } else {
-                            self.preferred_content_width(child) + child_extras
-                        };
-                        if is_row {
-                            if count > 0 {
-                                inner += b.style.column_gap;
-                            }
-                            inner += child_width;
-                        } else {
-                            inner = inner.max(child_width);
-                        }
-                        count += 1;
-                    }
+                    let inner = self.flex_max_content_width(&b.style, &b.children);
                     max_line = max_line.max(inner + extras);
                 }
                 BoxKind::Inline | BoxKind::AnonymousBlock | BoxKind::InlineBlock => {

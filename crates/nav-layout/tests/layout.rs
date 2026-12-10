@@ -4362,3 +4362,83 @@ fn text_boxes_expose_the_requested_face() {
         nav_text::FontFace::BoldItalic
     );
 }
+
+#[test]
+fn flex_item_width_includes_its_own_gap() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:500px")],
+    );
+    let nested = element(
+        &mut document,
+        row,
+        "div",
+        &[("style", "display:flex;gap:20px;margin:0")],
+    );
+    let first = element(
+        &mut document,
+        nested,
+        "span",
+        &[("style", "display:block;width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        nested,
+        "span",
+        &[("style", "display:block;width:50px;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 500.0);
+
+    let nested_box = find_box_for_node(&layout, nested).expect("nested flex box");
+    assert_eq!(
+        nested_box.content().width,
+        120.0,
+        "the nested flex container must reserve its own gap in its max-content width"
+    );
+    let first_box = find_box_for_node(&layout, first).expect("first item");
+    let second_box = find_box_for_node(&layout, second).expect("second item");
+    assert_eq!(second_box.content().x, first_box.content().x + 70.0);
+    assert_eq!(first_box.content().y, second_box.content().y);
+}
+
+#[test]
+fn flex_auto_margins_absorb_free_space() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let first = element(
+        &mut document,
+        row,
+        "div",
+        &[("style", "width:50px;height:10px")],
+    );
+    let second = element(
+        &mut document,
+        row,
+        "div",
+        &[("style", "width:50px;height:10px;margin-left:auto")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 300.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first item");
+    let second_box = find_box_for_node(&layout, second).expect("second item");
+    assert_eq!(first_box.content().x, 0.0);
+    assert_eq!(second_box.content().x, 250.0);
+}
