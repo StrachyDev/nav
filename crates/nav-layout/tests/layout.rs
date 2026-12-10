@@ -4442,3 +4442,45 @@ fn flex_auto_margins_absorb_free_space() {
     assert_eq!(first_box.content().x, 0.0);
     assert_eq!(second_box.content().x, 250.0);
 }
+
+#[test]
+fn stretched_column_flex_centers_its_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px;height:100px")],
+    );
+    let tall = element(
+        &mut document,
+        row,
+        "div",
+        &[("style", "width:50px;height:100px")],
+    );
+    let column = element(
+        &mut document,
+        row,
+        "div",
+        &[(
+            "style",
+            "display:flex;flex-direction:column;justify-content:center;width:50px",
+        )],
+    );
+    let first = element(&mut document, column, "div", &[("style", "height:10px")]);
+    let second = element(&mut document, column, "div", &[("style", "height:10px")]);
+    let _ = tall;
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 300.0);
+
+    let column_box = find_box_for_node(&layout, column).expect("column box");
+    let first_box = find_box_for_node(&layout, first).expect("first child");
+    let second_box = find_box_for_node(&layout, second).expect("second child");
+    assert_eq!(column_box.content().height, 100.0);
+    assert_eq!(first_box.content().y, column_box.content().y + 40.0);
+    assert_eq!(second_box.content().y, column_box.content().y + 50.0);
+}

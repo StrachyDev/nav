@@ -2399,6 +2399,16 @@ impl LayoutTree {
     /// Flex lines are stretched to fill the container's cross size,
     /// approximating `align-content: stretch`.
     fn layout_flex_children(&mut self, box_id: BoxId) {
+        self.layout_flex_children_with_height(box_id, None);
+    }
+
+    /// Lays out flex children, optionally with a content height imposed by a
+    /// parent row's `align-items: stretch`.
+    ///
+    /// Stretching happens after a flex item's own children were measured, so a
+    /// nested column container must be laid out again with its final height for
+    /// `justify-content` to center its content.
+    fn layout_flex_children_with_height(&mut self, box_id: BoxId, forced_height: Option<f32>) {
         let (style, mut children, content) = {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone(), b.content)
@@ -2456,6 +2466,8 @@ impl LayoutTree {
             // For rows the cross size is the container height; it is only known
             // after the flex lines have been measured below.
             0.0
+        } else if let Some(height) = forced_height {
+            height
         } else {
             let gaps = main_gap * items.len().saturating_sub(1) as f32;
             flex_container_height(&style, total_main + gaps)
@@ -2492,8 +2504,10 @@ impl LayoutTree {
             })
             .collect();
         let container_height = if is_row {
-            let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
-            flex_container_height(&style, line_cross.iter().sum::<f32>() + gaps)
+            forced_height.unwrap_or_else(|| {
+                let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
+                flex_container_height(&style, line_cross.iter().sum::<f32>() + gaps)
+            })
         } else {
             container_height
         };
@@ -2533,7 +2547,12 @@ impl LayoutTree {
                     }
                     let b = &mut self.boxes[item.id.index()];
                     let extra = b.padding.vertical() + b.border.vertical() + b.margin.vertical();
-                    b.content.height = b.content.height.max((cross_size - extra).max(0.0));
+                    let height = b.content.height.max((cross_size - extra).max(0.0));
+                    let is_flex = matches!(b.kind, BoxKind::Flex);
+                    b.content.height = height;
+                    if is_flex {
+                        self.layout_flex_children_with_height(item.id, Some(height));
+                    }
                 }
             }
             for item in &mut items {
