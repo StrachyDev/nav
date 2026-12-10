@@ -1,0 +1,17 @@
+[package]
+name = "nav-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Resource loading for the Nav browser engine: URLs, file, data and HTTP(S) fetching, text decoding."
+
+[dependencies]
+encoding_rs = "0.8.44"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+url = "2.5.9"
+
+[lints]
+workspace = true
