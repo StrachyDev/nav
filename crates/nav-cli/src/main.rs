@@ -9,20 +9,22 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use nav_engine::{Color, LayoutTree, NodeData, NodeId, Page, ScrollSnapType, StyleTree};
+use nav_engine::{
+    Canvas, Color, LayoutTree, NodeData, NodeId, Page, PageLoader, ScrollSnapType, StyleTree, Url,
+};
 
 mod layout;
 mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html> [--out image.ppm] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings]\n\nLoads a local UTF-8 HTML file, parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image. With --timings, prints the duration of the load, layout and render phases.";
+const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
-    let Some(path) = arguments.next() else {
+    let Some(target) = arguments.next() else {
         return usage_error("missing file path");
     };
-    let path = PathBuf::from(path);
+    let target = Target::parse(target);
 
     let mut out_path: Option<PathBuf> = None;
     let mut timings = false;
@@ -81,17 +83,15 @@ fn main() -> ExitCode {
     }
 
     let load_start = Instant::now();
-    let loaded = Page::load(&path);
+    let loaded = target.load();
     let load_time = load_start.elapsed();
     match loaded {
         Ok(page) => {
-            println!(
-                "loaded {} bytes from {}",
-                page.source().text().len(),
-                page.source()
-                    .path()
-                    .map_or_else(|| page.url().to_string(), |path| path.display().to_string())
-            );
+            let origin = match page.source().path() {
+                Some(path) => path.display().to_string(),
+                None => page.url().to_string(),
+            };
+            println!("loaded {} bytes from {origin}", page.source().text().len());
             println!("quirks: {}", page.quirks_mode());
             println!("parse errors: {}", page.parse_errors().len());
             println!("stylesheets: {}", page.stylesheets().len());
@@ -196,7 +196,7 @@ fn main() -> ExitCode {
                     background,
                 );
                 render_time = Some(render_start.elapsed());
-                if let Err(error) = fs::write(&out_path, canvas.to_ppm()) {
+                if let Err(error) = write_image(&out_path, &canvas) {
                     eprintln!("nav: failed to write {}: {error}", out_path.display());
                     return ExitCode::FAILURE;
                 }
@@ -253,6 +253,51 @@ fn find_element(document: &nav_engine::Document, selector: &str) -> Option<NodeI
         stack.extend(document.children(node));
     }
     None
+}
+
+/// What to load: a local file (strict UTF-8, local resources only) or a URL
+/// (fetched with the network-enabled loader).
+enum Target {
+    Path(PathBuf),
+    Url(Url),
+}
+
+impl Target {
+    fn parse(argument: std::ffi::OsString) -> Self {
+        let text = argument.to_string_lossy();
+        let is_url =
+            text.contains("://") || text.starts_with("about:") || text.starts_with("data:");
+        match Url::parse(&text) {
+            Ok(url) if is_url => Self::Url(url),
+            _ => Self::Path(PathBuf::from(argument)),
+        }
+    }
+
+    fn load(&self) -> Result<Page, Box<dyn std::error::Error>> {
+        match self {
+            Self::Path(path) => Ok(Page::load(path)?),
+            Self::Url(url) => Ok(PageLoader::new().load(url)?),
+        }
+    }
+}
+
+/// Writes a PNG when the extension asks for it, a PPM otherwise.
+fn write_image(path: &std::path::Path, canvas: &Canvas) -> Result<(), String> {
+    let png = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+    if png {
+        image::save_buffer(
+            path,
+            canvas.pixels(),
+            canvas.width(),
+            canvas.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|error| error.to_string())
+    } else {
+        fs::write(path, canvas.to_ppm()).map_err(|error| error.to_string())
+    }
 }
 
 fn millis(duration: Duration) -> f64 {

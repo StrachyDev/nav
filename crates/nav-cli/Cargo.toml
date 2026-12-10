@@ -12,7 +12,11 @@ name = "nav"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 nav-engine = { path = "../nav-engine" }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true

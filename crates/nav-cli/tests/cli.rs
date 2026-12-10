@@ -149,7 +149,7 @@ fn missing_argument_is_a_usage_error() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
-    assert!(stderr.contains("usage: nav <file.html>"));
+    assert!(stderr.contains("usage: nav <file.html|url>"));
 }
 
 #[test]
@@ -203,6 +203,58 @@ fn renders_to_ppm_output() {
     assert!(stdout.contains("rendered 800x600 to"));
     let ppm = fs::read(&out).expect("ppm exists");
     assert!(ppm.starts_with(b"P6\n800 600\n255\n"));
+}
+
+#[test]
+fn renders_to_png_output() {
+    let directory = test_dir("cli-render-png");
+    let path = directory.join("page.html");
+    let out = directory.join("page.png");
+    fs::write(
+        &path,
+        "<!doctype html><body style=\"margin:0;background:#00ff00\"></body>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--out"),
+        out.as_os_str(),
+        std::ffi::OsStr::new("--width"),
+        std::ffi::OsStr::new("4"),
+        std::ffi::OsStr::new("--height"),
+        std::ffi::OsStr::new("3"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let png = image::open(&out).expect("png decodes").to_rgba8();
+    assert_eq!(png.dimensions(), (4, 3));
+    assert_eq!(png.get_pixel(1, 1).0, [0, 255, 0, 255]);
+}
+
+#[test]
+fn loads_a_page_by_url() {
+    // A data: URL keeps the test offline while exercising the URL loader.
+    let output = run(&[std::ffi::OsStr::new(
+        "data:text/html,<title>Nav</title><p id=hello>Bonjour</p>",
+    )]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(
+        stdout.contains("loaded 41 bytes from data:text/html,"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("<p id=\"hello\">"), "{stdout}");
+    assert!(stdout.contains("\"Bonjour\""), "{stdout}");
 }
 
 #[test]
