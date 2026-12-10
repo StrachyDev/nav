@@ -12,8 +12,8 @@ name = "nav-viewer"
 path = "src/main.rs"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 nav-engine = { path = "../nav-engine" }
-nav-dom = { path = "../nav-dom" }
 softbuffer = "0.4"
 winit = "0.30"
 
