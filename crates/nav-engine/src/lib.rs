@@ -4,26 +4,33 @@
 
 //! Headless core of the Nav browser engine.
 //!
-//! A [`Page`] reads a local UTF-8 file, parses it into a [`nav_dom`]
-//! document, computes a [`StyleTree`], builds a [`LayoutTree`], and can
-//! produce a headless raster image.
+//! A [`Page`] is built from a document (a local file with [`Page::load`], or
+//! any URL with a [`PageLoader`]), parsed into a [`nav_dom`] document, styled
+//! into a [`StyleTree`], laid out into a [`LayoutTree`], and can produce a
+//! headless raster image. Pages also answer the questions a browser shell
+//! asks: which link is under the pointer, where a `#fragment` is, what the
+//! title is.
 
+mod loader;
 mod page;
 mod source;
+mod subresources;
 
+pub use loader::{LoadError, PageLoader};
 pub use nav_css::{
-    BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontStyle, FontWeight,
-    LineHeight, MarginValue, Margins, Padding, ScrollSnapAlign, ScrollSnapType, StyleSheet,
-    StyleTree, TextDecoration, TextTransform,
+    BorderRadius, BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontStyle,
+    FontWeight, LineHeight, MarginValue, Margins, Padding, ScrollSnapAlign, ScrollSnapType,
+    StyleSheet, StyleTree, TextDecoration, TextTransform,
 };
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::QuirksMode;
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
+pub use nav_net::{AddressError, FetchError, Fetcher, Url, file_url, parse_address, search_url};
 pub use nav_paint::{
     Canvas, DisplayItem, DisplayList, Scrollbar, build_display_list, horizontal_scrollbar,
     render_to_canvas, vertical_scrollbar,
 };
-pub use nav_text::{GlyphBitmap, LineMetrics, TextEngine, TextStyle};
+pub use nav_text::{FontFace, GlyphBitmap, LineMetrics, TextEngine, TextStyle};
 pub use page::Page;
 pub use source::{Source, SourceError};

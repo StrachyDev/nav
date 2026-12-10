@@ -55,7 +55,7 @@ fn loads_and_parses_a_page() {
 
     let page = Page::load(&path).expect("load page");
 
-    assert_eq!(page.source().path(), path.as_path());
+    assert_eq!(page.source().path(), Some(path.as_path()));
     assert_eq!(page.quirks_mode(), QuirksMode::NoQuirks);
     assert!(page.parse_errors().is_empty());
 

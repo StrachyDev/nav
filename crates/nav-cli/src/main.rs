@@ -88,7 +88,9 @@ fn main() -> ExitCode {
             println!(
                 "loaded {} bytes from {}",
                 page.source().text().len(),
-                page.source().path().display()
+                page.source()
+                    .path()
+                    .map_or_else(|| page.url().to_string(), |path| path.display().to_string())
             );
             println!("quirks: {}", page.quirks_mode());
             println!("parse errors: {}", page.parse_errors().len());

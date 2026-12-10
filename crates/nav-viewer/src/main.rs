@@ -73,7 +73,7 @@ fn window_title(page: &Page) -> String {
     let name = page
         .source()
         .path()
-        .file_name()
+        .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy())
         .unwrap_or_else(|| "page".into());
     format!("Nav — {name}")
@@ -298,7 +298,9 @@ impl ViewerApp {
 
     /// Reloads the page from disk, keeping the current frame when it fails.
     fn reload(&mut self) {
-        let path = self.page.source().path().to_path_buf();
+        let Some(path) = self.page.source().path().map(|path| path.to_path_buf()) else {
+            return;
+        };
         match Page::load(&path) {
             Ok(page) => {
                 self.page = page;

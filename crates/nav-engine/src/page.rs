@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,18 +10,22 @@ use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_f
 use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::{ImageData, LayoutTree, ScrollableArea};
+use nav_net::{Fetcher, Url};
 use nav_paint::{
     Canvas, build_display_list_with_scroll, paint_horizontal_scrollbar, paint_vertical_scrollbar,
     render_to_canvas_scrolled,
 };
 use nav_text::TextEngine;
 
+use crate::subresources::{SubresourceRequest, fetch_subresources};
 use crate::{Source, SourceError};
 
-/// A local page that has been read, parsed and styled.
+/// A page that has been read, parsed and styled, with its stylesheets and
+/// images loaded.
 #[derive(Debug)]
 pub struct Page {
     source: Source,
+    base_url: Url,
     parsed: ParsedDocument,
     stylesheets: Vec<StyleSheet>,
     styles: StyleTree,
@@ -32,21 +35,140 @@ pub struct Page {
 
 impl Page {
     /// Loads a local UTF-8 file, parses it as HTML5 and computes styles.
+    ///
+    /// Stylesheets and images are read from local files only; network
+    /// references are ignored, which keeps this entry point deterministic.
+    /// Use [`crate::PageLoader`] to load pages and resources by URL.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         let source = Source::load(path)?;
-        let parsed = parse(source.text());
-        let stylesheets = authored_stylesheets(parsed.document(), source.path());
-        let styles = StyleTree::compute(parsed.document(), &stylesheets);
-        let images = load_images(parsed.document(), source.path());
-
-        Ok(Self {
+        Ok(Self::from_source(
             source,
+            &Fetcher::offline(),
+            Arc::new(TextEngine::embedded()),
+        ))
+    }
+
+    /// Parses `source`, loads its stylesheets and images with `fetcher`, and
+    /// computes styles.
+    ///
+    /// Subresources that fail to load are skipped, as browsers do: a missing
+    /// stylesheet or image never fails the page.
+    pub fn from_source(source: Source, fetcher: &Fetcher, text: Arc<TextEngine>) -> Self {
+        let parsed = parse(source.text());
+        let base_url = document_base_url(parsed.document(), source.url());
+        let (stylesheets, images) =
+            load_subresources(parsed.document(), &base_url, source.url(), fetcher);
+        let styles = StyleTree::compute(parsed.document(), &stylesheets);
+
+        Self {
+            source,
+            base_url,
             parsed,
             stylesheets,
             styles,
             images,
-            text: Arc::new(TextEngine::embedded()),
+            text,
+        }
+    }
+
+    /// Returns the URL of the document, after redirects.
+    pub fn url(&self) -> &Url {
+        self.source.url()
+    }
+
+    /// Returns the URL relative references resolve against: the document
+    /// URL, or the first `<base href>`.
+    pub fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
+    /// Resolves a reference found in the document, such as an `href`.
+    pub fn resolve_url(&self, reference: &str) -> Option<Url> {
+        // URL attributes are trimmed of ASCII whitespace before parsing.
+        let reference = reference.trim_matches(|ch: char| ch.is_ascii_whitespace());
+        self.base_url.join(reference).ok()
+    }
+
+    /// Returns the text of the first `<title>` element, with collapsed
+    /// whitespace, if it is not empty.
+    pub fn title(&self) -> Option<String> {
+        let document = self.document();
+        let title = find_element(document, document.root(), &|element| {
+            element.name().eq_ignore_ascii_case("title")
+        })?;
+        let mut text = String::new();
+        collect_text(document, title, &mut text);
+        let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!title.is_empty()).then_some(title)
+    }
+
+    /// Returns the target of the link under `(x, y)`, in document
+    /// coordinates, for a layout built from this page.
+    ///
+    /// The topmost box under the point is found with
+    /// [`LayoutTree::hit_test`], then the DOM is walked up to the nearest
+    /// `<a href>` or `<area href>`.
+    pub fn link_at(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+    ) -> Option<Url> {
+        let document = self.document();
+        let mut current = layout.hit_test(x, y, scroll_x);
+        while let Some(node_id) = current {
+            let node = document.node(node_id)?;
+            if let NodeData::Element(element) = node.data()
+                && (element.name().eq_ignore_ascii_case("a")
+                    || element.name().eq_ignore_ascii_case("area"))
+                && let Some(href) = element.attribute("href")
+            {
+                return self.resolve_url(href);
+            }
+            current = node.parent();
+        }
+        None
+    }
+
+    /// Returns the document `y` coordinate to scroll to for a URL fragment:
+    /// the top of the element whose `id` (or, for `<a>`, `name`) matches it.
+    /// An empty fragment and `top` scroll to the top of the document.
+    pub fn fragment_offset(&self, layout: &LayoutTree, fragment: &str) -> Option<f32> {
+        let fragment = percent_decode(fragment);
+        if fragment.is_empty() || fragment.eq_ignore_ascii_case("top") {
+            return Some(0.0);
+        }
+        let document = self.document();
+        let target = find_element(document, document.root(), &|element| {
+            element.attribute("id") == Some(fragment.as_str())
         })
+        .or_else(|| {
+            find_element(document, document.root(), &|element| {
+                element.name().eq_ignore_ascii_case("a")
+                    && element.attribute("name") == Some(fragment.as_str())
+            })
+        })?;
+
+        // The element may not generate a box itself (`display: contents`),
+        // so its descendants' boxes count too. Empty boxes are only used
+        // when nothing visible is found.
+        let mut visible: Option<f32> = None;
+        let mut any: Option<f32> = None;
+        for layout_box in layout.boxes() {
+            let Some(node) = layout_box.node() else {
+                continue;
+            };
+            if !is_inclusive_descendant(document, node, target) {
+                continue;
+            }
+            let rect = layout_box.border_box();
+            any = Some(any.map_or(rect.y, |y| y.min(rect.y)));
+            if rect.width > 0.0 || rect.height > 0.0 {
+                visible = Some(visible.map_or(rect.y, |y| y.min(rect.y)));
+            }
+        }
+        visible.or(any).map(|y| y.max(0.0))
     }
 
     /// Returns the source the page was loaded from.
@@ -180,26 +302,40 @@ impl Page {
         scroll_x: &HashMap<NodeId, f32>,
         background: nav_css::Color,
     ) -> Canvas {
-        let list = build_display_list_with_scroll(layout, scroll_x);
-        let mut canvas =
-            render_to_canvas_scrolled(&list, viewport_width, viewport_height, background, scroll_y);
-        // Scrollbars are an overlay so they never change the laid-out content
-        // width, matching the overlay scrollbars Firefox uses.
-        paint_vertical_scrollbar(
-            &mut canvas,
-            viewport_height as f32,
-            layout.content_height(),
+        render_layout(
+            layout,
+            (viewport_width, viewport_height),
             scroll_y,
-        );
-        for area in layout.scrollable_areas() {
-            let offset = scroll_x.get(&area.node).copied().unwrap_or(0.0);
-            let rect = nav_layout::Rect {
-                y: area.rect.y - scroll_y,
-                ..area.rect
-            };
-            paint_horizontal_scrollbar(&mut canvas, rect, area.max_scroll_x, offset);
-        }
-        canvas
+            scroll_x,
+            background,
+            1.0,
+        )
+    }
+
+    /// Renders a previously built layout magnified by `zoom`.
+    ///
+    /// `layout` must have been built for a viewport of `viewport_width /
+    /// zoom` by `viewport_height / zoom` CSS pixels. Scroll offsets are in
+    /// CSS pixels; the canvas is `viewport_width` by `viewport_height` device
+    /// pixels. With a zoom of 1 the result equals
+    /// [`Page::render_layout_with_scroll_offsets`].
+    pub fn render_layout_zoomed(
+        &self,
+        layout: &LayoutTree,
+        viewport_width: u32,
+        viewport_height: u32,
+        scroll_y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        zoom: f32,
+    ) -> Canvas {
+        render_layout(
+            layout,
+            (viewport_width, viewport_height),
+            scroll_y,
+            scroll_x,
+            canvas_background(self.document(), &self.styles),
+            zoom,
+        )
     }
 
     /// Returns horizontal scroll containers for this viewport.
@@ -216,6 +352,41 @@ impl Page {
     pub fn content_height(&self, viewport_width: f32) -> f32 {
         self.layout(viewport_width).content_height()
     }
+}
+
+/// Paints `layout` and the overlay scrollbars into a device-pixel canvas.
+fn render_layout(
+    layout: &LayoutTree,
+    (width, height): (u32, u32),
+    scroll_y: f32,
+    scroll_x: &HashMap<NodeId, f32>,
+    background: nav_css::Color,
+    zoom: f32,
+) -> Canvas {
+    let mut list = build_display_list_with_scroll(layout, scroll_x);
+    if zoom != 1.0 {
+        list = list.scaled(zoom);
+    }
+    let mut canvas = render_to_canvas_scrolled(&list, width, height, background, scroll_y * zoom);
+    // Scrollbars are an overlay so they never change the laid-out content
+    // width, matching the overlay scrollbars Firefox uses.
+    paint_vertical_scrollbar(
+        &mut canvas,
+        height as f32,
+        layout.content_height() * zoom,
+        scroll_y * zoom,
+    );
+    for area in layout.scrollable_areas() {
+        let offset = scroll_x.get(&area.node).copied().unwrap_or(0.0);
+        let rect = nav_layout::Rect {
+            x: area.rect.x * zoom,
+            y: (area.rect.y - scroll_y) * zoom,
+            width: area.rect.width * zoom,
+            height: area.rect.height * zoom,
+        };
+        paint_horizontal_scrollbar(&mut canvas, rect, area.max_scroll_x * zoom, offset * zoom);
+    }
+    canvas
 }
 
 /// Selects the page canvas color. CSS normally propagates the root element's
@@ -251,56 +422,102 @@ fn canvas_background(document: &Document, styles: &StyleTree) -> nav_css::Color 
         .unwrap_or(nav_css::Color::WHITE)
 }
 
-fn authored_stylesheets(document: &Document, source_path: &Path) -> Vec<StyleSheet> {
-    let base = source_path.parent();
-    let mut sheets = Vec::new();
+/// Returns the document base URL: the first `<base href>` resolved against
+/// the document URL, or the document URL itself.
+fn document_base_url(document: &Document, document_url: &Url) -> Url {
+    find_element(document, document.root(), &|element| {
+        element.name().eq_ignore_ascii_case("base") && element.attribute("href").is_some()
+    })
+    .and_then(|base| match document.node(base).map(|node| node.data()) {
+        Some(NodeData::Element(element)) => element.attribute("href"),
+        _ => None,
+    })
+    .and_then(|href| document_url.join(href.trim()).ok())
+    .unwrap_or_else(|| document_url.clone())
+}
+
+/// Where a stylesheet comes from, in document order.
+enum SheetSlot {
+    Inline(String),
+    External(usize),
+}
+
+/// Most images fetched for one page, to bound the work done for huge pages.
+const MAX_IMAGES: usize = 300;
+
+/// Loads the author stylesheets, in document order, and the `<img>` images.
+///
+/// Only `file:` documents may load `file:` resources: a web page must not
+/// read the disk, as in other browsers.
+fn load_subresources(
+    document: &Document,
+    base_url: &Url,
+    document_url: &Url,
+    fetcher: &Fetcher,
+) -> (Vec<StyleSheet>, HashMap<NodeId, Arc<ImageData>>) {
+    let local_allowed = document_url.scheme() == "file";
+    let allowed = |url: &Url| local_allowed || url.scheme() != "file";
+    let mut requests: Vec<SubresourceRequest> = Vec::new();
+    let mut known: HashMap<(Url, bool), usize> = HashMap::new();
+    let mut request = |url: Url, stylesheet: bool| -> usize {
+        *known.entry((url.clone(), stylesheet)).or_insert_with(|| {
+            requests.push(if stylesheet {
+                SubresourceRequest::stylesheet(url)
+            } else {
+                SubresourceRequest::image(url)
+            });
+            requests.len() - 1
+        })
+    };
+
+    let mut slots = Vec::new();
     for source in style_sources_from_document(document) {
         match source {
-            StyleSource::Inline { css } => sheets.push(StyleSheet::parse(&css)),
+            StyleSource::Inline { css } => slots.push(SheetSlot::Inline(css)),
             StyleSource::External { href } => {
-                let Some(css) = load_local_stylesheet(base, &href) else {
-                    continue;
-                };
-                sheets.push(StyleSheet::parse(&css));
+                if let Ok(url) = base_url.join(href.trim())
+                    && allowed(&url)
+                {
+                    slots.push(SheetSlot::External(request(url, true)));
+                }
             }
         }
     }
-    sheets
+
+    let mut image_nodes = Vec::new();
+    collect_image_sources(document, document.root(), &mut |node, src| {
+        if image_nodes.len() >= MAX_IMAGES {
+            return;
+        }
+        if let Ok(url) = base_url.join(src)
+            && allowed(&url)
+        {
+            image_nodes.push((node, request(url, false)));
+        }
+    });
+
+    let mut loaded = fetch_subresources(fetcher, &requests);
+
+    let stylesheets = slots
+        .into_iter()
+        .filter_map(|slot| match slot {
+            SheetSlot::Inline(css) => Some(StyleSheet::parse(&css)),
+            SheetSlot::External(index) => loaded[index].take_stylesheet(),
+        })
+        .collect();
+    let images = image_nodes
+        .into_iter()
+        .filter_map(|(node, index)| loaded[index].image().map(|image| (node, image)))
+        .collect();
+    (stylesheets, images)
 }
 
-fn load_local_stylesheet(base: Option<&Path>, href: &str) -> Option<String> {
-    let href = href.split(['?', '#']).next().unwrap_or_default();
-    if href.is_empty() || href.starts_with("//") || has_url_scheme(href) {
-        return None;
-    }
-    let path = Path::new(href);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base?.join(path)
-    };
-    fs::read_to_string(path).ok()
-}
-
-fn has_url_scheme(href: &str) -> bool {
-    match href.find(':') {
-        Some(index) => !href[..index].contains('/'),
-        None => false,
-    }
-}
-
-fn load_images(document: &Document, source_path: &Path) -> HashMap<NodeId, Arc<ImageData>> {
-    let base = source_path.parent();
-    let mut images = HashMap::new();
-    collect_images(document, document.root(), base, &mut images);
-    images
-}
-
-fn collect_images(
+/// Calls `found` with every `<img>` and the URL it displays: `src`, or the
+/// first `srcset` candidate when `src` is missing.
+fn collect_image_sources(
     document: &Document,
     parent: NodeId,
-    base: Option<&Path>,
-    images: &mut HashMap<NodeId, Arc<ImageData>>,
+    found: &mut impl FnMut(NodeId, &str),
 ) {
     for child in document.children(parent) {
         let Some(data) = document.node(child).map(|node| node.data()) else {
@@ -309,34 +526,80 @@ fn collect_images(
         if let NodeData::Element(element) = data
             && element.name().eq_ignore_ascii_case("img")
         {
-            let src = element.attribute("src").unwrap_or_default();
-            if let Some(image) = load_local_image(base, src) {
-                images.insert(child, Arc::new(image));
+            let src = element
+                .attribute("src")
+                .map(str::trim)
+                .filter(|src| !src.is_empty())
+                .or_else(|| {
+                    element
+                        .attribute("srcset")
+                        .and_then(|srcset| srcset.split(',').next())
+                        .and_then(|candidate| candidate.split_whitespace().next())
+                });
+            if let Some(src) = src {
+                found(child, src);
             }
         }
-        collect_images(document, child, base, images);
+        collect_image_sources(document, child, found);
     }
 }
 
-fn load_local_image(base: Option<&Path>, src: &str) -> Option<ImageData> {
-    let src = src.split(['?', '#']).next().unwrap_or_default();
-    if src.is_empty() || src.starts_with("//") || has_url_scheme(src) {
-        return None;
+/// Returns the first element, in tree order, for which `predicate` holds.
+fn find_element(
+    document: &Document,
+    parent: NodeId,
+    predicate: &dyn Fn(&nav_dom::Element) -> bool,
+) -> Option<NodeId> {
+    for child in document.children(parent) {
+        if let Some(NodeData::Element(element)) = document.node(child).map(|node| node.data())
+            && predicate(element)
+        {
+            return Some(child);
+        }
+        if let Some(found) = find_element(document, child, predicate) {
+            return Some(found);
+        }
     }
-    let path = Path::new(src);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base?.join(path)
-    };
-    let decoded = image::open(path).ok()?.to_rgba8();
-    let (width, height) = decoded.dimensions();
-    if width == 0 || height == 0 {
-        return None;
+    None
+}
+
+fn collect_text(document: &Document, node: NodeId, text: &mut String) {
+    for child in document.children(node) {
+        match document.node(child).map(|node| node.data()) {
+            Some(NodeData::Text(value)) => text.push_str(value),
+            Some(NodeData::Element(_)) => collect_text(document, child, text),
+            _ => {}
+        }
     }
-    Some(ImageData {
-        width,
-        height,
-        pixels: decoded.into_raw().into(),
-    })
+}
+
+fn is_inclusive_descendant(document: &Document, node: NodeId, ancestor: NodeId) -> bool {
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if id == ancestor {
+            return true;
+        }
+        current = document.node(id).and_then(|node| node.parent());
+    }
+    false
+}
+
+/// Decodes `%XX` escapes in a URL fragment.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = text.get(index + 1..index + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }

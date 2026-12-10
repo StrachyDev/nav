@@ -1,0 +1,155 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Fetching and decoding of the stylesheets and images a document uses.
+//!
+//! Requests are I/O-bound, so they run on a few scoped worker threads; this
+//! is the only place the engine uses threads. Results keep the request order,
+//! so the outcome does not depend on scheduling.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use nav_css::StyleSheet;
+use nav_layout::ImageData;
+use nav_net::{Fetcher, Resource, Url, decode_text};
+
+/// Most requests in flight at once.
+const MAX_WORKERS: usize = 8;
+
+/// A stylesheet or image to load.
+pub(crate) struct SubresourceRequest {
+    url: Url,
+    stylesheet: bool,
+}
+
+impl SubresourceRequest {
+    pub(crate) fn stylesheet(url: Url) -> Self {
+        Self {
+            url,
+            stylesheet: true,
+        }
+    }
+
+    pub(crate) fn image(url: Url) -> Self {
+        Self {
+            url,
+            stylesheet: false,
+        }
+    }
+}
+
+/// The outcome of one request.
+pub(crate) enum Loaded {
+    Stylesheet(StyleSheet),
+    Image(Arc<ImageData>),
+    Failed,
+}
+
+impl Loaded {
+    /// Takes the stylesheet out, leaving `Failed`; a stylesheet linked twice
+    /// is applied once, as it is fetched once.
+    pub(crate) fn take_stylesheet(&mut self) -> Option<StyleSheet> {
+        match std::mem::replace(self, Self::Failed) {
+            Self::Stylesheet(sheet) => Some(sheet),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Returns the image, shared by every `<img>` that uses it.
+    pub(crate) fn image(&self) -> Option<Arc<ImageData>> {
+        match self {
+            Self::Image(image) => Some(Arc::clone(image)),
+            _ => None,
+        }
+    }
+}
+
+/// Fetches and decodes every request, returning results in request order.
+pub(crate) fn fetch_subresources(
+    fetcher: &Fetcher,
+    requests: &[SubresourceRequest],
+) -> Vec<Loaded> {
+    if requests.len() <= 1 {
+        return requests
+            .iter()
+            .map(|request| load(fetcher, request))
+            .collect();
+    }
+
+    let next = AtomicUsize::new(0);
+    let workers = requests.len().min(MAX_WORKERS);
+    let mut results: Vec<(usize, Loaded)> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(request) = requests.get(index) else {
+                            break;
+                        };
+                        done.push((index, load(fetcher, request)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    });
+    results.sort_by_key(|(index, _)| *index);
+
+    // A worker that panicked loses its results; keep the indices aligned.
+    let mut ordered: Vec<Loaded> = (0..requests.len()).map(|_| Loaded::Failed).collect();
+    for (index, loaded) in results {
+        ordered[index] = loaded;
+    }
+    ordered
+}
+
+fn load(fetcher: &Fetcher, request: &SubresourceRequest) -> Loaded {
+    let Ok(resource) = fetcher.fetch(&request.url) else {
+        return Loaded::Failed;
+    };
+    // Error pages are HTML, not the resource that was asked for.
+    if !resource.is_success() {
+        return Loaded::Failed;
+    }
+    if request.stylesheet {
+        load_stylesheet(&resource)
+    } else {
+        load_image(&resource)
+    }
+}
+
+fn load_stylesheet(resource: &Resource) -> Loaded {
+    if resource.mime_type().as_deref() == Some("text/html") {
+        return Loaded::Failed;
+    }
+    let css = decode_text(resource.body(), resource.charset());
+    Loaded::Stylesheet(StyleSheet::parse(&css))
+}
+
+fn load_image(resource: &Resource) -> Loaded {
+    let Ok(decoded) = image::load_from_memory(resource.body()) else {
+        return Loaded::Failed;
+    };
+    let decoded = decoded.to_rgba8();
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return Loaded::Failed;
+    }
+    Loaded::Image(Arc::new(ImageData {
+        width,
+        height,
+        pixels: decoded.into_raw().into(),
+    }))
+}

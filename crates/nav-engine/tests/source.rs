@@ -22,7 +22,8 @@ fn loads_a_utf8_source() {
 
     let source = Source::load(&path).expect("load source");
 
-    assert_eq!(source.path(), path.as_path());
+    assert_eq!(source.path(), Some(path.as_path()));
+    assert_eq!(source.url().scheme(), "file");
     assert_eq!(source.text(), contents);
 }
 

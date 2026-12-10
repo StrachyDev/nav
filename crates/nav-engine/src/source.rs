@@ -8,12 +8,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 
-/// A local source document whose contents are valid UTF-8.
+use nav_net::{Url, file_url};
+
+/// A decoded source document and the URL it was loaded from.
 ///
-/// Non-UTF-8 HTML encodings are not supported yet. Encoding detection will be
-/// introduced with the HTML parser.
+/// [`Source::load`] reads a local file that must be valid UTF-8, which keeps
+/// the CLI and the tests strict. Documents fetched by [`crate::PageLoader`]
+/// are decoded with the encoding rules of `nav-net` and built with
+/// [`Source::from_text`].
 pub struct Source {
-    path: PathBuf,
+    url: Url,
+    path: Option<PathBuf>,
     text: String,
 }
 
@@ -29,16 +34,43 @@ impl Source {
             path: path.clone(),
             error,
         })?;
+        let url = file_url(&path).ok_or_else(|| SourceError::Read {
+            path: path.clone(),
+            error: io::Error::new(io::ErrorKind::InvalidInput, "path has no file URL"),
+        })?;
 
-        Ok(Self { path, text })
+        Ok(Self {
+            url,
+            path: Some(path),
+            text,
+        })
     }
 
-    /// Returns the path the source was loaded from.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Wraps already decoded text loaded from `url`.
+    pub fn from_text(url: Url, text: impl Into<String>) -> Self {
+        let path = if url.scheme() == "file" {
+            url.to_file_path().ok()
+        } else {
+            None
+        };
+        Self {
+            url,
+            path,
+            text: text.into(),
+        }
     }
 
-    /// Returns the decoded UTF-8 contents.
+    /// Returns the URL of the document.
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// Returns the local path the source was read from, for `file:` sources.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Returns the decoded contents.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -48,7 +80,7 @@ impl fmt::Debug for Source {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Source")
-            .field("path", &self.path)
+            .field("url", &self.url.as_str())
             .field("bytes", &self.text.len())
             .finish()
     }

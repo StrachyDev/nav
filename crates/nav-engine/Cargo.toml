@@ -12,6 +12,7 @@ nav-css = { path = "../nav-css" }
 nav-dom = { path = "../nav-dom" }
 nav-html = { path = "../nav-html" }
 nav-layout = { path = "../nav-layout" }
+nav-net = { path = "../nav-net" }
 nav-paint = { path = "../nav-paint" }
 nav-text = { path = "../nav-text" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
