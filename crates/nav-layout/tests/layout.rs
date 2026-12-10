@@ -4552,3 +4552,40 @@ fn trailing_whitespace_does_not_widen_an_inline_box() {
         "a trailing newline inside the link must not add a space"
     );
 }
+
+#[test]
+fn inline_images_reserve_the_font_descent_below_their_margin_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let row = element(
+        &mut document,
+        body,
+        "header",
+        &[("style", "display:flex;margin:0")],
+    );
+    let link = element(&mut document, row, "a", &[("style", "margin:0")]);
+    let img = element(&mut document, link, "img", &[("style", "margin:8px 0")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let image = Arc::new(ImageData {
+        width: 20,
+        height: 10,
+        pixels: Arc::from(vec![0u8; 20 * 10 * 4]),
+    });
+    let images = HashMap::from([(img, image)]);
+    let engine = Arc::new(TextEngine::embedded());
+    let descent = engine
+        .line_metrics(nav_text::TextStyle::new(16.0))
+        .descent
+        .ceil();
+    let layout = LayoutTree::build_with_images_and_text(&document, &styles, 300.0, &images, engine);
+
+    let link_box = find_box_for_node(&layout, link).expect("link box");
+    assert_eq!(
+        link_box.content().height,
+        10.0 + 16.0 + descent,
+        "the image margin box sits on the baseline and the line keeps its descent"
+    );
+}

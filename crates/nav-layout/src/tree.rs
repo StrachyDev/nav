@@ -3380,6 +3380,14 @@ impl LayoutTree {
                     self.layout_replaced(box_id, containing, inline.y, true);
                 }
                 let margin_box = self.boxes[box_id.index()].margin_box();
+                // A replaced inline sits on the baseline with its bottom
+                // margin edge, so the line also reserves the font's descent
+                // below it. This is what gives a header logo its leading.
+                let descent = self
+                    .text
+                    .line_metrics(text_style(&self.boxes[box_id.index()].style))
+                    .descent
+                    .ceil();
                 // Place image at the current inline cursor.
                 let dx = inline.x - margin_box.x;
                 let dy = inline.y - margin_box.y;
@@ -3388,7 +3396,7 @@ impl LayoutTree {
                 b.content.y += dy;
                 let margin_box = b.margin_box();
                 inline.x = margin_box.x + margin_box.width;
-                inline.line_height = inline.line_height.max(margin_box.height);
+                inline.line_height = inline.line_height.max(margin_box.height + descent);
                 inline.pending_space = false;
                 out.push(box_id);
             }
