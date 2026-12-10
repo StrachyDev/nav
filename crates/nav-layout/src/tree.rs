@@ -1262,6 +1262,85 @@ impl LayoutTree {
             .collect()
     }
 
+    /// Returns the DOM node of the box painted topmost at `(x, y)`.
+    ///
+    /// The point is in document coordinates (add the page scroll offset to a
+    /// viewport point). Horizontal offsets of scroll containers, keyed by
+    /// their element node, and overflow clipping are applied exactly as the
+    /// display list applies them, so the hit matches what is on screen. Text
+    /// fragments report their text node; callers walk up the DOM to find the
+    /// element they are interested in, such as a link.
+    pub fn hit_test(&self, x: f32, y: f32, scroll_x: &HashMap<NodeId, f32>) -> Option<NodeId> {
+        let mut hit = None;
+        if let Some(root) = self.root {
+            self.hit_test_box(root, (x, y), None, 0.0, scroll_x, &mut hit);
+        }
+        hit
+    }
+
+    fn hit_test_box(
+        &self,
+        id: BoxId,
+        point: (f32, f32),
+        clip: Option<Rect>,
+        x_offset: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        hit: &mut Option<NodeId>,
+    ) {
+        let Some(layout_box) = self.boxes.get(id.index()) else {
+            return;
+        };
+        let border = layout_box.border_box();
+        let shifted = Rect {
+            x: border.x + x_offset,
+            ..border
+        };
+        let visible = clip.is_none_or(|clip| clip.contains(point.0, point.1));
+        if visible
+            && shifted.contains(point.0, point.1)
+            && let Some(node) = layout_box.node
+        {
+            *hit = Some(node);
+        }
+
+        // Same clipping rules as painting: text never clips, and the body
+        // propagates its overflow to the viewport.
+        let clips = !layout_box.is_text() && !self.is_body_node(layout_box.node);
+        let clip_x = clips && layout_box.overflow_x() != Overflow::Visible;
+        let clip_y = clips && layout_box.overflow_y() != Overflow::Visible;
+        let child_clip = if clip_x || clip_y {
+            let padding = layout_box.padding_box();
+            let mut rect = Rect {
+                x: padding.x + x_offset,
+                ..padding
+            };
+            if !clip_x {
+                rect.x = f32::MIN / 4.0;
+                rect.width = f32::MAX / 2.0;
+            }
+            if !clip_y {
+                rect.y = f32::MIN / 4.0;
+                rect.height = f32::MAX / 2.0;
+            }
+            Some(clip.map_or(rect, |clip| clip.intersect(rect)))
+        } else {
+            clip
+        };
+        if child_clip.is_some_and(|clip| !clip.contains(point.0, point.1)) {
+            return;
+        }
+
+        let child_offset = x_offset
+            - layout_box
+                .node
+                .and_then(|node| scroll_x.get(&node))
+                .copied()
+                .unwrap_or(0.0);
+        for &child in &layout_box.children {
+            self.hit_test_box(child, point, child_clip, child_offset, scroll_x, hit);
+        }
+    }
+
     fn push(&mut self, layout_box: LayoutBox) -> BoxId {
         let id = BoxId(self.boxes.len() as u32);
         self.boxes.push(layout_box);

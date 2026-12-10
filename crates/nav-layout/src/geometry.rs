@@ -18,6 +18,27 @@ impl Rect {
         width: 0.0,
         height: 0.0,
     };
+
+    /// Returns whether `(x, y)` lies inside the rectangle. The left and top
+    /// edges are inclusive, the right and bottom edges exclusive, so adjacent
+    /// rectangles never both contain a point.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    /// Returns the overlap of two rectangles, empty when they are disjoint.
+    pub fn intersect(&self, other: Rect) -> Rect {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        Rect {
+            x,
+            y,
+            width: (right - x).max(0.0),
+            height: (bottom - y).max(0.0),
+        }
+    }
 }
 
 /// Edge sizes in logical pixels.
