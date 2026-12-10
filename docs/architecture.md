@@ -416,10 +416,10 @@ alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
 vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas de `srcset` ni
 d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
 couches, pas de SVG, pas de style de bordure autre que `solid`,
-`scroll`/`auto` découpent le contenu et affichent une barre superposée indicative,
-mais le défilement reste limité à la molette/clavier et aux offsets horizontaux
-par conteneur (pas de glisser du pouce), pas de
-blending complexe au-delà de l'alpha simple, pas de rendu GPU/fenêtre.
+`scroll`/`auto` découpent le contenu et affichent une barre superposée. Le
+défilement reste limité à la molette/clavier, aux offsets horizontaux par
+conteneur, au glisser du pouce et au clic sur la piste, sans blending complexe
+au-delà de l'alpha simple ni rendu GPU/fenêtre.
 
 ### Dépendances actuelles
 
