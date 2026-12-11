@@ -108,8 +108,10 @@ Principes et état :
   des `Box<[T]>`, sans capacité réservée inutile ;
 - **fait en M1c** : les déclarations personnalisées et différées sont boxées,
   ce qui ramène `Declaration` de 56 à 40 octets ;
-- **reste pour M1d** : internement des noms et valeurs, arène d'opérations de
-  sélecteurs, `source_map` avec spans ;
+- **fait en M1d** : les noms et valeurs de propriétés personnalisées sont
+  internés en `Arc<str>` partagés par tout le programme ;
+- **reste pour M1e** : arène d'opérations de sélecteurs, `source_map` avec
+  spans, éventuel internement des classes et identifiants ;
 - IDs de règles stables dès maintenant pour préparer insertion/suppression ;
 - `source_map` servira à reconstruire `cssText` ou répondre au CSSOM ;
 - source brute conservée comme filet de sécurité.
@@ -119,7 +121,10 @@ L'IR M1a est déjà réutilisé par la cascade et par
 réduit encore la mémoire retenue de 4 à 7 Mo sur les pages extrêmes, sans
 changer le rendu. M1c abaisse surtout le pic de la CLI (3 à 7 Mo) : les
 déclarations plus petites réduisent les allocations pendant le parsing et la
-cascade, avant même que l'IR final ne soit compacté.
+cascade, avant même que l'IR final ne soit compacté. M1d partage les chaînes
+des propriétés personnalisées, très redondantes dans les feuilles Tailwind :
+le RSS retenu baisse encore de 1 à 2 Mo et le restyle raccourcit de 0,15 s sur
+`chatprime` et d'environ 25 ms sur `youtube`.
 
 Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
 
@@ -285,18 +290,29 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
   désallouées qu'après la cascade.
 - Résultat : pic CLI en baisse de 3 à 7 Mo, rendu identique.
 
-**M1d — internement et spans (à venir).**
+**M1d — internement des propriétés personnalisées.**
 
-- Interner les noms de propriétés, classes, identifiants et valeurs.
+- Le `ProgramBuilder` partage les noms et valeurs `--*` égaux : un seul `Arc<str>`
+  par chaîne distincte au lieu d'une copie par déclaration.
+- `CustomProperties` conserve elle aussi des `Arc<str>`, sans recopier la valeur
+  à chaque application.
+- Sur `chatprime`, 6 019 noms/valeurs personnalisés distincts remplacent des
+  centaines de milliers d'octets dupliqués.
+- Résultat : RSS retenu en baisse de 1 à 2 Mo, restyle `chatprime` 3,35→3,2 s et
+  `youtube` 236→210 ms, rendu identique.
+
+**M1e — internement et spans (à venir).**
+
+- Étendre l'internement aux classes et identifiants si la mesure le justifie.
 - Remplacer les listes internes des sélecteurs par une arène d'opérations.
 - Ajouter les spans source pour le CSSOM et le debug.
 - Mesurer avant/après ; ne pas complexifier sans gain démontré.
 
-Les résultats M1a/M1b/M1c sont dans [`profiling.md`](profiling.md). Le
+Les résultats M1a–M1d sont dans [`profiling.md`](profiling.md). Le
 principal gain de M1a n'est pas le RSS au chargement, proche de M0b, mais le
 restyle : plus d'AST temporaire, un pic nettement plus bas et un temps divisé
-sur `youtube`. M1b baisse la mémoire retenue, puis M1c le pic de compilation,
-sans toucher au comportement.
+sur `youtube`. M1b baisse la mémoire retenue, M1c le pic de compilation, et M1d
+réduit à la fois les chaînes retenues et le coût d'application des variables.
 
 ### M2 — snapshot
 
@@ -327,6 +343,7 @@ sans toucher au comportement.
 | 2026-12-11 | `e0b2ea5` | M1a | `StyleProgram` réutilisé, AST jeté après compilation | load proche de M0b ; restyle `youtube` 408→220 ms et pic 185→154 Mo, `chatprime` 4,6→3,6-3,8 s et pic 147→127-128 Mo |
 | 2026-12-11 | `0c4b737` | M1b | Listes de sélecteurs et de compounds en `Box<[T]>` | load 93-94→89 Mo et 133→126 Mo ; layout 111→106 Mo et 144→137 Mo ; restyle 127→123 Mo et 154→147 Mo ; rendu identique |
 | 2026-12-11 | `6ee58b5` | M1c | `Custom`/`Pending` boxés, `Declaration` 56→40 o | pic CLI 122,7→119,7 Mo et 152,6→145,3 Mo ; RSS retenu stable ; rendu identique |
+| 2026-12-11 | `67b877f` | M1d | Noms/valeurs `--*` internés en `Arc<str>` | RSS retenu −1 à −2 Mo ; restyle `chatprime` 3,35→3,2 s, `youtube` 236→210 ms ; pic CLI 119,7→117,8 Mo et 145,3→143,2 Mo ; rendu identique |
 
 ## 8. Questions ouvertes
 
