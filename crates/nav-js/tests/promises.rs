@@ -145,9 +145,6 @@ fn endless_job_loops_reach_the_step_limit() {
         "function again() { queueMicrotask(again); } again();",
         "function again() { Promise.resolve().then(again); } again();",
         "let p = Promise.resolve(); function again() { p = p.then(again); } again();",
-        // No function of the script runs in these jobs: only the charge of
-        // each job stops them.
-        "let p = Promise.resolve(); for (;;) { p = p.then(); }",
         "const t = { then(r) { r(t); } }; Promise.resolve(t);",
     ];
     for source in scripts {
@@ -158,5 +155,32 @@ fn endless_job_loops_reach_the_step_limit() {
         assert_eq!(error.kind(), ErrorKind::Limit, "{source}: {error}");
         let error = program.interpret(limits).expect_err(source);
         assert_eq!(error.kind(), ErrorKind::Limit, "{source}: {error}");
+    }
+}
+
+/// Every job costs a step, even one that runs no function of the script:
+/// the same chain of 20 000 empty reactions fits the limit while its root
+/// stays pending (about 60 000 steps), not once it is fulfilled and the
+/// 20 000 jobs run (about 80 000).
+#[test]
+fn each_job_costs_a_step() {
+    let limits = Limits {
+        max_steps: 70_000,
+        ..Limits::default()
+    };
+    let chain = "for (let i = 0; i < 20000; i++) { p = p.then(); } 1;";
+    let pending = format!("let p = new Promise(() => {{}}); {chain}");
+    let fulfilled = format!("let p = Promise.resolve(); {chain}");
+    let program = compile(&pending).expect("compiles");
+    assert!(evaluate(&pending, limits).is_ok());
+    assert!(program.run(limits).is_ok());
+    assert!(program.interpret(limits).is_ok());
+    let program = compile(&fulfilled).expect("compiles");
+    for error in [
+        evaluate(&fulfilled, limits).expect_err("reference"),
+        program.run(limits).expect_err("native"),
+        program.interpret(limits).expect_err("typed"),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::Limit, "{error}");
     }
 }

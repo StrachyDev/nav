@@ -263,10 +263,16 @@ fn reaction_job(
     let outcome = match handler {
         JsValue::Undefined if rejected => Err(argument),
         JsValue::Undefined => Ok(argument),
-        JsValue::Number(id) => match invoke.resume(*id as u64, argument, rejected) {
-            Ok(value) => Ok(value),
-            Err(error) => Err(exception(error)?),
-        },
+        JsValue::Number(id) => {
+            // A continuation resumes code of the script.
+            let outer = heap::microtasks(|queue| std::mem::replace(&mut queue.in_job, false));
+            let result = invoke.resume(*id as u64, argument, rejected);
+            heap::microtasks(|queue| queue.in_job = outer);
+            match result {
+                Ok(value) => Ok(value),
+                Err(error) => Err(exception(error)?),
+            }
+        }
         handler => match call_value(invoke, handler, JsValue::Undefined, vec![argument]) {
             Ok(value) => Ok(value),
             Err(error) => Err(exception(error)?),
