@@ -15,9 +15,9 @@ pub(crate) const INLINE_SPECIFICITY: u32 = u32::MAX;
 /// A selector composed of compound selectors joined by combinators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selector {
-    compounds: Vec<CompoundSelector>,
+    compounds: Box<[CompoundSelector]>,
     /// `combinators[i]` joins `compounds[i]` (left) to `compounds[i + 1]`.
-    combinators: Vec<Combinator>,
+    combinators: Box<[Combinator]>,
     specificity: u32,
 }
 
@@ -163,8 +163,8 @@ impl Selector {
         });
 
         Ok(Self {
-            compounds,
-            combinators,
+            compounds: compounds.into_boxed_slice(),
+            combinators: combinators.into_boxed_slice(),
             specificity,
         })
     }
@@ -326,9 +326,9 @@ fn next_element_sibling(document: &Document, node: NodeId) -> Option<NodeId> {
 struct CompoundSelector {
     tag: Option<Box<str>>,
     id: Option<Box<str>>,
-    classes: Vec<Box<str>>,
-    attributes: Vec<AttributeSelector>,
-    pseudo_classes: Vec<PseudoClass>,
+    classes: Box<[Box<str>]>,
+    attributes: Box<[AttributeSelector]>,
+    pseudo_classes: Box<[PseudoClass]>,
 }
 
 /// The pseudo-classes understood by the engine.
@@ -591,7 +591,16 @@ impl AttributeSelector {
 
 impl CompoundSelector {
     fn parse(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
-        let mut compound = Self::default();
+        #[derive(Default)]
+        struct Builder {
+            tag: Option<Box<str>>,
+            id: Option<Box<str>>,
+            classes: Vec<Box<str>>,
+            attributes: Vec<AttributeSelector>,
+            pseudo_classes: Vec<PseudoClass>,
+        }
+
+        let mut compound = Builder::default();
         let mut seen = false;
 
         loop {
@@ -640,7 +649,13 @@ impl CompoundSelector {
             return Err(ParseError::unexpected_token());
         }
 
-        Ok(compound)
+        Ok(Self {
+            tag: compound.tag,
+            id: compound.id,
+            classes: compound.classes.into_boxed_slice(),
+            attributes: compound.attributes.into_boxed_slice(),
+            pseudo_classes: compound.pseudo_classes.into_boxed_slice(),
+        })
     }
 
     fn parse_pseudo_class(input: &mut Parser<'_>) -> Result<PseudoClass, ParseError<()>> {
