@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, SCRIPT, Script, UnaryOp, Var,
+    self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, PropKind, SCRIPT, Script, UnaryOp, Var,
 };
 use crate::builtins::Global;
 use crate::heap::FunctionMeta;
@@ -305,9 +305,11 @@ pub(crate) enum ExprKind {
     /// A call whose arguments never all produce a value: they are evaluated,
     /// and reaching the call itself would be a compiler bug.
     Unreachable(Vec<Expr>),
-    /// A plain object literal: keys in source order.
+    /// An object literal, in source order: each key, what it defines and
+    /// its value.
     NewObject {
-        keys: Vec<Arc<str>>,
+        keys: Vec<PropKey>,
+        kinds: Vec<PropKind>,
         values: Vec<Expr>,
     },
     NewArray(Vec<Expr>),
@@ -478,12 +480,19 @@ impl Expr {
             }
             ExprKind::Dynamic { operands, .. }
             | ExprKind::Unreachable(operands)
-            | ExprKind::NewArray(operands)
-            | ExprKind::NewObject {
-                values: operands, ..
-            } => {
+            | ExprKind::NewArray(operands) => {
                 for operand in operands {
                     f(operand);
+                }
+            }
+            ExprKind::NewObject { keys, values, .. } => {
+                for key in keys {
+                    if let PropKey::Computed(key) = key {
+                        f(key);
+                    }
+                }
+                for value in values {
+                    f(value);
                 }
             }
             ExprKind::GetProp { object, key } | ExprKind::IncrementProp { object, key, .. } => {
@@ -576,12 +585,19 @@ impl Expr {
             }
             ExprKind::Dynamic { operands, .. }
             | ExprKind::Unreachable(operands)
-            | ExprKind::NewArray(operands)
-            | ExprKind::NewObject {
-                values: operands, ..
-            } => {
+            | ExprKind::NewArray(operands) => {
                 for operand in operands {
                     f(operand);
+                }
+            }
+            ExprKind::NewObject { keys, values, .. } => {
+                for key in keys {
+                    if let PropKey::Computed(key) = key {
+                        f(key);
+                    }
+                }
+                for value in values {
+                    f(value);
                 }
             }
             ExprKind::GetProp { object, key } | ExprKind::IncrementProp { object, key, .. } => {
@@ -1364,19 +1380,28 @@ impl Lowerer<'_> {
             }
             ast::Expr::Call { callee, args } => self.call(*callee, args)?,
             ast::Expr::Object(properties) => {
-                let values = properties
-                    .iter()
-                    .map(|(_, value)| self.expr(value))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let ty = if values.iter().any(|value| value.ty.is_empty()) {
-                    TypeSet::EMPTY
-                } else {
-                    TypeSet::OBJECT
-                };
-                let keys = properties.iter().map(|(key, _)| Arc::clone(key)).collect();
+                let mut keys = Vec::with_capacity(properties.len());
+                let mut values = Vec::with_capacity(properties.len());
+                let mut reached = true;
+                for property in properties {
+                    let (key, key_ty) = self.key(&property.key)?;
+                    let value = self.expr(&property.value)?;
+                    reached &= !key_ty.is_empty() && !value.ty.is_empty();
+                    keys.push(key);
+                    values.push(value);
+                }
+                let kinds = properties.iter().map(|property| property.kind).collect();
                 Expr {
-                    kind: ExprKind::NewObject { keys, values },
-                    ty,
+                    kind: ExprKind::NewObject {
+                        keys,
+                        kinds,
+                        values,
+                    },
+                    ty: if reached {
+                        TypeSet::OBJECT
+                    } else {
+                        TypeSet::EMPTY
+                    },
                 }
             }
             ast::Expr::Array(elements) => {

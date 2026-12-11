@@ -439,7 +439,7 @@ impl Typer<'_> {
             Expr::Object(properties) => {
                 let types: Vec<TypeSet> = properties
                     .iter()
-                    .map(|(_, value)| self.expr(value))
+                    .flat_map(|property| [self.key(&property.key), self.expr(&property.value)])
                     .collect();
                 if types.iter().any(|ty| ty.is_empty()) {
                     TypeSet::EMPTY

@@ -44,6 +44,8 @@ pub(super) fn member(name: &str) -> Option<Member> {
         "atanh" => Builtin::MathAtanh,
         "atan2" => Builtin::MathAtan2,
         "cbrt" => Builtin::MathCbrt,
+        "clz32" => Builtin::MathClz32,
+        "imul" => Builtin::MathImul,
         "ceil" => Builtin::MathCeil,
         "cos" => Builtin::MathCos,
         "cosh" => Builtin::MathCosh,
@@ -92,6 +94,12 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
         }
         Builtin::MathPow => value::pow(number(0)?, number(1)?),
         Builtin::MathAtan2 => number(0)?.atan2(number(1)?),
+        Builtin::MathImul => {
+            let a = value::to_int32(number(0)?);
+            let b = value::to_int32(number(1)?);
+            f64::from(a.wrapping_mul(b))
+        }
+        Builtin::MathClz32 => f64::from(value::to_uint32(number(0)?).leading_zeros()),
         Builtin::MathRandom => random(),
         unary => {
             let x = number(0)?;

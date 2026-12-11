@@ -80,6 +80,11 @@ builtins! {
     ObjectAssign => "assign", 2, object;
     ObjectFromEntries => "fromEntries", 1, object;
     ObjectHasOwnProperty => "hasOwnProperty", 1, object;
+    ObjectCreate => "create", 2, object;
+    ObjectGetPrototypeOf => "getPrototypeOf", 1, object;
+    ObjectSetPrototypeOf => "setPrototypeOf", 2, object;
+    ObjectDefineProperty => "defineProperty", 3, object;
+    ObjectGetOwnPropertyNames => "getOwnPropertyNames", 1, object;
     ObjectToString => "toString", 0, object;
     ObjectValueOf => "valueOf", 0, object;
 
@@ -175,6 +180,8 @@ builtins! {
     MathAtanh => "atanh", 1, math;
     MathAtan2 => "atan2", 2, math;
     MathCbrt => "cbrt", 1, math;
+    MathClz32 => "clz32", 1, math;
+    MathImul => "imul", 2, math;
     MathCeil => "ceil", 1, math;
     MathCos => "cos", 1, math;
     MathCosh => "cosh", 1, math;
@@ -207,6 +214,7 @@ builtins! {
     ConsoleInfo => "info", 0, console;
     ConsoleWarn => "warn", 0, console;
     ConsoleError => "error", 0, console;
+    ConsoleDebug => "debug", 0, console;
 }
 
 /// The global names the engine provides.
@@ -364,6 +372,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
             "info" => Builtin::ConsoleInfo,
             "warn" => Builtin::ConsoleWarn,
             "error" => Builtin::ConsoleError,
+            "debug" => Builtin::ConsoleDebug,
             _ => return None,
         })),
         Global::ObjectPrototype => object::method(name).map(Member::Function),
@@ -380,6 +389,64 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
         })),
         _ => None,
     }
+}
+
+/// Whether `name` is a member of a built-in object that JavaScript or Node.js
+/// defines and the engine does not provide yet: reading it is refused
+/// rather than answered `undefined`.
+pub(crate) fn unprovided_member(
+    owner: Option<Builtin>,
+    global: Option<Global>,
+    name: &str,
+) -> bool {
+    const OBJECT: &[&str] = &[
+        "defineProperties",
+        "freeze",
+        "getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors",
+        "getOwnPropertySymbols",
+        "groupBy",
+        "hasOwn",
+        "is",
+        "isExtensible",
+        "isFrozen",
+        "isSealed",
+        "preventExtensions",
+        "seal",
+    ];
+    const ARRAY: &[&str] = &["fromAsync"];
+    const STRING: &[&str] = &["fromCodePoint", "raw"];
+    const MATH: &[&str] = &["f16round", "sumPrecise"];
+    const JSON: &[&str] = &["isRawJSON", "rawJSON"];
+    const CONSOLE: &[&str] = &[
+        "assert",
+        "clear",
+        "count",
+        "countReset",
+        "dir",
+        "dirxml",
+        "group",
+        "groupCollapsed",
+        "groupEnd",
+        "profile",
+        "profileEnd",
+        "table",
+        "time",
+        "timeEnd",
+        "timeLog",
+        "timeStamp",
+        "trace",
+    ];
+    let list: &[&str] = match (owner, global) {
+        (Some(Builtin::ObjectConstructor), _) => OBJECT,
+        (Some(Builtin::ArrayConstructor), _) => ARRAY,
+        (Some(Builtin::StringConstructor), _) => STRING,
+        (_, Some(Global::Math)) => MATH,
+        (_, Some(Global::Json)) => JSON,
+        (_, Some(Global::Console)) => CONSOLE,
+        _ => &[],
+    };
+    list.contains(&name)
 }
 
 /// The static members of a built-in function: `Object.keys`,
@@ -593,8 +660,13 @@ pub(crate) fn get(
     receiver: &JsValue,
     key: &PropertyKey,
 ) -> Result<JsValue, Error> {
-    let _ = invoke;
-    heap::get(receiver, key)
+    match heap::lookup(receiver, key)? {
+        heap::Found::Value(value) => Ok(value),
+        heap::Found::Getter(JsValue::Undefined) => Ok(JsValue::Undefined),
+        heap::Found::Getter(getter) => {
+            invoke.invoke(&getter, receiver.clone(), Vec::new(), "getter")
+        }
+    }
 }
 
 /// `receiver[key] = value`: every property write of the engine goes
@@ -606,8 +678,13 @@ pub(crate) fn set(
     value: JsValue,
     strict: bool,
 ) -> Result<(), Error> {
-    let _ = invoke;
-    heap::set(receiver, key, value, strict)
+    match heap::assign(receiver, key, value.clone(), strict)? {
+        heap::Assigned::Done => Ok(()),
+        heap::Assigned::Setter(setter) => {
+            invoke.invoke(&setter, receiver.clone(), vec![value], "setter")?;
+            Ok(())
+        }
+    }
 }
 
 /// `ToLength` of the `length` of an object, capped at the longest array.

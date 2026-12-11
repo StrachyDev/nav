@@ -683,8 +683,9 @@ impl Resolver<'_> {
                 Ok(())
             }
             Expr::Object(properties) => {
-                for (_, value) in properties {
-                    self.expr(value)?;
+                for property in properties {
+                    self.key(&mut property.key)?;
+                    self.expr(&mut property.value)?;
                 }
                 Ok(())
             }

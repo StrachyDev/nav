@@ -162,7 +162,7 @@ pub(crate) fn type_name(value: &JsValue) -> &'static str {
 pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
         JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
-        JsValue::Function(function) => Ok(JsValue::String(heap::function_source(function))),
+        JsValue::Function(function) => Ok(JsValue::String(heap::function_to_primitive(function)?)),
         other => Ok(other.clone()),
     }
 }
@@ -175,7 +175,7 @@ pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
         JsValue::Number(value) => *value,
         JsValue::String(text) => string_to_number(text),
         JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
-        JsValue::Function(function) => string_to_number(&heap::function_source(function)),
+        JsValue::Function(function) => string_to_number(&heap::function_to_primitive(function)?),
     })
 }
 
@@ -188,7 +188,7 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
         JsValue::Number(value) => Arc::from(number_to_string(*value)),
         JsValue::String(text) => Arc::clone(text),
         JsValue::Object(object) => heap::object_to_string(object)?,
-        JsValue::Function(function) => heap::function_source(function),
+        JsValue::Function(function) => heap::function_to_primitive(function)?,
     })
 }
 

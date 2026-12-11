@@ -16,9 +16,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     ArithOp, BinaryOp, Cases, CompareOp, Expr, FuncId, Function, FunctionKind, Ident, Key,
-    LogicalOp, SCRIPT, Script, Stmt, UnaryOp,
+    LogicalOp, PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
 };
-use crate::heap;
 use crate::lexer::{Lexed, Token, tokenize};
 use crate::number::number_to_string;
 use crate::value::Value;
@@ -239,6 +238,22 @@ fn matching_parens(tokens: &[Lexed]) -> Vec<Option<usize>> {
 
 /// Parameter names with their offsets.
 type Params = Vec<(Arc<str>, usize)>;
+
+/// How the key of a literal's property was written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropertyNameKind {
+    Identifier,
+    Literal,
+    Computed,
+}
+
+impl PropertyNameKind {
+    /// `__proto__: v` sets the prototype however the key is written, but a
+    /// computed `["__proto__"]` does not; neither does the shorthand.
+    fn is_shorthand_only(self) -> bool {
+        self == Self::Computed
+    }
+}
 
 /// The function being parsed.
 struct Context {
@@ -1861,74 +1876,180 @@ impl Parser<'_> {
     fn object_literal(&mut self) -> Result<Expr, Error> {
         self.advance();
         let mut properties = Vec::new();
+        let mut has_proto = false;
         while !self.eat_punct("}") {
             let offset = self.offset();
-            let (key, identifier): (Arc<str>, bool) = match self.token().clone() {
-                Token::Ident(name) => {
-                    let accessor = matches!(&*name, "get" | "set" | "async")
-                        && !matches!(self.punct_at(self.pos + 1), Some(":" | "," | "}" | "("));
-                    if accessor {
-                        return Err(self.unsupported(
-                            "getters, setters and async methods are not supported yet",
-                        ));
-                    }
-                    self.advance();
-                    (Arc::from(name), true)
-                }
-                Token::String(text) => {
-                    self.advance();
-                    (Arc::from(text), false)
-                }
-                Token::Number(number) => {
-                    self.advance();
-                    (Arc::from(number_to_string(number)), false)
-                }
-                Token::Punct("[") => {
-                    return Err(self.unsupported("computed property keys are not supported yet"));
-                }
-                Token::Punct("...") => {
-                    return Err(self.unsupported("spread properties are not supported yet"));
-                }
-                Token::Punct("*") => {
-                    return Err(self.unsupported("generator methods are not supported"));
-                }
-                _ => {
-                    return Err(self.syntax(format!(
-                        "expected a property name, found {}",
-                        self.describe()
-                    )));
-                }
-            };
-            if heap::is_inherited_by_objects(&key) {
-                return Err(self.error_at(
-                    ErrorKind::Unsupported,
-                    format!("`{key}` as a property name is not supported yet"),
-                    offset,
-                ));
+            if self.is_punct("...") {
+                return Err(self.unsupported("spread properties are not supported yet"));
             }
-            let value = if self.eat_punct(":") {
-                let value = self.assignment()?;
-                self.name_function(&value, &key);
-                value
-            } else if self.is_punct("(") {
-                Expr::Function(self.function_rest(
-                    Arc::clone(&key),
+            if self.is_punct("*") {
+                return Err(self.unsupported("generator methods are not supported"));
+            }
+            // `get key() {}` and `set key(v) {}`, unless `get` is the key.
+            let accessor = match self.token() {
+                Token::Ident(word)
+                    if matches!(&**word, "get" | "set")
+                        && !matches!(self.punct_at(self.pos + 1), Some(":" | "," | "}" | "(")) =>
+                {
+                    Some(if &**word == "get" {
+                        PropKind::Getter
+                    } else {
+                        PropKind::Setter
+                    })
+                }
+                Token::Ident(word)
+                    if &**word == "async"
+                        && !matches!(self.punct_at(self.pos + 1), Some(":" | "," | "}" | "(")) =>
+                {
+                    return Err(self.unsupported("async methods are not supported yet"));
+                }
+                _ => None,
+            };
+            if accessor.is_some() {
+                self.advance();
+            }
+            let (key, identifier) = self.property_name()?;
+            if let Some(kind) = accessor {
+                let Key::Static(name) = &key else {
+                    return Err(
+                        self.unsupported("accessors with computed keys are not supported yet")
+                    );
+                };
+                let prefix = if kind == PropKind::Getter {
+                    "get"
+                } else {
+                    "set"
+                };
+                let func = self.function_rest(
+                    Arc::from(format!("{prefix} {name}")),
                     FunctionKind::Method,
                     offset,
-                )?)
-            } else if identifier && !RESERVED.contains(&&*key) {
+                )?;
+                let params = self.functions[func]
+                    .as_ref()
+                    .map_or(0, |function| function.params);
+                if kind == PropKind::Getter && params != 0 {
+                    return Err(self.error_at(
+                        ErrorKind::Syntax,
+                        "Getter must not have any formal parameters.",
+                        offset,
+                    ));
+                }
+                if kind == PropKind::Setter && params != 1 {
+                    return Err(self.error_at(
+                        ErrorKind::Syntax,
+                        "Setter must have exactly one formal parameter.",
+                        offset,
+                    ));
+                }
+                properties.push(PropDef {
+                    key,
+                    kind,
+                    value: Expr::Function(func),
+                });
+            } else if self.eat_punct(":") {
+                let value = self.assignment()?;
+                let mut kind = PropKind::Data;
+                match &key {
+                    Key::Static(name) => {
+                        if &**name == "__proto__" && !identifier.is_shorthand_only() {
+                            if has_proto {
+                                return Err(self.error_at(
+                                    ErrorKind::Syntax,
+                                    "Duplicate __proto__ fields are not allowed in object literals",
+                                    offset,
+                                ));
+                            }
+                            has_proto = true;
+                            kind = PropKind::Proto;
+                        } else {
+                            self.name_function(&value, name);
+                        }
+                    }
+                    // The name a computed key gives is only known at run time.
+                    Key::Computed(_) if self.is_anonymous_function(&value) => {
+                        return Err(self.error_at(
+                            ErrorKind::Unsupported,
+                            "an anonymous function under a computed key is not supported yet",
+                            offset,
+                        ));
+                    }
+                    Key::Computed(_) => {}
+                }
+                properties.push(PropDef { key, kind, value });
+            } else if self.is_punct("(") {
+                let Key::Static(name) = &key else {
+                    return Err(
+                        self.unsupported("methods with computed keys are not supported yet")
+                    );
+                };
+                let func = self.function_rest(Arc::clone(name), FunctionKind::Method, offset)?;
+                properties.push(PropDef {
+                    key,
+                    kind: PropKind::Data,
+                    value: Expr::Function(func),
+                });
+            } else if let (PropertyNameKind::Identifier, Key::Static(name)) = (identifier, &key) {
+                if RESERVED.contains(&&**name) {
+                    return Err(self.syntax(format!("Unexpected token '{}'", self.describe_raw())));
+                }
                 // Shorthand `{name}` reads the variable `name`.
-                self.identifier_expression(&key, offset)
+                let value = self.identifier_expression(name, offset);
+                properties.push(PropDef {
+                    key,
+                    kind: PropKind::Data,
+                    value,
+                });
             } else {
                 return Err(self.syntax(format!("expected `:`, found {}", self.describe())));
-            };
-            properties.push((key, value));
+            }
             if !self.eat_punct(",") {
                 self.expect_punct("}")?;
                 break;
             }
         }
         Ok(Expr::Object(properties))
+    }
+
+    /// The key of a property of a literal, and how it was written.
+    fn property_name(&mut self) -> Result<(Key, PropertyNameKind), Error> {
+        Ok(match self.token().clone() {
+            Token::Ident(name) => {
+                self.advance();
+                (Key::Static(Arc::from(name)), PropertyNameKind::Identifier)
+            }
+            Token::String(text) => {
+                self.advance();
+                (Key::Static(Arc::from(text)), PropertyNameKind::Literal)
+            }
+            Token::Number(number) => {
+                self.advance();
+                (
+                    Key::Static(Arc::from(number_to_string(number))),
+                    PropertyNameKind::Literal,
+                )
+            }
+            Token::Punct("[") => {
+                self.advance();
+                let no_in = std::mem::replace(&mut self.no_in, false);
+                let key = self.assignment();
+                self.no_in = no_in;
+                let key = key?;
+                self.expect_punct("]")?;
+                (Key::Computed(Box::new(key)), PropertyNameKind::Computed)
+            }
+            _ => {
+                return Err(self.syntax(format!(
+                    "expected a property name, found {}",
+                    self.describe()
+                )));
+            }
+        })
+    }
+
+    fn is_anonymous_function(&self, value: &Expr) -> bool {
+        matches!(value, Expr::Function(id)
+            if self.functions.get(*id).and_then(Option::as_ref).is_some_and(|function| function.name.is_empty()))
     }
 
     fn primary(&mut self) -> Result<Expr, Error> {

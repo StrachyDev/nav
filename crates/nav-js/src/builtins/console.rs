@@ -31,7 +31,8 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
         Builtin::ConsoleLog
         | Builtin::ConsoleInfo
         | Builtin::ConsoleWarn
-        | Builtin::ConsoleError => {
+        | Builtin::ConsoleError
+        | Builtin::ConsoleDebug => {
             let line = format_arguments(&cx.args)?;
             heap::print(line)?;
             Ok(JsValue::Undefined)
@@ -259,7 +260,7 @@ impl Inspector {
         let base = if function {
             heap::function_label(object)
         } else {
-            String::new()
+            heap::inspect_prefix(object).unwrap_or_default()
         };
         if function && named_keys.is_empty() {
             return Ok(base);
@@ -279,7 +280,12 @@ impl Inspector {
             0
         };
         if !function && named_keys.is_empty() && length == 0 {
-            return Ok(if is_array { "[]" } else { "{}" }.to_owned());
+            let empty = if is_array { "[]" } else { "{}" };
+            return Ok(if base.is_empty() {
+                empty.to_owned()
+            } else {
+                format!("{base} {empty}")
+            });
         }
         self.current_depth = depth;
         self.path.push(id);
@@ -293,8 +299,16 @@ impl Inspector {
                 }
             }
             for key in &named_keys {
-                let element = heap::get(value, &PropertyKey::from_name(key.clone()))?;
-                let shown = self.value(&element, depth + 1)?;
+                // An accessor is shown, never called.
+                let shown = match heap::own_accessor(object, key) {
+                    Some((true, true)) => "[Getter/Setter]".to_owned(),
+                    Some((true, false)) => "[Getter]".to_owned(),
+                    Some(_) => "[Setter]".to_owned(),
+                    None => {
+                        let element = heap::get(value, &PropertyKey::from_name(key.clone()))?;
+                        self.value(&element, depth + 1)?
+                    }
+                };
                 output.push(format!("{}: {shown}", key_text(key)));
             }
             Ok(())

@@ -187,12 +187,6 @@ const FUNCTION_INHERITED: &[&str] = &["arguments", "caller", "constructor"];
 /// The methods of `Function.prototype` the engine provides.
 const FUNCTION_METHODS: &[&str] = &["apply", "bind", "call", "toString"];
 
-/// Returns whether a plain object inherits `name`; object literals may not
-/// use these names as keys yet.
-pub(crate) fn is_inherited_by_objects(name: &str) -> bool {
-    OBJECT_INHERITED.contains(&name)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     Object,
@@ -244,34 +238,94 @@ struct JsObject {
     /// Named properties: integer keys first in ascending order, then the
     /// others in insertion order, the order JavaScript enumerates them in.
     /// An array keeps its indexed elements apart.
-    properties: Vec<(Arc<str>, JsValue)>,
+    properties: Vec<Property>,
     elements: Vec<JsValue>,
     /// Whether an array was ever extended past its end, leaving holes that
     /// read as `undefined` but that some methods skip.
     holey: bool,
+    /// The prototype: `undefined` for the built-in prototype of the class
+    /// (`Object.prototype`, `Array.prototype`...), `null`, or an object.
+    proto: JsValue,
 }
 
-/// Sets property `name` in `properties`, keeping their enumeration order;
-/// returns the value it replaces.
-fn insert_property(
-    properties: &mut Vec<(Arc<str>, JsValue)>,
-    name: Arc<str>,
-    value: JsValue,
-) -> Option<JsValue> {
-    if let Some(slot) = properties.iter_mut().find(|(key, _)| *key == name) {
-        return Some(std::mem::replace(&mut slot.1, value));
+/// A named property.
+#[derive(Clone)]
+struct Property {
+    key: Arc<str>,
+    slot: Slot,
+    enumerable: bool,
+    /// For a data property, whether it can be assigned.
+    writable: bool,
+    configurable: bool,
+}
+
+/// What a property holds: a value, or the functions that read and write
+/// it (`undefined` when missing).
+#[derive(Clone)]
+enum Slot {
+    Data(JsValue),
+    Accessor { get: JsValue, set: JsValue },
+}
+
+impl Slot {
+    fn values(&self) -> impl Iterator<Item = &JsValue> {
+        let (first, second) = match self {
+            Slot::Data(value) => (Some(value), None),
+            Slot::Accessor { get, set } => (Some(get), Some(set)),
+        };
+        first.into_iter().chain(second)
     }
-    match array_index(&name) {
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut JsValue> {
+        let (first, second) = match self {
+            Slot::Data(value) => (Some(value), None),
+            Slot::Accessor { get, set } => (Some(get), Some(set)),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
+impl Property {
+    fn data(key: Arc<str>, value: JsValue) -> Self {
+        Self {
+            key,
+            slot: Slot::Data(value),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        }
+    }
+}
+
+/// Sets `property` in `properties`, keeping their enumeration order and the
+/// place of an existing property of the same key; returns what it replaces.
+fn put_property(properties: &mut Vec<Property>, property: Property) -> Option<Property> {
+    if let Some(slot) = properties
+        .iter_mut()
+        .find(|other| other.key == property.key)
+    {
+        return Some(std::mem::replace(slot, property));
+    }
+    match array_index(&property.key) {
         Some(index) => {
             let position = properties
                 .iter()
-                .position(|(key, _)| array_index(key).is_none_or(|other| other > index))
+                .position(|other| array_index(&other.key).is_none_or(|other| other > index))
                 .unwrap_or(properties.len());
-            properties.insert(position, (name, value));
+            properties.insert(position, property);
         }
-        None => properties.push((name, value)),
+        None => properties.push(property),
     }
     None
+}
+
+/// Sets data property `name` in `properties`; returns what it replaces.
+fn insert_property(
+    properties: &mut Vec<Property>,
+    name: Arc<str>,
+    value: JsValue,
+) -> Option<Property> {
+    put_property(properties, Property::data(name, value))
 }
 
 /// A reference to an object. Cloning it adds a reference; dropping the last
@@ -424,7 +478,7 @@ fn allocate(object: JsObject) -> Result<ObjectRef, Error> {
 /// A new plain object with these properties; a later duplicate key replaces
 /// the value of the first and keeps its position, as in a literal.
 pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef, Error> {
-    let mut properties: Vec<(Arc<str>, JsValue)> = Vec::with_capacity(entries.len());
+    let mut properties: Vec<Property> = Vec::with_capacity(entries.len());
     let mut replaced = Vec::new();
     for (key, value) in entries {
         replaced.extend(insert_property(&mut properties, key, value));
@@ -436,6 +490,7 @@ pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef,
         properties,
         elements: Vec::new(),
         holey: false,
+        proto: JsValue::Undefined,
     })
 }
 
@@ -449,6 +504,7 @@ pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements,
         holey: false,
+        proto: JsValue::Undefined,
     })
 }
 
@@ -508,6 +564,7 @@ pub(crate) fn global(global: Global) -> Result<JsValue, Error> {
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
+        proto: JsValue::Undefined,
     })?;
     HEAP.with(|heap| heap.namespaces.borrow_mut().push((global, object.clone())));
     Ok(JsValue::Object(object))
@@ -605,6 +662,7 @@ pub(crate) fn new_holey_array(length: usize) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements: vec![JsValue::Undefined; length],
         holey: length > 0,
+        proto: JsValue::Undefined,
     })
 }
 
@@ -627,15 +685,50 @@ pub(crate) fn own_keys(object: &ObjectRef) -> Result<Vec<Arc<str>>, Error> {
         }
         keys.extend((0..inner.elements.len()).map(|index| Arc::from(index.to_string())));
     }
-    keys.extend(inner.properties.iter().map(|(key, _)| Arc::clone(key)));
+    keys.extend(
+        inner
+            .properties
+            .iter()
+            .filter(|property| property.enumerable)
+            .map(|property| Arc::clone(&property.key)),
+    );
     Ok(keys)
+}
+
+/// Every own string key of a plain object or an array, enumerable or not.
+pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Error> {
+    let inner = object.0.borrow();
+    let mut names: Vec<Arc<str>> = Vec::new();
+    match inner.class {
+        Class::Array => {
+            if inner.holey {
+                return Err(holes_unsupported());
+            }
+            names.extend((0..inner.elements.len()).map(|index| Arc::from(index.to_string())));
+            names.push(Arc::from("length"));
+        }
+        Class::Object => {}
+        _ => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the own names of a built-in object are not supported yet",
+            ));
+        }
+    }
+    names.extend(
+        inner
+            .properties
+            .iter()
+            .map(|property| Arc::clone(&property.key)),
+    );
+    Ok(names)
 }
 
 /// Whether an object has an own property `key`.
 pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Error> {
     let name = key.name();
     let inner = object.0.borrow();
-    if inner.properties.iter().any(|(other, _)| *other == name) {
+    if inner.properties.iter().any(|property| property.key == name) {
         return Ok(true);
     }
     if inner.class == Class::Array && inner.holey && matches!(key, PropertyKey::Index(_)) {
@@ -675,7 +768,19 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
         )));
     };
     let key = property_key(key)?;
-    if has_own(target, &key)? {
+    let mut target = target.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        if has_own(&target, &key)? {
+            return Ok(true);
+        }
+        let proto = target.0.borrow().proto.clone();
+        match proto {
+            JsValue::Object(next) | JsValue::Function(next) => target = next,
+            JsValue::Null => return Ok(false),
+            _ => break,
+        }
+    }
+    if matches!(&key, PropertyKey::Name(name) if &**name == "__proto__") {
         return Ok(true);
     }
     let lists: &[&[&str]] = match target.class() {
@@ -728,6 +833,18 @@ pub(crate) fn delete_property(
         JsValue::Object(object) | JsValue::Function(object) => {
             let class = object.class();
             let name = key.name();
+            let fixed = object
+                .0
+                .borrow()
+                .properties
+                .iter()
+                .any(|property| property.key == name && !property.configurable);
+            if fixed {
+                return refuse(&match class {
+                    Class::Object => "#<Object>".to_owned(),
+                    _ => describe_target(object),
+                });
+            }
             match class {
                 Class::Array if &*name == "length" => return refuse("[object Array]"),
                 Class::Function if matches!(&*name, "length" | "name" | "prototype") => {
@@ -795,10 +912,10 @@ pub(crate) fn function_label(function: &ObjectRef) -> String {
     }
 }
 
-/// `CreateDataProperty` for `JSON.parse`.
+/// `CreateDataProperty`, for `JSON.parse` and literals.
 pub(crate) fn define(object: &JsValue, key: PropertyKey, value: JsValue) -> Result<(), Error> {
     match object {
-        JsValue::Object(object) => set_object_property(object, &key, value),
+        JsValue::Object(object) => define_own(object, &key, Definition::data(value)),
         _ => Err(Error::new(ErrorKind::Internal, "defined on a primitive")),
     }
 }
@@ -813,10 +930,10 @@ pub(crate) fn delete(object: &ObjectRef, key: &PropertyKey) -> Result<(), Error>
                 let index = *index as usize;
                 if index < inner.elements.len() {
                     inner.holey = true;
-                    Some(std::mem::replace(
+                    Some(Slot::Data(std::mem::replace(
                         &mut inner.elements[index],
                         JsValue::Undefined,
-                    ))
+                    )))
                 } else {
                     None
                 }
@@ -826,8 +943,8 @@ pub(crate) fn delete(object: &ObjectRef, key: &PropertyKey) -> Result<(), Error>
                 inner
                     .properties
                     .iter()
-                    .position(|(other, _)| *other == name)
-                    .map(|position| inner.properties.remove(position).1)
+                    .position(|property| property.key == name)
+                    .map(|position| inner.properties.remove(position).slot)
             }
         }
     };
@@ -844,6 +961,7 @@ pub(crate) fn new_function(callable: Callable, captures: Vec<JsValue>) -> Result
         properties: Vec::new(),
         elements: captures,
         holey: false,
+        proto: JsValue::Undefined,
     })
 }
 
@@ -899,6 +1017,7 @@ pub(crate) fn new_cell(value: Option<JsValue>) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements: value.into_iter().collect(),
         holey: false,
+        proto: JsValue::Undefined,
     })
 }
 
@@ -1013,13 +1132,15 @@ impl Drop for JsObject {
     }
 }
 
-/// Moves the object references out of `object` into `pending`.
+/// Moves the object references out of `object` into `pending`: its
+/// properties, accessors, elements and prototype.
 fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>) {
     let values = object
         .properties
         .iter_mut()
-        .map(|(_, value)| value)
-        .chain(object.elements.iter_mut());
+        .flat_map(|property| property.slot.values_mut())
+        .chain(object.elements.iter_mut())
+        .chain(std::iter::once(&mut object.proto));
     for value in values {
         if value.as_object().is_some() {
             match std::mem::replace(value, JsValue::Undefined) {
@@ -1034,8 +1155,9 @@ fn children(object: &JsObject) -> impl Iterator<Item = usize> + '_ {
     object
         .properties
         .iter()
-        .map(|(_, value)| value)
+        .flat_map(|property| property.slot.values())
         .chain(object.elements.iter())
+        .chain(std::iter::once(&object.proto))
         .filter_map(|value| value.as_object().map(ObjectRef::address))
 }
 
@@ -1094,7 +1216,16 @@ fn collect_cycles() {
         if !alive[position] {
             let mut object = rc.borrow_mut();
             let properties = std::mem::take(&mut object.properties);
-            contents.extend(properties.into_iter().map(|(_, value)| value));
+            for property in properties {
+                match property.slot {
+                    Slot::Data(value) => contents.push(value),
+                    Slot::Accessor { get, set } => {
+                        contents.push(get);
+                        contents.push(set);
+                    }
+                }
+            }
+            contents.push(std::mem::replace(&mut object.proto, JsValue::Undefined));
             contents.append(&mut object.elements);
             garbage += 1;
         }
@@ -1194,55 +1325,157 @@ fn inherited(lists: &[&[&str]], key: &PropertyKey) -> bool {
     }
 }
 
-/// `receiver[key]`.
+/// What a property read found.
+pub(crate) enum Found {
+    Value(JsValue),
+    /// An accessor property: its getter, to call with the receiver as
+    /// `this` (`undefined` when it has none).
+    Getter(JsValue),
+}
+
+/// What a property write leaves to its caller.
+pub(crate) enum Assigned {
+    Done,
+    /// An accessor property: its setter, to call with the receiver as
+    /// `this` and the value.
+    Setter(JsValue),
+}
+
+/// Most prototypes one lookup follows. Cycles are refused when a
+/// prototype is set, so this only bounds a hostile chain.
+const MAX_PROTO_CHAIN: usize = 10_000;
+
+fn unprovided(name: &str) -> Error {
+    Error::new(
+        ErrorKind::Unsupported,
+        format!("the built-in `{name}` is not supported yet"),
+    )
+}
+
+fn chain_too_long() -> Error {
+    Error::new(ErrorKind::Limit, "a prototype chain is too long")
+}
+
+/// `receiver[key]` when no getter is met: for rendering and internal reads
+/// of values that have no accessors.
 pub(crate) fn get(receiver: &JsValue, key: &PropertyKey) -> Result<JsValue, Error> {
+    match lookup(receiver, key)? {
+        Found::Value(value) => Ok(value),
+        Found::Getter(_) => Err(Error::new(
+            ErrorKind::Internal,
+            "a getter was met where the interpreter cannot run it",
+        )),
+    }
+}
+
+/// `receiver[key]`: the receiver's own property, else its prototypes'.
+pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Error> {
     match receiver {
         JsValue::Undefined | JsValue::Null => Err(type_error(format!(
             "Cannot read properties of {} (reading '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(text) => string_property(text, key),
+        JsValue::String(text) => string_property(text, key).map(Found::Value),
         JsValue::Number(_) => inherited_property(
             key,
             builtins::number_method,
             &[NUMBER_INHERITED, OBJECT_INHERITED],
-        ),
+        )
+        .map(Found::Value),
         JsValue::Boolean(_) => inherited_property(
             key,
             builtins::boolean_method,
             &[BOOLEAN_INHERITED, OBJECT_INHERITED],
-        ),
-        JsValue::Object(object) => object_property(object, key),
-        JsValue::Function(function) => function_property(function, key),
+        )
+        .map(Found::Value),
+        JsValue::Object(object) | JsValue::Function(object) => object_lookup(object, key),
     }
 }
 
-fn function_property(function: &ObjectRef, key: &PropertyKey) -> Result<JsValue, Error> {
-    let name = key.name();
-    let (callable, own) = {
-        let inner = function.0.borrow();
-        let own = inner
-            .properties
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.clone());
-        (inner.callable.clone(), own)
-    };
-    if let Some(value) = own {
-        return Ok(value);
+fn object_lookup(receiver: &ObjectRef, key: &PropertyKey) -> Result<Found, Error> {
+    // The text of an index key is only made when a property list is
+    // searched: element reads of arrays stay free of allocation.
+    let mut name = None;
+    let mut current = receiver.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        if let Some(found) = own_lookup(&current, key, &mut name)? {
+            return Ok(found);
+        }
+        let proto = current.0.borrow().proto.clone();
+        match proto {
+            JsValue::Object(next) | JsValue::Function(next) => current = next,
+            JsValue::Null => return Ok(Found::Value(JsValue::Undefined)),
+            _ => return builtin_inherited(&current, receiver, key).map(Found::Value),
+        }
     }
-    match &*name {
-        "length" => Ok(JsValue::Number(f64::from(function_length(function)))),
-        "name" => Ok(JsValue::String(function_name(callable.as_ref()))),
-        // Only functions that can construct have a prototype object.
+    Err(chain_too_long())
+}
+
+/// The own property `key` of `object`, if it has one.
+fn own_lookup(
+    object: &ObjectRef,
+    key: &PropertyKey,
+    name: &mut Option<Arc<str>>,
+) -> Result<Option<Found>, Error> {
+    let (class, callable) = {
+        let inner = object.0.borrow();
+        match (inner.class, key) {
+            (Class::Array, PropertyKey::Index(index)) => {
+                if let Some(element) = inner.elements.get(*index as usize) {
+                    return Ok(Some(Found::Value(element.clone())));
+                }
+            }
+            (Class::Array, PropertyKey::Name(text)) if &**text == "length" => {
+                return Ok(Some(Found::Value(JsValue::Number(
+                    inner.elements.len() as f64
+                ))));
+            }
+            _ => {}
+        }
+        if !inner.properties.is_empty() {
+            let name = name.get_or_insert_with(|| key.name());
+            if let Some(property) = inner
+                .properties
+                .iter()
+                .find(|property| property.key == *name)
+            {
+                return Ok(Some(match &property.slot {
+                    Slot::Data(value) => Found::Value(value.clone()),
+                    Slot::Accessor { get, .. } => Found::Getter(get.clone()),
+                }));
+            }
+        }
+        if matches!(inner.class, Class::Object | Class::Array | Class::Cell) {
+            return Ok(None);
+        }
+        (inner.class, inner.callable.clone())
+    };
+    let name = name.get_or_insert_with(|| key.name());
+    match class {
+        Class::Function => function_own(object, callable.as_ref(), name),
+        Class::Namespace(global) => match builtins::namespace_member(global, name) {
+            Some(member) => member_value(member).map(|value| Some(Found::Value(value))),
+            None if builtins::unprovided_member(None, Some(global), name) => Err(unprovided(name)),
+            None => Ok(None),
+        },
+        Class::Object | Class::Array | Class::Cell => Ok(None),
+    }
+}
+
+/// The own properties every function has without storing them.
+fn function_own(
+    function: &ObjectRef,
+    callable: Option<&Callable>,
+    name: &str,
+) -> Result<Option<Found>, Error> {
+    let value = match name {
+        "length" => JsValue::Number(f64::from(function_length(function))),
+        "name" => JsValue::String(function_name(callable)),
         "prototype" => match callable {
-            Some(Callable::Builtin(builtin)) if is_constructor(builtin) => {
-                match Global::prototype_of(builtin) {
-                    Some(prototype) => global(prototype),
-                    None => Err(Error::new(
-                        ErrorKind::Unsupported,
-                        "the `prototype` of a function is not supported yet",
-                    )),
+            Some(Callable::Builtin(builtin)) if is_constructor(*builtin) => {
+                match Global::prototype_of(*builtin) {
+                    Some(prototype) => global(prototype)?,
+                    None => return Ok(None),
                 }
             }
             Some(Callable::Script { meta, .. })
@@ -1251,30 +1484,112 @@ fn function_property(function: &ObjectRef, key: &PropertyKey) -> Result<JsValue,
                     FunctionKind::Declaration | FunctionKind::Expression
                 ) =>
             {
-                Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "the `prototype` of a function is not supported yet",
-                ))
+                JsValue::Object(prototype_object(function)?)
             }
-            _ => Ok(JsValue::Undefined),
+            _ => return Ok(None),
         },
-        "call" => builtin_function(Builtin::Call),
-        "apply" => builtin_function(Builtin::Apply),
-        "bind" => builtin_function(Builtin::Bind),
-        "toString" => builtin_function(Builtin::FunctionToString),
-        _ => {
-            if let Some(Callable::Builtin(builtin)) = &callable
-                && let Some(member) = builtins::static_member(*builtin, &name)
-            {
-                return member_value(member);
-            }
-            inherited_property(
-                key,
-                builtins::object_method,
-                &[FUNCTION_INHERITED, OBJECT_INHERITED],
-            )
-        }
+        _ => match callable {
+            Some(Callable::Builtin(builtin)) => match builtins::static_member(*builtin, name) {
+                Some(member) => member_value(member)?,
+                None if builtins::unprovided_member(Some(*builtin), None, name) => {
+                    return Err(unprovided(name));
+                }
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        },
+    };
+    Ok(Some(Found::Value(value)))
+}
+
+/// The `prototype` object of a function that can construct, created when
+/// first read: a plain object whose `constructor` is the function.
+pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error> {
+    let existing = function
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .find(|property| &*property.key == "prototype")
+        .map(|property| property.slot.clone());
+    if let Some(Slot::Data(JsValue::Object(object))) = existing {
+        return Ok(object);
     }
+    let prototype = allocate(JsObject {
+        class: Class::Object,
+        callable: None,
+        properties: vec![Property {
+            key: Arc::from("constructor"),
+            slot: Slot::Data(JsValue::Function(function.clone())),
+            enumerable: false,
+            writable: true,
+            configurable: true,
+        }],
+        elements: Vec::new(),
+        holey: false,
+        proto: JsValue::Undefined,
+    })?;
+    let previous = put_property(
+        &mut function.0.borrow_mut().properties,
+        Property {
+            key: Arc::from("prototype"),
+            slot: Slot::Data(JsValue::Object(prototype.clone())),
+            enumerable: false,
+            writable: true,
+            configurable: false,
+        },
+    );
+    drop(previous);
+    Ok(prototype)
+}
+
+/// A property found on none of the objects of a chain, at the built-in
+/// prototype of the last one's class; `__proto__` reads the receiver's
+/// prototype.
+fn builtin_inherited(
+    last: &ObjectRef,
+    receiver: &ObjectRef,
+    key: &PropertyKey,
+) -> Result<JsValue, Error> {
+    if matches!(key, PropertyKey::Name(name) if &**name == "__proto__") {
+        return prototype_of(&JsValue::Object(receiver.clone()));
+    }
+    match last.class() {
+        Class::Array => inherited_property(
+            key,
+            builtins::array_method,
+            &[ARRAY_INHERITED, OBJECT_INHERITED],
+        ),
+        Class::Function => inherited_property(
+            key,
+            function_method,
+            &[FUNCTION_INHERITED, OBJECT_INHERITED],
+        ),
+        // A namespace's members are its own; what is left is inherited.
+        Class::Namespace(global) => {
+            let lists: &[&[&str]] = match global {
+                Global::ArrayPrototype => &[ARRAY_INHERITED, OBJECT_INHERITED],
+                Global::StringPrototype => &[STRING_INHERITED, OBJECT_INHERITED],
+                Global::NumberPrototype => &[NUMBER_INHERITED, OBJECT_INHERITED],
+                Global::BooleanPrototype => &[BOOLEAN_INHERITED, OBJECT_INHERITED],
+                Global::FunctionPrototype => &[FUNCTION_INHERITED, OBJECT_INHERITED],
+                _ => &[OBJECT_INHERITED],
+            };
+            inherited_property(key, |_| None, lists)
+        }
+        Class::Object | Class::Cell => inherited_property(key, |_| None, &[OBJECT_INHERITED]),
+    }
+}
+
+/// The methods of `Function.prototype` the engine provides.
+fn function_method(name: &str) -> Option<Builtin> {
+    Some(match name {
+        "call" => Builtin::Call,
+        "apply" => Builtin::Apply,
+        "bind" => Builtin::Bind,
+        "toString" => Builtin::FunctionToString,
+        _ => return None,
+    })
 }
 
 /// A property a value does not have itself: a built-in method found by
@@ -1322,67 +1637,117 @@ fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
     }
 }
 
-fn object_property(object: &ObjectRef, key: &PropertyKey) -> Result<JsValue, Error> {
-    let found = {
-        let inner = object.0.borrow();
-        match (inner.class, key) {
-            (Class::Array, PropertyKey::Index(index)) => Some(
-                inner
-                    .elements
-                    .get(*index as usize)
-                    .cloned()
-                    .unwrap_or(JsValue::Undefined),
-            ),
-            (Class::Array, PropertyKey::Name(name)) if &**name == "length" => {
-                Some(JsValue::Number(inner.elements.len() as f64))
+/// The prototype of a value, as `Object.getPrototypeOf` returns it: the
+/// built-in prototypes are the namespace objects of their constructors.
+pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
+    let global_prototype = match value {
+        JsValue::Undefined | JsValue::Null => {
+            return Err(type_error(
+                "Cannot convert undefined or null to object".to_owned(),
+            ));
+        }
+        JsValue::String(_) => Global::StringPrototype,
+        JsValue::Number(_) => Global::NumberPrototype,
+        JsValue::Boolean(_) => Global::BooleanPrototype,
+        JsValue::Object(object) | JsValue::Function(object) => {
+            let (class, proto) = {
+                let inner = object.0.borrow();
+                (inner.class, inner.proto.clone())
+            };
+            if !matches!(proto, JsValue::Undefined) {
+                return Ok(proto);
             }
-            _ => {
-                let name = key.name();
-                inner
-                    .properties
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.clone())
+            match class {
+                Class::Array => Global::ArrayPrototype,
+                Class::Function => Global::FunctionPrototype,
+                Class::Namespace(Global::ObjectPrototype) => return Ok(JsValue::Null),
+                Class::Namespace(
+                    Global::ArrayPrototype
+                    | Global::StringPrototype
+                    | Global::NumberPrototype
+                    | Global::BooleanPrototype
+                    | Global::FunctionPrototype,
+                ) => Global::ObjectPrototype,
+                Class::Object | Class::Cell | Class::Namespace(_) => Global::ObjectPrototype,
             }
         }
     };
-    if let Some(value) = found {
-        return Ok(value);
-    }
-    match object.class() {
-        Class::Array => inherited_property(
-            key,
-            builtins::array_method,
-            &[ARRAY_INHERITED, OBJECT_INHERITED],
-        ),
-        Class::Namespace(global) => {
-            if let Some(member) = builtins::namespace_member(global, &key.name()) {
-                return member_value(member);
-            }
-            let lists: &[&[&str]] = match global {
-                Global::ArrayPrototype => &[ARRAY_INHERITED, OBJECT_INHERITED],
-                Global::StringPrototype => &[STRING_INHERITED, OBJECT_INHERITED],
-                Global::NumberPrototype => &[NUMBER_INHERITED, OBJECT_INHERITED],
-                Global::BooleanPrototype => &[BOOLEAN_INHERITED, OBJECT_INHERITED],
-                Global::FunctionPrototype => &[FUNCTION_INHERITED, OBJECT_INHERITED],
-                _ => &[OBJECT_INHERITED],
-            };
-            inherited_property(key, builtins::object_method, lists)
-        }
-        Class::Object | Class::Function | Class::Cell => {
-            inherited_property(key, |_| None, &[OBJECT_INHERITED])
-        }
-    }
+    global(global_prototype)
 }
 
-/// `receiver[key] = value`. Setting a property of a primitive is ignored
-/// outside strict mode, and throws in strict mode.
+/// `Object.setPrototypeOf`: only plain objects, whose methods do not come
+/// from their class, may get another prototype; a cycle is refused.
+pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
+    if object.class() != Class::Object {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing the prototype of anything but a plain object is not supported yet",
+        ));
+    }
+    let proto = match proto {
+        JsValue::Null => JsValue::Null,
+        JsValue::Object(target) | JsValue::Function(target) => {
+            // The built-in `Object.prototype` is the default.
+            if matches!(target.class(), Class::Namespace(Global::ObjectPrototype)) {
+                JsValue::Undefined
+            } else {
+                let mut current = target.clone();
+                for _ in 0..MAX_PROTO_CHAIN {
+                    if current.ptr_eq(object) {
+                        return Err(type_error("Cyclic __proto__ value".to_owned()));
+                    }
+                    let next = current.0.borrow().proto.clone();
+                    match next {
+                        JsValue::Object(next) | JsValue::Function(next) => current = next,
+                        _ => break,
+                    }
+                }
+                proto.clone()
+            }
+        }
+        other => {
+            return Err(type_error(format!(
+                "Object prototype may only be an Object or null: {}",
+                value::to_js_string(other)?
+            )));
+        }
+    };
+    let previous = std::mem::replace(&mut object.0.borrow_mut().proto, proto);
+    drop(previous);
+    Ok(())
+}
+
+/// `Object.create(proto)`.
+pub(crate) fn new_object_with_proto(proto: &JsValue) -> Result<ObjectRef, Error> {
+    let object = new_object(Vec::new())?;
+    set_prototype(&object, proto)?;
+    Ok(object)
+}
+
+/// `receiver[key] = value` when no setter is met, for internal writes.
 pub(crate) fn set(
     receiver: &JsValue,
     key: &PropertyKey,
     value: JsValue,
     strict: bool,
 ) -> Result<(), Error> {
+    match assign(receiver, key, value, strict)? {
+        Assigned::Done => Ok(()),
+        Assigned::Setter(_) => Err(Error::new(
+            ErrorKind::Internal,
+            "a setter was met where the interpreter cannot run it",
+        )),
+    }
+}
+
+/// `receiver[key] = value`. Setting a property of a primitive is ignored
+/// outside strict mode, and throws in strict mode.
+pub(crate) fn assign(
+    receiver: &JsValue,
+    key: &PropertyKey,
+    value: JsValue,
+    strict: bool,
+) -> Result<Assigned, Error> {
     match receiver {
         JsValue::Undefined | JsValue::Null => Err(type_error(format!(
             "Cannot set properties of {} (setting '{key}')",
@@ -1396,51 +1761,33 @@ pub(crate) fn set(
                     value::to_js_string(receiver)?
                 )))
             } else {
-                Ok(())
+                Ok(Assigned::Done)
             }
         }
-        JsValue::Object(object) => set_object_property(object, key, value),
-        JsValue::Function(function) => set_function_property(function, key, value, strict),
+        JsValue::Object(object) | JsValue::Function(object) => {
+            object_assign(object, receiver, key, value, strict)
+        }
     }
 }
 
-fn set_function_property(
-    function: &ObjectRef,
+/// How V8 names an object in the errors of writes.
+fn describe_target(object: &ObjectRef) -> String {
+    match object.class() {
+        Class::Array => "[object Array]".to_owned(),
+        Class::Function => format!("function '{}'", function_source(object)),
+        _ => "object '#<Object>'".to_owned(),
+    }
+}
+
+fn object_assign(
+    object: &ObjectRef,
+    receiver: &JsValue,
     key: &PropertyKey,
     value: JsValue,
     strict: bool,
-) -> Result<(), Error> {
-    let name = key.name();
-    match &*name {
-        // Read only: ignored outside strict mode.
-        "length" | "name" => {
-            if strict {
-                Err(type_error(format!(
-                    "Cannot assign to read only property '{name}' of function '{}'",
-                    function_source(function)
-                )))
-            } else {
-                Ok(())
-            }
-        }
-        "prototype" | "call" | "apply" | "bind" | "toString" => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("assigning the property `{name}` of a function is not supported yet"),
-        )),
-        _ if inherited(&[FUNCTION_INHERITED, OBJECT_INHERITED], key) => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("assigning the inherited property `{key}` is not supported yet"),
-        )),
-        _ => {
-            let previous = insert_property(&mut function.0.borrow_mut().properties, name, value);
-            drop(previous);
-            Ok(())
-        }
-    }
-}
-
-fn set_object_property(object: &ObjectRef, key: &PropertyKey, value: JsValue) -> Result<(), Error> {
+) -> Result<Assigned, Error> {
     let class = object.class();
+    let name = key.name();
     if let Class::Namespace(global) = class
         && global.is_prototype()
     {
@@ -1449,28 +1796,52 @@ fn set_object_property(object: &ObjectRef, key: &PropertyKey, value: JsValue) ->
             format!("changing `{}` is not supported yet", global.name()),
         ));
     }
-    let lists: &[&[&str]] = match class {
-        Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
-        Class::Object | Class::Function | Class::Cell | Class::Namespace(_) => &[OBJECT_INHERITED],
+    let read_only = |what: String| {
+        if strict {
+            Err(type_error(format!(
+                "Cannot assign to read only property '{name}' of {what}"
+            )))
+        } else {
+            Ok(Assigned::Done)
+        }
     };
-    if inherited(lists, key) {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("assigning the inherited property `{key}` is not supported yet"),
-        ));
+    // The own property.
+    let own = {
+        let inner = object.0.borrow();
+        inner
+            .properties
+            .iter()
+            .find(|property| property.key == name)
+            .map(|property| (property.slot.clone(), property.writable))
+    };
+    match own {
+        Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
+        Some((Slot::Accessor { set, .. }, _)) => return accessor_write(object, &name, set, strict),
+        Some((Slot::Data(_), true)) => {
+            let previous = {
+                let mut inner = object.0.borrow_mut();
+                let slot = inner
+                    .properties
+                    .iter_mut()
+                    .find(|property| property.key == name);
+                slot.map(|property| std::mem::replace(&mut property.slot, Slot::Data(value)))
+            };
+            drop(previous);
+            return Ok(Assigned::Done);
+        }
+        None => {}
     }
-    // The previous value is dropped once the borrow is released.
-    let previous = {
-        let mut inner = object.0.borrow_mut();
-        match (class, key) {
-            (Class::Array, PropertyKey::Name(name)) if &**name == "length" => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "assigning the length of an array is not supported yet",
-                ));
-            }
-            (Class::Array, PropertyKey::Index(index)) => {
-                let index = *index as usize;
+    match (class, key) {
+        (Class::Array, PropertyKey::Name(text)) if &**text == "length" => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "assigning the length of an array is not supported yet",
+            ));
+        }
+        (Class::Array, PropertyKey::Index(index)) => {
+            let index = *index as usize;
+            let previous = {
+                let mut inner = object.0.borrow_mut();
                 if index < inner.elements.len() {
                     Some(std::mem::replace(&mut inner.elements[index], value))
                 } else {
@@ -1487,22 +1858,308 @@ fn set_object_property(object: &ObjectRef, key: &PropertyKey, value: JsValue) ->
                     inner.elements.push(value);
                     None
                 }
-            }
-            _ => insert_property(&mut inner.properties, key.name(), value),
+            };
+            drop(previous);
+            return Ok(Assigned::Done);
         }
+        (Class::Function, _) if matches!(&*name, "length" | "name") => {
+            return read_only(describe_target(object));
+        }
+        (Class::Function, _) if &*name == "prototype" => {
+            let previous = put_property(
+                &mut object.0.borrow_mut().properties,
+                Property {
+                    key: name,
+                    slot: Slot::Data(value),
+                    enumerable: false,
+                    writable: true,
+                    configurable: false,
+                },
+            );
+            drop(previous);
+            return Ok(Assigned::Done);
+        }
+        _ => {}
+    }
+    if &*name == "__proto__" {
+        if matches!(value, JsValue::Null) || value.as_object().is_some() {
+            set_prototype(object, &value)?;
+        }
+        return Ok(Assigned::Done);
+    }
+    // A setter or a read-only property up the chain.
+    let mut current = object.0.borrow().proto.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        let next = match &current {
+            JsValue::Object(next) | JsValue::Function(next) => next.clone(),
+            _ => break,
+        };
+        let found = next
+            .0
+            .borrow()
+            .properties
+            .iter()
+            .find(|property| property.key == name)
+            .map(|property| (property.slot.clone(), property.writable));
+        match found {
+            Some((Slot::Accessor { set, .. }, _)) => {
+                return accessor_write(object, &name, set, strict);
+            }
+            Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
+            Some((Slot::Data(_), true)) => break,
+            None => {}
+        }
+        current = next.0.borrow().proto.clone();
+    }
+    let _ = receiver;
+    let previous = insert_property(&mut object.0.borrow_mut().properties, name, value);
+    drop(previous);
+    Ok(Assigned::Done)
+}
+
+fn accessor_write(
+    object: &ObjectRef,
+    name: &str,
+    set: JsValue,
+    strict: bool,
+) -> Result<Assigned, Error> {
+    if matches!(set, JsValue::Undefined) {
+        if strict {
+            return Err(type_error(format!(
+                "Cannot set property {name} of {} which has only a getter",
+                match object.class() {
+                    Class::Object => "#<Object>".to_owned(),
+                    _ => describe_target(object),
+                }
+            )));
+        }
+        return Ok(Assigned::Done);
+    }
+    Ok(Assigned::Setter(set))
+}
+
+/// Defines an own property, as an object literal, `Object.defineProperty`
+/// or a class does: a data property replaces whatever was there; a getter
+/// or a setter alone keeps the other half of an existing accessor.
+pub(crate) fn define_own(
+    object: &ObjectRef,
+    key: &PropertyKey,
+    definition: Definition,
+) -> Result<(), Error> {
+    if let (Class::Array, PropertyKey::Index(_)) = (object.class(), key) {
+        return match definition {
+            Definition::Data { value, .. } => {
+                set(&JsValue::Object(object.clone()), key, value, true)
+            }
+            _ => Err(Error::new(
+                ErrorKind::Unsupported,
+                "accessors on array elements are not supported",
+            )),
+        };
+    }
+    let name = key.name();
+    let previous = {
+        let mut inner = object.0.borrow_mut();
+        let existing = inner
+            .properties
+            .iter()
+            .find(|property| property.key == name)
+            .map(|property| property.slot.clone());
+        let property = match definition {
+            Definition::Data {
+                value,
+                enumerable,
+                writable,
+                configurable,
+            } => Property {
+                key: name,
+                slot: Slot::Data(value),
+                enumerable,
+                writable,
+                configurable,
+            },
+            Definition::Accessor {
+                get,
+                set,
+                enumerable,
+                configurable,
+            } => {
+                let (old_get, old_set) = match existing {
+                    Some(Slot::Accessor { get, set }) => (get, set),
+                    _ => (JsValue::Undefined, JsValue::Undefined),
+                };
+                Property {
+                    key: name,
+                    slot: Slot::Accessor {
+                        get: get.unwrap_or(old_get),
+                        set: set.unwrap_or(old_set),
+                    },
+                    enumerable,
+                    writable: false,
+                    configurable,
+                }
+            }
+        };
+        put_property(&mut inner.properties, property)
     };
     drop(previous);
     Ok(())
+}
+
+/// Defines what a property of an object literal defines.
+pub(crate) fn define_literal(
+    object: &ObjectRef,
+    key: &PropertyKey,
+    kind: crate::ast::PropKind,
+    value: JsValue,
+) -> Result<(), Error> {
+    use crate::ast::PropKind;
+    let accessor = |get, set| Definition::Accessor {
+        get,
+        set,
+        enumerable: true,
+        configurable: true,
+    };
+    match kind {
+        PropKind::Data => define_own(object, key, Definition::data(value)),
+        PropKind::Getter => define_own(object, key, accessor(Some(value), None)),
+        PropKind::Setter => define_own(object, key, accessor(None, Some(value))),
+        PropKind::Proto => {
+            if matches!(value, JsValue::Null) || value.as_object().is_some() {
+                set_prototype(object, &value)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A property to define.
+pub(crate) enum Definition {
+    Data {
+        value: JsValue,
+        enumerable: bool,
+        writable: bool,
+        configurable: bool,
+    },
+    /// `None` keeps the existing half of an accessor.
+    Accessor {
+        get: Option<JsValue>,
+        set: Option<JsValue>,
+        enumerable: bool,
+        configurable: bool,
+    },
+}
+
+impl Definition {
+    /// A plain data property: enumerable, writable and configurable.
+    pub(crate) fn data(value: JsValue) -> Self {
+        Self::Data {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        }
+    }
+}
+
+/// What `util.inspect` writes before an object whose prototype is not the
+/// default: `[Object: null prototype]`, or the name of the constructor
+/// found up the chain.
+pub(crate) fn inspect_prefix(object: &ObjectRef) -> Option<String> {
+    let proto = object.0.borrow().proto.clone();
+    match proto {
+        JsValue::Null => return Some("[Object: null prototype]".to_owned()),
+        JsValue::Undefined => return None,
+        _ => {}
+    }
+    let mut current = proto;
+    for _ in 0..MAX_PROTO_CHAIN {
+        let next = match &current {
+            JsValue::Object(next) | JsValue::Function(next) => next.clone(),
+            _ => return None,
+        };
+        let constructor = next
+            .0
+            .borrow()
+            .properties
+            .iter()
+            .find(|property| &*property.key == "constructor")
+            .map(|property| property.slot.clone());
+        if let Some(Slot::Data(JsValue::Function(function))) = constructor {
+            let name = function_name(function.callable().as_ref());
+            return (!name.is_empty() && &*name != "Object").then(|| name.to_string());
+        }
+        current = next.0.borrow().proto.clone();
+    }
+    None
+}
+
+/// The getter and setter of an own accessor property, for rendering.
+pub(crate) fn own_accessor(object: &ObjectRef, name: &str) -> Option<(bool, bool)> {
+    object
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .find(|property| &*property.key == name)
+        .and_then(|property| match &property.slot {
+            Slot::Accessor { get, set } => Some((
+                !matches!(get, JsValue::Undefined),
+                !matches!(set, JsValue::Undefined),
+            )),
+            Slot::Data(_) => None,
+        })
 }
 
 /// The string a plain object or an array converts to: `[object Object]`, or
 /// the elements joined with commas. A nested array already being joined
 /// converts to an empty string, as in JavaScript engines.
 pub(crate) fn object_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
+    refuse_user_conversion(object)?;
     let mut text = String::new();
     let mut active = Vec::new();
     append_object(object, &mut text, &mut active, ",")?;
     Ok(Arc::from(text))
+}
+
+/// Converting an object that defines its own `toString` or `valueOf`, or
+/// inherits one from an object of the script, would call it: refused, so
+/// that conversions stay free of script code.
+fn refuse_user_conversion(object: &ObjectRef) -> Result<(), Error> {
+    let mut current = object.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        let (defines, proto) = {
+            let inner = current.0.borrow();
+            let defines = inner
+                .properties
+                .iter()
+                .any(|property| matches!(&*property.key, "toString" | "valueOf"));
+            (defines, inner.proto.clone())
+        };
+        if defines {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "converting an object with its own `toString` or `valueOf` is not supported yet",
+            ));
+        }
+        match proto {
+            JsValue::Object(next) | JsValue::Function(next) => current = next,
+            // No `Object.prototype` at the end: no `toString` to call.
+            JsValue::Null => {
+                return Err(type_error(
+                    "Cannot convert object to primitive value".to_owned(),
+                ));
+            }
+            _ => return Ok(()),
+        }
+    }
+    Err(chain_too_long())
+}
+
+/// What converting a function to a primitive gives: its source text.
+pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Error> {
+    refuse_user_conversion(function)?;
+    Ok(function_source(function))
 }
 
 /// `Array.prototype.join`: the elements joined with `separator`; nested
@@ -1520,6 +2177,7 @@ fn append_object(
     active: &mut Vec<usize>,
     separator: &str,
 ) -> Result<(), Error> {
+    refuse_user_conversion(object)?;
     match object.class() {
         Class::Object | Class::Function | Class::Cell => {
             text.push_str("[object Object]");
@@ -1630,7 +2288,8 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
         first = false;
         render_value(element, text, active);
     }
-    for (name, value) in &properties {
+    for property in properties.iter().filter(|property| property.enumerable) {
+        let name = &property.key;
         if !first {
             text.push_str(", ");
         }
@@ -1645,7 +2304,19 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
             let _ = write!(text, "{:?}", &**name);
         }
         text.push_str(": ");
-        render_value(value, text, active);
+        match &property.slot {
+            Slot::Data(value) => render_value(value, text, active),
+            Slot::Accessor { get, set } => text.push_str(
+                match (
+                    matches!(get, JsValue::Undefined),
+                    matches!(set, JsValue::Undefined),
+                ) {
+                    (false, false) => "[Getter/Setter]",
+                    (false, true) => "[Getter]",
+                    _ => "[Setter]",
+                },
+            ),
+        }
     }
     text.push(close);
     active.pop();

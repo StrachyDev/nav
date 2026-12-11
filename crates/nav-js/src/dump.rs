@@ -362,11 +362,24 @@ impl Printer<'_> {
                 }
             }
             ExprKind::Unreachable(operands) => format!("unreachable({})", self.list(operands)),
-            ExprKind::NewObject { keys, values } => {
+            ExprKind::NewObject {
+                keys,
+                kinds,
+                values,
+            } => {
                 let entries: Vec<String> = keys
                     .iter()
+                    .zip(kinds)
                     .zip(values)
-                    .map(|(key, value)| format!("{key:?}: {}", self.expr(value)))
+                    .map(|((key, kind), value)| {
+                        let prefix = match kind {
+                            crate::ast::PropKind::Data => "",
+                            crate::ast::PropKind::Getter => "get ",
+                            crate::ast::PropKind::Setter => "set ",
+                            crate::ast::PropKind::Proto => "proto ",
+                        };
+                        format!("{prefix}{}: {}", self.key(key), self.expr(value))
+                    })
                     .collect();
                 format!("new {{{}}}", entries.join(", "))
             }

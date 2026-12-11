@@ -245,3 +245,11 @@ fn random_syntax_programs_agree_three_ways() {
         );
     }
 }
+
+/// Getters, setters, prototype chains, `Object.create`, `__proto__`,
+/// `Object.defineProperty` and computed keys (step 4c);
+/// `tests/data/gen-prototypes.js` generates the table.
+#[test]
+fn prototypes_match_javascript() {
+    check_table(include_str!("data/prototypes.tsv"), 110);
+}

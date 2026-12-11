@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` ; reste : prototypes et accesseurs, `try`/`catch`, classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty` ; reste : `try`/`catch`, classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -1026,6 +1026,54 @@ Vérification :
   V8, est notée pour l'étape 7 ;
 - les quatre comparaisons précédentes restent à zéro écart, `fib` à ×99.
 
+### M6g — prototypes et accesseurs (étapes 4b et 4c)
+
+D'abord une refonte sans changement de comportement (4b) : toute lecture et
+toute écriture de propriété, des deux interprètes comme des fonctions
+intégrées, passe par une seule fonction qui reçoit l'interprète, et peut donc
+rappeler le script. Les cinq comparaisons à Node.js sont restées identiques
+avant et après.
+
+Puis (4c) :
+
+- chaque propriété a ses attributs (énumérable, modifiable, supprimable) et
+  peut être un accesseur `get`/`set`, appelé avec le bon `this`, y compris
+  hérité ;
+- chaque objet a un prototype : celui de sa classe par défaut
+  (`Object.prototype`, `Array.prototype`…), `null`, ou un objet du script.
+  La lecture remonte la chaîne, de façon itérative ; l'écriture crée une
+  propriété propre sauf si la chaîne a un accesseur ou une propriété en
+  lecture seule ; un cycle est refusé avec le message de V8 ;
+- `Object.create`, `getPrototypeOf`, `setPrototypeOf`, `defineProperty`
+  (nouvelles propriétés), `getOwnPropertyNames`, `__proto__` en lecture, en
+  écriture et dans un littéral, `prototype` des fonctions (créé à la première
+  lecture, avec son `constructor`) ;
+- littéraux : `get` et `set`, clés calculées `[k]`, et tous les noms, y
+  compris ceux hérités comme `toString`, qui étaient refusés : une propriété
+  propre masque désormais la méthode héritée, comme en JavaScript ;
+- `console.log` montre `[Getter]`, `[Setter]`, `[Object: null prototype]`
+  et le nom du constructeur, comme Node.js, sans appeler d'accesseur.
+
+Refusé plutôt qu'approché :
+
+- convertir en primitive un objet dont la chaîne définit son propre
+  `toString` ou `valueOf` : la conversion appellerait du code du script,
+  alors qu'elle sert à des endroits (jointure de tableaux, clés de tri,
+  concaténation typée) qui la supposent pure ; le contrôle est fait en un seul
+  point ;
+- un nom de fonction calculé à l'exécution (méthode ou fonction anonyme sous
+  une clé calculée), redéfinir une propriété existante avec `defineProperty`,
+  changer le prototype d'un tableau ou d'une fonction ;
+- défaut corrigé, présent depuis l'étape 3 : un membre standard non fourni
+  (`Object.freeze`, `console.table`…) valait `undefined`, si bien que
+  l'appeler donnait « … is not a function » ; il est maintenant refusé.
+
+Vérification : 116 programmes calculés par Node.js
+(`tests/data/gen-prototypes.js`), et les cinq comparaisons précédentes
+inchangées. Le modèle plus riche coûte : la charge `objects` passe de 26 à
+32 ms, après avoir évité de fabriquer le texte d'une clé numérique et créé
+d'un coup les littéraux simples ; à reprendre à l'étape 7.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1058,7 +1106,9 @@ Vérification :
 | 2026-12-11 | `5b9266c` | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
 | 2026-12-11 | `331d640` | M6d | Fonctions comme valeurs : fermetures en cellules comptées, `this`, `call`/`apply`/`bind`, passe de résolution des noms | 2 000 programmes à fermetures identiques à Node.js ; `closures` : pic 7 objets, aucune fuite ; `fib` toujours ×101 |
 | 2026-12-11 | `bf5a597` | M6e | Bibliothèque de base : `Math`, chaînes, tableaux, `Object`, nombres, `JSON`, `console`, TimSort de V8 | 272 cas et 2 000 programmes aléatoires identiques à Node.js, tris incohérents compris ; `library` 24 ms (V8 1,8 ms) |
-| 2026-12-11 | — | M6f | Opérateurs (`==`, `**`, bit à bit, `??`, `?.`), gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` | 207 cas et 1 999 programmes aléatoires sur 2 000 identiques à Node.js (le dernier : limite de pas contre longueur de chaîne) ; concaténations longues facturées aux pas |
+| 2026-12-11 | `fcef341` | M6f | Opérateurs (`==`, `**`, bit à bit, `??`, `?.`), gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` | 207 cas et 1 999 programmes aléatoires sur 2 000 identiques à Node.js (le dernier : limite de pas contre longueur de chaîne) ; concaténations longues facturées aux pas |
+| 2026-12-11 | `e791d60` | M6g (4b) | Accès aux propriétés par une seule fonction qui reçoit l'interprète | aucun changement de comportement, cinq comparaisons à Node.js identiques |
+| 2026-12-11 | — | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
 
 ## 8. Questions ouvertes
 

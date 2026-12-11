@@ -289,8 +289,8 @@ pub(crate) enum Expr {
         /// `object.key?.(args)`.
         optional: bool,
     },
-    /// `{key: value, ...}`, keys in source order.
-    Object(Vec<(Arc<str>, Expr)>),
+    /// `{key: value, ...}`, in source order.
+    Object(Vec<PropDef>),
     /// `[value, ...]`.
     Array(Vec<Expr>),
     /// `object.key` or `object[key]`.
@@ -314,6 +314,26 @@ pub(crate) enum Expr {
         prefix: bool,
         strict: bool,
     },
+}
+
+/// A property of an object literal.
+#[derive(Debug)]
+pub(crate) struct PropDef {
+    pub(crate) key: Key,
+    pub(crate) kind: PropKind,
+    pub(crate) value: Expr,
+}
+
+/// What a property of a literal defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PropKind {
+    Data,
+    /// `get key() {}`: `value` is the function.
+    Getter,
+    /// `set key(v) {}`.
+    Setter,
+    /// `__proto__: value` sets the prototype.
+    Proto,
 }
 
 /// The key of a property access.

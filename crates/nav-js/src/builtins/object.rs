@@ -21,6 +21,11 @@ pub(super) fn static_member(name: &str) -> Option<Member> {
         "entries" => Builtin::ObjectEntries,
         "assign" => Builtin::ObjectAssign,
         "fromEntries" => Builtin::ObjectFromEntries,
+        "create" => Builtin::ObjectCreate,
+        "getPrototypeOf" => Builtin::ObjectGetPrototypeOf,
+        "setPrototypeOf" => Builtin::ObjectSetPrototypeOf,
+        "defineProperty" => Builtin::ObjectDefineProperty,
+        "getOwnPropertyNames" => Builtin::ObjectGetOwnPropertyNames,
         _ => return None,
     }))
 }
@@ -32,6 +37,83 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "valueOf" => Builtin::ObjectValueOf,
         _ => return None,
     })
+}
+
+/// `Object.defineProperty(object, key, descriptor)` for a new property of
+/// a plain object.
+fn define_property(cx: &mut Args<'_>) -> Result<JsValue, Error> {
+    let target = cx.arg(0);
+    let Some(object) = target.as_object().cloned() else {
+        return Err(type_error("Object.defineProperty called on non-object"));
+    };
+    let key = heap::property_key(&cx.arg(1))?;
+    let descriptor = cx.arg(2);
+    if descriptor.as_object().is_none() {
+        return Err(type_error(format!(
+            "Property description must be an object: {}",
+            value::to_js_string(&descriptor)?
+        )));
+    }
+    if heap::is_array(&target) || matches!(target, JsValue::Function(_)) {
+        return Err(unsupported(
+            "`Object.defineProperty` on an array or a function is not supported yet",
+        ));
+    }
+    if heap::has_own(&object, &key)? {
+        return Err(unsupported(
+            "redefining an existing property with `Object.defineProperty` is not supported yet",
+        ));
+    }
+    let mut field = |name: &str| -> Result<Option<JsValue>, Error> {
+        if heap::has_in(&JsValue::String(Arc::from(name)), &descriptor)? {
+            Ok(Some(
+                cx.get(&descriptor, &PropertyKey::Name(Arc::from(name)))?,
+            ))
+        } else {
+            Ok(None)
+        }
+    };
+    let enumerable = field("enumerable")?;
+    let configurable = field("configurable")?;
+    let value = field("value")?;
+    let writable = field("writable")?;
+    let get = field("get")?;
+    let set = field("set")?;
+    let flag = |value: Option<JsValue>| value.is_some_and(|value| value::to_boolean(&value));
+    let enumerable = flag(enumerable);
+    let configurable = flag(configurable);
+    let definition = if get.is_some() || set.is_some() {
+        if value.is_some() || writable.is_some() {
+            return Err(type_error(
+                "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, #<Object>",
+            ));
+        }
+        for (name, function) in [("Getter", &get), ("Setter", &set)] {
+            if let Some(function) = function
+                && !matches!(function, JsValue::Undefined | JsValue::Function(_))
+            {
+                return Err(type_error(format!(
+                    "{name} must be a function: {}",
+                    value::to_js_string(function)?
+                )));
+            }
+        }
+        heap::Definition::Accessor {
+            get: Some(get.unwrap_or(JsValue::Undefined)),
+            set: Some(set.unwrap_or(JsValue::Undefined)),
+            enumerable,
+            configurable,
+        }
+    } else {
+        heap::Definition::Data {
+            value: value.unwrap_or(JsValue::Undefined),
+            enumerable,
+            writable: flag(writable),
+            configurable,
+        }
+    };
+    heap::define_own(&object, &key, definition)?;
+    Ok(target)
 }
 
 fn null_error() -> Error {
@@ -142,6 +224,65 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 cx.set(&result, &heap::property_key(&key)?, value)?;
             }
             result
+        }
+        Builtin::ObjectCreate => {
+            let proto = cx.arg(0);
+            if !matches!(proto, JsValue::Null) && proto.as_object().is_none() {
+                return Err(type_error(format!(
+                    "Object prototype may only be an Object or null: {}",
+                    value::to_js_string(&proto)?
+                )));
+            }
+            if !matches!(cx.arg(1), JsValue::Undefined) {
+                return Err(unsupported(
+                    "the property descriptors of `Object.create` are not supported yet",
+                ));
+            }
+            JsValue::Object(heap::new_object_with_proto(&proto)?)
+        }
+        Builtin::ObjectGetPrototypeOf => heap::prototype_of(&cx.arg(0))?,
+        Builtin::ObjectSetPrototypeOf => {
+            let target = cx.arg(0);
+            let proto = cx.arg(1);
+            if matches!(target, JsValue::Undefined | JsValue::Null) {
+                return Err(type_error(
+                    "Object.setPrototypeOf called on null or undefined",
+                ));
+            }
+            if !matches!(proto, JsValue::Null) && proto.as_object().is_none() {
+                return Err(type_error(format!(
+                    "Object prototype may only be an Object or null: {}",
+                    value::to_js_string(&proto)?
+                )));
+            }
+            if let JsValue::Object(object) | JsValue::Function(object) = &target {
+                heap::set_prototype(object, &proto)?;
+            }
+            target
+        }
+        Builtin::ObjectDefineProperty => define_property(&mut cx)?,
+        Builtin::ObjectGetOwnPropertyNames => {
+            let target = cx.arg(0);
+            let names = match &target {
+                JsValue::Undefined | JsValue::Null => return Err(null_error()),
+                JsValue::Object(object) => heap::own_property_names(object)?,
+                JsValue::String(text) => {
+                    let mut names: Vec<Arc<str>> = (0..text.encode_utf16().count())
+                        .map(|index| Arc::from(index.to_string()))
+                        .collect();
+                    names.push(Arc::from("length"));
+                    names
+                }
+                JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
+                JsValue::Function(_) => {
+                    return Err(unsupported(
+                        "`Object.getOwnPropertyNames` of a function is not supported yet",
+                    ));
+                }
+            };
+            JsValue::Object(heap::new_array(
+                names.into_iter().map(JsValue::String).collect(),
+            )?)
         }
         Builtin::ObjectHasOwnProperty => {
             let key = heap::property_key(&cx.arg(0))?;

@@ -234,9 +234,9 @@ fn programs_match_javascript() {
 fn outside_the_subset_is_unsupported() {
     let cases = [
         "let a = [1, , 2];",
-        "let o = {toString: 1};",
-        "let o = {__proto__: null};",
-        "let o = {[1]: 2};",
+        "let o = {[1]() {}};",
+        "let o = {get [1]() { return 1; }};",
+        "let o = {[1]: () => 1};",
         "let a = [...[1]];",
         "let t = (x) => x; t`a`;",
         "new Map();",
@@ -251,7 +251,6 @@ fn outside_the_subset_is_unsupported() {
         "let x = 017;",
         "let é = 1;",
         "function f() {} function f() {}",
-        "let o = {get x() { return 1; }};",
         "function f(...rest) {}",
         "function f(a = 1) {}",
         "let f = async () => 1;",

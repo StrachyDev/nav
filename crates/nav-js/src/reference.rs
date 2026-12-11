@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{BinaryOp, Expr, FuncId, Key, LogicalOp, SCRIPT, Script, Stmt, UnaryOp, Var};
+use crate::ast::{
+    BinaryOp, Expr, FuncId, Key, LogicalOp, PropKind, SCRIPT, Script, Stmt, UnaryOp, Var,
+};
 use crate::builtins::{self, Invoke};
 use crate::heap::{self, Callable, FunctionMeta, ObjectRef};
 use crate::ir::function_metas;
@@ -485,11 +487,25 @@ impl Machine<'_> {
                 self.call(*callee, values, JsValue::Undefined, None)?
             }
             Expr::Object(properties) => {
-                let mut entries = Vec::with_capacity(properties.len());
-                for (key, operand) in properties {
-                    entries.push((Arc::clone(key), self.eval(operand, frame)?));
+                let plain = properties.iter().all(|property| {
+                    property.kind == PropKind::Data && matches!(property.key, Key::Static(_))
+                });
+                if plain {
+                    let mut entries = Vec::with_capacity(properties.len());
+                    for property in properties {
+                        if let Key::Static(name) = &property.key {
+                            entries.push((Arc::clone(name), self.eval(&property.value, frame)?));
+                        }
+                    }
+                    return Ok(JsValue::Object(heap::new_object(entries)?));
                 }
-                JsValue::Object(heap::new_object(entries)?)
+                let object = heap::new_object(Vec::new())?;
+                for property in properties {
+                    let key = heap::property_key(&self.key_value(&property.key, frame)?)?;
+                    let value = self.eval(&property.value, frame)?;
+                    heap::define_literal(&object, &key, property.kind, value)?;
+                }
+                JsValue::Object(object)
             }
             Expr::Array(elements) => {
                 let mut values = Vec::with_capacity(elements.len());

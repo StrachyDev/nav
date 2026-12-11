@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{FuncId, LogicalOp};
+use crate::ast::{FuncId, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
 use crate::heap::{self, Callable, ObjectRef};
 use crate::infer::SpecId;
@@ -621,12 +621,30 @@ impl<'a> Machine<'a> {
                 }
                 return Err(internal("reached a call the inference proved unreachable"));
             }
-            ExprKind::NewObject { keys, values } => {
-                let mut entries = Vec::with_capacity(values.len());
-                for (key, operand) in keys.iter().zip(values) {
-                    entries.push((Arc::clone(key), self.eval(operand, frame)?));
+            ExprKind::NewObject {
+                keys,
+                kinds,
+                values,
+            } => {
+                // Plain data properties with written keys: one allocation.
+                let plain = kinds.iter().all(|kind| *kind == PropKind::Data)
+                    && keys.iter().all(|key| matches!(key, PropKey::Static(_)));
+                if plain {
+                    let mut entries = Vec::with_capacity(values.len());
+                    for (key, operand) in keys.iter().zip(values) {
+                        if let PropKey::Static(name) = key {
+                            entries.push((Arc::clone(name), self.eval(operand, frame)?));
+                        }
+                    }
+                    return self.checked(expr, JsValue::Object(heap::new_object(entries)?));
                 }
-                JsValue::Object(heap::new_object(entries)?)
+                let object = heap::new_object(Vec::new())?;
+                for ((key, kind), operand) in keys.iter().zip(kinds).zip(values) {
+                    let key = heap::property_key(&self.key_value(key, frame)?)?;
+                    let value = self.eval(operand, frame)?;
+                    heap::define_literal(&object, &key, *kind, value)?;
+                }
+                JsValue::Object(object)
             }
             ExprKind::NewArray(elements) => {
                 let mut values = Vec::with_capacity(elements.len());
@@ -699,6 +717,11 @@ impl<'a> Machine<'a> {
                 JsValue::Number(if *prefix { new } else { old })
             }
         };
+        self.checked(expr, result)
+    }
+
+    /// `result`, checked against the type the inference gave `expr`.
+    fn checked(&self, expr: &Expr, result: JsValue) -> Result<JsValue, Error> {
         if self.verify && !expr.ty.contains(result.kind()) {
             return Err(mismatch(expr.ty, &result, "an expression"));
         }
