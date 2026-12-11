@@ -15,12 +15,12 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::Selector;
 use crate::style::{
     AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
-    CalcLength, Clear, Color, Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap,
-    FloatSide, FontSizeSpec, FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow,
-    GridPlacement, JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue,
-    Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign,
-    ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize,
-    VerticalAlign, WhiteSpace, apply_math,
+    CalcLength, Clear, Color, CustomDeclaration, Declaration, Dimension, Display, Edges,
+    FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight, GradientDirection,
+    GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LetterSpacingSpec, LineHeightSpec,
+    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding,
+    Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -531,10 +531,10 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
 
         if name.starts_with("--") {
             return Ok(vec![ParsedDeclaration {
-                declaration: Declaration::Custom {
+                declaration: Declaration::Custom(Box::new(CustomDeclaration {
                     name: name.as_ref().to_owned(),
                     value,
-                },
+                })),
                 important,
             }]);
         }
@@ -547,10 +547,10 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
             name.eq_ignore_ascii_case("font-size") || name.eq_ignore_ascii_case("line-height");
         if contains_var_function(&value) || (!relative_font && contains_rem_unit(&value)) {
             return Ok(vec![ParsedDeclaration {
-                declaration: Declaration::Pending {
+                declaration: Declaration::Pending(Box::new(CustomDeclaration {
                     name: name.as_ref().to_owned(),
                     value,
-                },
+                })),
                 important,
             }]);
         }

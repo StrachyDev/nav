@@ -1299,7 +1299,9 @@ impl ComputedStyle {
                 // and will be resolved during the paint list generation phase.
             }
             Declaration::Order(value) => self.order = *value,
-            Declaration::Custom { name, value } => {
+            Declaration::Custom(custom) => {
+                let name = &custom.name;
+                let value = &custom.value;
                 if self.custom_properties.get(name) != Some(value.as_str()) {
                     // Inherited maps are shared with the parent style. When the
                     // map is shared, add a small local layer instead of cloning
@@ -1317,7 +1319,9 @@ impl ComputedStyle {
                     }
                 }
             }
-            Declaration::Pending { name, value } => {
+            Declaration::Pending(custom) => {
+                let name = &custom.name;
+                let value = &custom.value;
                 let Some(resolved) = substitute_vars(value, &self.custom_properties, 0) else {
                     return;
                 };
@@ -1443,14 +1447,19 @@ pub(crate) enum Declaration {
     AlignSelf(AlignSelf),
     Content(String),
     Order(i32),
-    Custom {
-        name: String,
-        value: String,
-    },
-    Pending {
-        name: String,
-        value: String,
-    },
+    Custom(Box<CustomDeclaration>),
+    Pending(Box<CustomDeclaration>),
+}
+
+/// The raw name and value of a custom property or a declaration that still
+/// contains `var()` or `rem` references.
+///
+/// This is boxed inside [`Declaration`] so the common typed variants stay
+/// small; it is also the only variant that owns two strings.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CustomDeclaration {
+    pub(crate) name: String,
+    pub(crate) value: String,
 }
 
 /// Replaces `var(--name[, fallback])` references in `value`.

@@ -238,7 +238,7 @@ fn compute_element(
     // Custom properties are resolved lazily, so they must all be in place
     // before any `var()` reference is substituted, whatever the source order.
     for (_, declaration) in &matched {
-        if matches!(declaration, Declaration::Custom { .. }) {
+        if matches!(declaration, Declaration::Custom(_)) {
             style.apply(
                 declaration,
                 parent_font_size,
@@ -249,7 +249,7 @@ fn compute_element(
         }
     }
     for (_, declaration) in matched {
-        if matches!(declaration, Declaration::Custom { .. }) {
+        if matches!(declaration, Declaration::Custom(_)) {
             continue;
         }
         style.apply(
