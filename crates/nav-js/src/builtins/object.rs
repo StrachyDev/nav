@@ -274,11 +274,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                     names
                 }
                 JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
-                JsValue::Function(_) => {
-                    return Err(unsupported(
-                        "`Object.getOwnPropertyNames` of a function is not supported yet",
-                    ));
-                }
+                JsValue::Function(function) => match heap::class_own_names(function) {
+                    Some(names) => names,
+                    None => {
+                        return Err(unsupported(
+                            "`Object.getOwnPropertyNames` of a function is not supported yet",
+                        ));
+                    }
+                },
             };
             JsValue::Object(heap::new_array(
                 names.into_iter().map(JsValue::String).collect(),

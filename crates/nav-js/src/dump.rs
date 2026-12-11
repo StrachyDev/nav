@@ -482,6 +482,47 @@ impl Printer<'_> {
                 let args: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
                 format!("new {}({})", self.expr(callee), args.join(", "))
             }
+            ExprKind::Class(class) => {
+                let mut parts = vec![format!("constructor {}", self.expr(&class.constructor))];
+                if let Some(extends) = &class.extends {
+                    parts.insert(0, format!("extends {}", self.expr(extends)));
+                }
+                for member in &class.members {
+                    let place = if member.is_static { "static " } else { "" };
+                    parts.push(format!(
+                        "{place}{} {}",
+                        member.key,
+                        self.expr(&member.value)
+                    ));
+                }
+                if let Some(fields) = &class.fields {
+                    parts.push(format!("fields {}", self.expr(fields)));
+                }
+                if let Some(fields) = &class.static_fields {
+                    parts.push(format!("static fields {}", self.expr(fields)));
+                }
+                format!("class {{ {} }}", parts.join("; "))
+            }
+            ExprKind::SuperCall { args, .. } => {
+                let args: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
+                format!("super({})", args.join(", "))
+            }
+            ExprKind::SuperMember { key, call, .. } => {
+                let member = format!("super[{}]", self.key(key));
+                match call {
+                    Some((args, _)) => {
+                        let args: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
+                        format!("{member}({})", args.join(", "))
+                    }
+                    None => member,
+                }
+            }
+            ExprKind::InitFields { fields, this } => {
+                format!("init fields({}, {})", self.expr(fields), self.expr(this))
+            }
+            ExprKind::DefineField { key, value, this } => {
+                format!("define({}, {key:?}, {})", self.expr(this), self.expr(value))
+            }
             ExprKind::FunctionObject { spec, .. } => {
                 let name = self
                     .specs

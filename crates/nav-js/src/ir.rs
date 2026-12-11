@@ -18,7 +18,8 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, PropKind, SCRIPT, Script, UnaryOp, Var,
+    self, ArithOp, BinaryOp, CompareOp, FuncId, FunctionKind, Ident, LogicalOp, PropKind, SCRIPT,
+    Script, UnaryOp, Var,
 };
 use crate::builtins::Global;
 use crate::heap::FunctionMeta;
@@ -50,6 +51,12 @@ pub(crate) struct Spec {
     /// Slots set by the call (parameters, `this`, the function itself) that
     /// closures capture: their values move into cells on entry.
     pub(crate) boxed: Vec<usize>,
+    /// Whether the last parameter receives the extra arguments as an array.
+    pub(crate) rest: bool,
+    /// A derived constructor: called with `new.target` as `this`, which it
+    /// puts in `new_target_local`, while its `this` waits for `super()`.
+    pub(crate) derived: bool,
+    pub(crate) new_target_local: Option<usize>,
     pub(crate) body: Vec<Stmt>,
 }
 
@@ -75,6 +82,11 @@ impl Spec {
                         | ExprKind::CallValue { .. }
                         | ExprKind::CallMethod { .. }
                         | ExprKind::New { .. }
+                        | ExprKind::Class(_)
+                        | ExprKind::SuperCall { .. }
+                        | ExprKind::SuperMember { .. }
+                        | ExprKind::InitFields { .. }
+                        | ExprKind::DefineField { .. }
                 );
             });
         });
@@ -428,6 +440,70 @@ pub(crate) enum ExprKind {
         args: Vec<Expr>,
         text: Arc<str>,
     },
+    Class(Box<ClassIr>),
+    /// `super(args)`: constructs the parent with `new.target`, binds the
+    /// cell of `this` in slot `this`, then runs the instance fields.
+    SuperCall {
+        args: Vec<Expr>,
+        spread: Option<Box<Expr>>,
+        this: usize,
+        new_target: Box<Expr>,
+        fields: Box<Expr>,
+    },
+    /// `super.key`, or `super.key(args)`: looks from the parent of the
+    /// class's prototype, or of the class when static.
+    SuperMember {
+        class: Box<Expr>,
+        is_static: bool,
+        key: PropKey,
+        this: Box<Expr>,
+        call: Option<(Vec<Expr>, Arc<str>)>,
+    },
+    /// Runs the instance fields function, if any, on `this`.
+    InitFields {
+        fields: Box<Expr>,
+        this: Box<Expr>,
+    },
+    /// Defines an own data property of `this`.
+    DefineField {
+        key: Arc<str>,
+        value: Box<Expr>,
+        this: Box<Expr>,
+    },
+}
+
+/// A class, as its evaluation builds it.
+#[derive(Debug)]
+pub(crate) struct ClassIr {
+    /// The captured slots of the class body, which get cells first.
+    pub(crate) enter: Vec<usize>,
+    pub(crate) extends: Option<Expr>,
+    /// The closure of the constructor, which becomes the class.
+    pub(crate) constructor: Expr,
+    pub(crate) members: Vec<ClassMemberIr>,
+    /// The bindings that receive the class: its name and the hidden one.
+    pub(crate) bindings: Vec<InitTarget>,
+    /// The binding of the instance fields function, `undefined` without
+    /// fields.
+    pub(crate) fields_binding: InitTarget,
+    pub(crate) fields: Option<Expr>,
+    pub(crate) static_fields: Option<Expr>,
+}
+
+/// A method or accessor, defined on the prototype or the class.
+#[derive(Debug)]
+pub(crate) struct ClassMemberIr {
+    pub(crate) key: Arc<str>,
+    pub(crate) is_static: bool,
+    pub(crate) kind: PropKind,
+    pub(crate) value: Expr,
+}
+
+/// A slot a class initialises: a plain slot, or one holding a cell.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum InitTarget {
+    Local(usize),
+    Cell(usize),
 }
 
 /// The key of a property access.
@@ -480,6 +556,63 @@ impl Expr {
                 for arg in args {
                     f(arg);
                 }
+            }
+            ExprKind::Class(class) => {
+                if let Some(extends) = &class.extends {
+                    f(extends);
+                }
+                f(&class.constructor);
+                for member in &class.members {
+                    f(&member.value);
+                }
+                if let Some(fields) = &class.fields {
+                    f(fields);
+                }
+                if let Some(fields) = &class.static_fields {
+                    f(fields);
+                }
+            }
+            ExprKind::SuperCall {
+                args,
+                spread,
+                new_target,
+                fields,
+                ..
+            } => {
+                for arg in args {
+                    f(arg);
+                }
+                if let Some(spread) = spread {
+                    f(spread);
+                }
+                f(new_target);
+                f(fields);
+            }
+            ExprKind::SuperMember {
+                class,
+                key,
+                this,
+                call,
+                ..
+            } => {
+                f(class);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                f(this);
+                if let Some((args, _)) = call {
+                    for arg in args {
+                        f(arg);
+                    }
+                }
+            }
+            ExprKind::InitFields { fields, this } => {
+                f(fields);
+                f(this);
+            }
+            ExprKind::DefineField { value, this, .. } => {
+                f(value);
+                f(this);
             }
             ExprKind::CallMethod {
                 object, key, args, ..
@@ -593,6 +726,63 @@ impl Expr {
                     f(arg);
                 }
             }
+            ExprKind::Class(class) => {
+                if let Some(extends) = &mut class.extends {
+                    f(extends);
+                }
+                f(&mut class.constructor);
+                for member in &mut class.members {
+                    f(&mut member.value);
+                }
+                if let Some(fields) = &mut class.fields {
+                    f(fields);
+                }
+                if let Some(fields) = &mut class.static_fields {
+                    f(fields);
+                }
+            }
+            ExprKind::SuperCall {
+                args,
+                spread,
+                new_target,
+                fields,
+                ..
+            } => {
+                for arg in args {
+                    f(arg);
+                }
+                if let Some(spread) = spread {
+                    f(spread);
+                }
+                f(new_target);
+                f(fields);
+            }
+            ExprKind::SuperMember {
+                class,
+                key,
+                this,
+                call,
+                ..
+            } => {
+                f(class);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                f(this);
+                if let Some((args, _)) = call {
+                    for arg in args {
+                        f(arg);
+                    }
+                }
+            }
+            ExprKind::InitFields { fields, this } => {
+                f(fields);
+                f(this);
+            }
+            ExprKind::DefineField { value, this, .. } => {
+                f(value);
+                f(this);
+            }
             ExprKind::CallMethod {
                 object, key, args, ..
             } => {
@@ -677,6 +867,11 @@ impl Expr {
                 | ExprKind::CallMethod { .. }
                 | ExprKind::Delete { .. }
                 | ExprKind::New { .. }
+                | ExprKind::Class(_)
+                | ExprKind::SuperCall { .. }
+                | ExprKind::SuperMember { .. }
+                | ExprKind::InitFields { .. }
+                | ExprKind::DefineField { .. }
         )
     }
 }
@@ -889,7 +1084,8 @@ pub(crate) fn function_metas(script: &Script) -> Vec<Arc<FunctionMeta>> {
         .map(|function| {
             Arc::new(FunctionMeta {
                 name: Arc::clone(&function.name),
-                length: u32::try_from(function.params).unwrap_or(u32::MAX),
+                length: u32::try_from(function.params - usize::from(function.rest))
+                    .unwrap_or(u32::MAX),
                 source: Arc::clone(&function.source),
                 kind: function.kind,
             })
@@ -926,6 +1122,9 @@ pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, E
                 this_local: function.this_local,
                 self_local: function.self_local,
                 boxed,
+                rest: function.rest,
+                derived: function.kind == FunctionKind::DerivedConstructor,
+                new_target_local: function.new_target_local,
                 body: lowerer.block(&function.body, true)?,
             })
         })
@@ -1277,6 +1476,63 @@ impl Lowerer<'_> {
         Ok(Expr { kind, ty })
     }
 
+    /// A class: its parts lowered, and where its bindings live.
+    fn class(&self, class: &ast::Class) -> Result<Expr, Error> {
+        let function = &self.script.functions[self.func];
+        let target = |ident: &Ident| match ident.var {
+            Some(Var::Local(local)) if function.captured[local] => Ok(InitTarget::Cell(local)),
+            Some(Var::Local(local)) => Ok(InitTarget::Local(local)),
+            _ => Err(internal("a binding of a class was not resolved")),
+        };
+        let mut bindings = Vec::new();
+        for ident in class.name.iter().chain([&class.class_binding]) {
+            bindings.push(target(ident)?);
+        }
+        let members = class
+            .members
+            .iter()
+            .map(|member| {
+                Ok(ClassMemberIr {
+                    key: Arc::clone(&member.key),
+                    is_static: member.is_static,
+                    kind: member.kind,
+                    value: self.closure(member.func)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let extends = match &class.extends {
+            Some(extends) => Some(self.expr(extends)?),
+            None => None,
+        };
+        let ty = types::reachable(
+            &[extends
+                .as_ref()
+                .map_or(TypeSet::FUNCTION, |extends| extends.ty)],
+            TypeSet::FUNCTION,
+        );
+        Ok(Expr {
+            kind: ExprKind::Class(Box::new(ClassIr {
+                enter: class
+                    .locals
+                    .iter()
+                    .copied()
+                    .filter(|local| function.captured[*local])
+                    .collect(),
+                extends,
+                constructor: self.closure(class.constructor)?,
+                members,
+                bindings,
+                fields_binding: target(&class.fields_binding)?,
+                fields: class.fields.map(|func| self.closure(func)).transpose()?,
+                static_fields: class
+                    .static_fields
+                    .map(|func| self.closure(func))
+                    .transpose()?,
+            })),
+            ty,
+        })
+    }
+
     fn args(&self, args: &[ast::Expr]) -> Result<Vec<Expr>, Error> {
         args.iter().map(|arg| self.expr(arg)).collect()
     }
@@ -1381,6 +1637,75 @@ impl Lowerer<'_> {
                     },
                 }
             }
+            ast::Expr::Class(class) => self.class(class)?,
+            ast::Expr::SuperCall {
+                args,
+                spread,
+                this,
+                new_target,
+                fields,
+            } => {
+                let ast::Expr::This {
+                    var: Some(Var::Local(this)),
+                    ..
+                } = **this
+                else {
+                    return Err(internal("`super()` outside its constructor"));
+                };
+                let Some(new_target) = new_target.var else {
+                    return Err(internal("`new.target` was not resolved"));
+                };
+                Expr {
+                    kind: ExprKind::SuperCall {
+                        args: self.args(args)?,
+                        spread: match spread {
+                            Some(spread) => Some(Box::new(self.expr(spread)?)),
+                            None => None,
+                        },
+                        this,
+                        new_target: Box::new(self.read(new_target)),
+                        fields: Box::new(self.expr(fields)?),
+                    },
+                    ty: TypeSet::OBJECT.union(TypeSet::FUNCTION),
+                }
+            }
+            ast::Expr::SuperMember {
+                key,
+                call,
+                this,
+                class,
+                is_static,
+            } => {
+                let (key, _) = self.key(key)?;
+                Expr {
+                    kind: ExprKind::SuperMember {
+                        class: Box::new(self.expr(class)?),
+                        is_static: *is_static,
+                        key,
+                        this: Box::new(self.expr(this)?),
+                        call: match call {
+                            Some((args, text)) => Some((self.args(args)?, Arc::clone(text))),
+                            None => None,
+                        },
+                    },
+                    ty: TypeSet::ANY,
+                }
+            }
+            ast::Expr::InitFields { fields, this } => Expr {
+                kind: ExprKind::InitFields {
+                    fields: Box::new(self.expr(fields)?),
+                    this: Box::new(self.expr(this)?),
+                },
+                ty: TypeSet::UNDEFINED,
+            },
+            ast::Expr::DefineField { key, value, this } => Expr {
+                kind: ExprKind::DefineField {
+                    key: Arc::clone(key),
+                    value: Box::new(self.expr(value)?),
+                    this: Box::new(self.expr(this)?),
+                },
+                ty: TypeSet::UNDEFINED,
+            },
             ast::Expr::Delete {
                 object,
                 key,

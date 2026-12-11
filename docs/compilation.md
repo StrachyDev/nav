@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof` ; reste : classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste ; reste : déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -1160,6 +1160,59 @@ attrapent et sortent des blocs par tous les sauts
 identiques à Node.js ; des tests de fuite pour les cycles lancés, attrapés,
 tenus par `finally` ou remplacés. Les bancs ne bougent pas.
 
+### M6i — classes (étape 4e)
+
+D'abord le protocole de construction, refait comme dans la spécification :
+`new` transmet `new.target`, la fonction sur laquelle il a été appelé, à
+travers les fonctions liées et jusqu'au constructeur le plus haut, qui
+alloue l'objet à partir de `new.target.prototype`. C'est ce qui fait qu'une
+classe qui étend `Error` produit une vraie erreur (`[object Error]`, pile)
+dont le prototype est celui de la sous-classe.
+
+- `class`, en déclaration (comme `let`, zone morte comprise) et en
+  expression, nommée ou non (le nom est déduit de la variable) ; le corps
+  est en mode strict. Le nom intérieur à la classe est une constante.
+- constructeur, méthodes, accesseurs, membres statiques : non énumérables,
+  `prototype` non modifiable, `constructor` sur le prototype ; appeler une
+  classe sans `new` lève l'erreur de V8.
+- `extends` : une classe, une fonction, `null`, `Error` et ses sortes,
+  `Object` ; la classe hérite aussi des membres statiques. Les messages de V8
+  pour une valeur qui n'est pas un constructeur, ou dont le `prototype` n'est
+  pas un objet.
+- constructeur dérivé : `this` est dans une cellule vide jusqu'au retour de
+  `super()`, et le lire avant lève l'erreur de V8 ; un second `super()`, un
+  retour primitif ou l'absence de `super()` lèvent les erreurs de V8. Le
+  constructeur par défaut transmet tous ses arguments, par un paramètre de
+  reste interne.
+- `super.x` et `super.m()` dans les méthodes, accesseurs, constructeurs,
+  champs et membres statiques, y compris depuis une fonction fléchée : la
+  recherche part du parent de l'objet « maison » (le prototype, ou la classe
+  pour un membre statique), avec `this` comme receveur. L'objet maison est
+  retrouvé par une liaison cachée de la portée de la classe, capturée comme
+  une variable ordinaire : aucun champ en plus sur les objets.
+- champs publics, d'instance et statiques, avec ou sans valeur : une fonction
+  cachée par classe les définit sur `this`, avant le corps d'une classe de
+  base et juste après le retour de `super()` pour une classe dérivée ; les
+  fonctions fléchées des champs voient le `this` de l'instance.
+- paramètres de reste (`...r`), nécessaires au constructeur par défaut et
+  donc faits dès maintenant ; une fonction qui en a n'est pas appelée
+  directement mais par sa spécialisation générique.
+- `console.log` : `[class A]`, `[class B extends A]`, `[class (anonymous)]`,
+  `A { x: 1 }` ; `getOwnPropertyNames` d'une classe.
+
+Refusé : champs et méthodes privés (`#x`), blocs `static`, noms calculés,
+`super` dans une méthode de littéral objet, `super()` dans une fonction
+fléchée, `new.target` écrit dans le code, étendre `Array`, `Function`,
+`String`, `Number` ou `Boolean`, et, comme avant, convertir un objet dont la
+classe définit `toString` : cette dernière limite est désormais la plus
+visible, et sera levée dans une sous-étape à part avant l'étape 6.
+
+Vérification : 231 cas calculés par Node.js (`tests/data/gen-classes.js`) ;
+200 hiérarchies de classes aléatoires dans le dépôt
+(`gen-class-programs.js`) et 3 000 de plus hors du dépôt, identiques à
+Node.js ; tests de fuite (cycles entre classe et prototype, exceptions avant
+`super()` et dans un champ, erreurs de sous-classe non attrapées).
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1196,7 +1249,8 @@ tenus par `finally` ou remplacés. Les bancs ne bougent pas.
 | 2026-12-11 | `e791d60` | M6g (4b) | Accès aux propriétés par une seule fonction qui reçoit l'interprète | aucun changement de comportement, cinq comparaisons à Node.js identiques |
 | 2026-12-11 | `6ce256a` | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
 | 2026-12-11 | `1d43c58` | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
-| 2026-12-11 | — | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
+| 2026-12-11 | `8c19387` | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
+| 2026-12-11 | — | M6i (4e) | Classes, `extends`, `super`, champs, membres statiques, paramètres de reste, `new.target` transmis | 231 cas et 3 200 hiérarchies aléatoires identiques à Node.js |
 
 ## 8. Questions ouvertes
 

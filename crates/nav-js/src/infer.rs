@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::ast::{Expr, FuncId, Key, SCRIPT, Script, Stmt, Var, completes};
+use crate::ast::{Expr, FuncId, FunctionKind, Key, SCRIPT, Script, Stmt, Var, completes};
 use crate::types::{self, TypeSet};
 
 pub(crate) type SpecId = usize;
@@ -104,6 +104,11 @@ fn initial_locals(script: &Script, key: &SpecKey) -> Vec<TypeSet> {
         locals[local] = TypeSet::ANY;
     }
     if let Some(local) = function.self_local
+        && !function.captured[local]
+    {
+        locals[local] = TypeSet::FUNCTION;
+    }
+    if let Some(local) = function.new_target_local
         && !function.captured[local]
     {
         locals[local] = TypeSet::FUNCTION;
@@ -196,6 +201,10 @@ impl Analysis {
         }
         if completes(&function.body) {
             ret = ret.union(TypeSet::UNDEFINED);
+        }
+        // A derived constructor returns the object `super()` gave `this`.
+        if function.kind == FunctionKind::DerivedConstructor {
+            ret = ret.union(TypeSet::OBJECT.union(TypeSet::FUNCTION));
         }
         self.specs[id].locals = locals;
         if ret != self.specs[id].ret {
@@ -394,6 +403,59 @@ impl Typer<'_> {
                     &[types::call_result(callee, &args)],
                     TypeSet::OBJECT.union(TypeSet::FUNCTION),
                 )
+            }
+            Expr::Class(class) => {
+                let extends = class
+                    .extends
+                    .as_ref()
+                    .map_or(TypeSet::FUNCTION, |extends| self.expr(extends));
+                let members = class.members.iter().map(|member| member.func);
+                let fields = [class.fields, class.static_fields].into_iter().flatten();
+                for func in members.chain(fields).chain([class.constructor]) {
+                    self.function_value(func);
+                }
+                for var in class
+                    .name
+                    .iter()
+                    .chain([&class.class_binding])
+                    .filter_map(|ident| ident.var)
+                {
+                    self.assign(var, TypeSet::FUNCTION);
+                }
+                if let Some(var) = class.fields_binding.var {
+                    self.assign(var, TypeSet::FUNCTION.union(TypeSet::UNDEFINED));
+                }
+                types::reachable(&[extends], TypeSet::FUNCTION)
+            }
+            Expr::SuperCall {
+                args,
+                spread,
+                fields,
+                ..
+            } => {
+                let mut operands: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+                if let Some(spread) = spread {
+                    operands.push(self.expr(spread));
+                }
+                operands.push(self.expr(fields));
+                types::reachable(&operands, TypeSet::OBJECT.union(TypeSet::FUNCTION))
+            }
+            Expr::SuperMember {
+                key, call, class, ..
+            } => {
+                let mut operands = vec![self.expr(class), self.key(key)];
+                if let Some((args, _)) = call {
+                    operands.extend(args.iter().map(|arg| self.expr(arg)));
+                }
+                types::reachable(&operands, TypeSet::ANY)
+            }
+            Expr::InitFields { fields, .. } => {
+                let fields = self.expr(fields);
+                types::reachable(&[fields], TypeSet::UNDEFINED)
+            }
+            Expr::DefineField { value, .. } => {
+                let value = self.expr(value);
+                types::reachable(&[value], TypeSet::UNDEFINED)
             }
             Expr::Global(global) => {
                 if global.is_namespace() {

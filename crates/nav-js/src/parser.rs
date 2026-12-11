@@ -15,8 +15,9 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    ArithOp, BinaryOp, Cases, CompareOp, Expr, FuncId, Function, FunctionKind, Ident, Key,
-    LogicalOp, PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
+    ArithOp, BinaryOp, CLASS_BINDING, Cases, Class, ClassMember, CompareOp, Expr, FIELDS_BINDING,
+    FuncId, Function, FunctionKind, Home, Ident, Key, LogicalOp, NEW_TARGET, PropDef, PropKind,
+    SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::lexer::{Lexed, Token, tokenize};
 use crate::number::number_to_string;
@@ -238,6 +239,8 @@ fn matching_parens(tokens: &[Lexed]) -> Vec<Option<usize>> {
 
 /// Parameter names with their offsets.
 type Params = Vec<(Arc<str>, usize)>;
+/// Parameters, and whether the last one is `...rest`.
+type ParamList = (Params, bool);
 
 /// How the key of a literal's property was written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -456,7 +459,34 @@ fn new_function(
         strict,
         source,
         body,
+        rest: false,
+        home: None,
+        new_target_local: None,
     }
+}
+
+/// `this`, as the parser writes it in code it adds to a class.
+fn this_at(offset: usize) -> Expr {
+    Expr::This {
+        offset,
+        var: None,
+        strict: true,
+    }
+}
+
+/// A class's field initialisers as the body of the function that runs
+/// them: each defines a property of `this`.
+fn field_body(fields: Vec<(Arc<str>, Option<Expr>, usize)>) -> Vec<Stmt> {
+    fields
+        .into_iter()
+        .map(|(key, value, offset)| {
+            Stmt::Expr(Expr::DefineField {
+                key,
+                value: Box::new(value.unwrap_or(Expr::Literal(Value::Undefined))),
+                this: Box::new(this_at(offset)),
+            })
+        })
+        .collect()
 }
 
 impl Parser<'_> {
@@ -594,6 +624,14 @@ impl Parser<'_> {
     /// Gives an anonymous function the name of what it is assigned to when
     /// it is created, as `NamedEvaluation` does.
     fn name_function(&mut self, value: &Expr, name: &Arc<str>) {
+        if let Expr::Class(class) = value
+            && class.name.is_none()
+            && let Some(Some(function)) = self.functions.get_mut(class.constructor)
+            && function.name.is_empty()
+        {
+            function.name = Arc::clone(name);
+            return;
+        }
         if let Expr::Function(id) = value
             && let Some(Some(function)) = self.functions.get_mut(*id)
             && function.name.is_empty()
@@ -632,6 +670,9 @@ impl Parser<'_> {
             strict: self.context.strict,
             source,
             body,
+            rest: false,
+            home: None,
+            new_target_local: None,
         });
         let functions = self
             .functions
@@ -706,13 +747,15 @@ impl Parser<'_> {
         let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
         let result = self.function_parts();
         self.context = outer;
-        let (param_names, body, strict) = result?;
+        let ((param_names, rest), body, strict) = result?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
-        self.functions[id] = Some(new_function(name, kind, param_names, body, strict, source));
+        let mut function = new_function(name, kind, param_names, body, strict, source);
+        function.rest = rest;
+        self.functions[id] = Some(function);
         Ok(id)
     }
 
-    fn function_parts(&mut self) -> Result<(Params, Vec<Stmt>, bool), Error> {
+    fn function_parts(&mut self) -> Result<(ParamList, Vec<Stmt>, bool), Error> {
         let params = self.parameters()?;
         self.expect_punct("{")?;
         self.context.strict = self.directives();
@@ -720,12 +763,32 @@ impl Parser<'_> {
         Ok((params, body, self.context.strict))
     }
 
-    /// The parameters after `(`, through `)`.
-    fn parameters(&mut self) -> Result<Params, Error> {
+    /// The parameters after `(`, through `)`, and whether the last one is
+    /// `...rest`.
+    fn parameters(&mut self) -> Result<ParamList, Error> {
         let mut params: Params = Vec::new();
         while !self.eat_punct(")") {
-            if self.is_punct("...") {
-                return Err(self.unsupported("rest parameters are not supported"));
+            if self.eat_punct("...") {
+                if self.is_punct("[") || self.is_punct("{") {
+                    return Err(self.unsupported("destructuring parameters are not supported"));
+                }
+                let (name, offset) = self.binding_name()?;
+                if self.is_punct("=") {
+                    return Err(self.syntax("Rest parameter may not have a default initializer"));
+                }
+                if !self.is_punct(")") {
+                    return Err(self.syntax("Rest parameter must be last formal parameter"));
+                }
+                self.advance();
+                if params.iter().any(|(other, _)| *other == name) {
+                    return Err(self.error_at(
+                        ErrorKind::Unsupported,
+                        format!("parameter `{name}` is declared twice"),
+                        offset,
+                    ));
+                }
+                params.push((name, offset));
+                return Ok((params, true));
             }
             if self.is_punct("[") || self.is_punct("{") {
                 return Err(self.unsupported("destructuring parameters are not supported"));
@@ -747,17 +810,17 @@ impl Parser<'_> {
                 break;
             }
         }
-        Ok(params)
+        Ok((params, false))
     }
 
     /// `(a, b) => body` or `a => body`, from its first token.
     fn arrow_function(&mut self) -> Result<Expr, Error> {
         let start = self.offset();
-        let params = if self.eat_punct("(") {
+        let (params, rest) = if self.eat_punct("(") {
             self.parameters()?
         } else {
             let param = self.binding_name()?;
-            vec![param]
+            (vec![param], false)
         };
         if self.newline_before() {
             return Err(self.syntax("a line break cannot come before `=>`"));
@@ -771,14 +834,16 @@ impl Parser<'_> {
         self.context = outer;
         let (body, strict) = result?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
-        self.functions[id] = Some(new_function(
+        let mut function = new_function(
             Arc::from(""),
             FunctionKind::Arrow,
             params,
             body,
             strict,
             source,
-        ));
+        );
+        function.rest = rest;
+        self.functions[id] = Some(function);
         Ok(Expr::Function(id))
     }
 
@@ -866,7 +931,8 @@ impl Parser<'_> {
             }
             Some("throw") => self.throw_statement(),
             Some("try") => self.try_statement(),
-            Some(word @ ("class" | "import" | "export" | "with" | "debugger")) => {
+            Some("class") => self.class_declaration(),
+            Some(word @ ("import" | "export" | "with" | "debugger")) => {
                 Err(self.unsupported(format!("`{word}` statements are not supported yet")))
             }
             _ => self.expression_statement(),
@@ -1213,6 +1279,275 @@ impl Parser<'_> {
         Ok(Stmt::Return(value))
     }
 
+    /// `class Name ... {}` as a statement: a `let` of the class.
+    fn class_declaration(&mut self) -> Result<Stmt, Error> {
+        let start = self.offset();
+        self.advance();
+        let (name, offset) = self.binding_name()?;
+        let class = self.class_rest(Some(Ident::new(Arc::clone(&name), offset)), start)?;
+        Ok(Stmt::Declare {
+            target: Ident::new(name, offset),
+            constant: false,
+            init: Some(class),
+        })
+    }
+
+    /// The rest of a class after its name: its code is strict.
+    fn class_rest(&mut self, name: Option<Ident>, start: usize) -> Result<Expr, Error> {
+        let strict = std::mem::replace(&mut self.context.strict, true);
+        let result = self.class_parts(name, start);
+        self.context.strict = strict;
+        result
+    }
+
+    fn class_parts(&mut self, name: Option<Ident>, start: usize) -> Result<Expr, Error> {
+        let extends = if self.is_word("extends") {
+            self.advance();
+            Some(self.postfix()?)
+        } else {
+            None
+        };
+        self.expect_punct("{")?;
+        let class_name: Arc<str> = name
+            .as_ref()
+            .map_or_else(|| Arc::from(""), |name| Arc::clone(&name.name));
+        let mut constructor = None;
+        let mut members = Vec::new();
+        let mut fields = Vec::new();
+        let mut static_fields = Vec::new();
+        while !self.eat_punct("}") {
+            if self.eat_punct(";") {
+                continue;
+            }
+            let offset = self.offset();
+            let ends_name = |parser: &Self, at: usize| {
+                matches!(parser.punct_at(at), Some("(" | "=" | ";" | "}"))
+            };
+            let mut is_static = false;
+            if self.is_word("static") && !ends_name(self, self.pos + 1) {
+                if self.punct_at(self.pos + 1) == Some("{") {
+                    return Err(self.unsupported("static blocks are not supported yet"));
+                }
+                self.advance();
+                is_static = true;
+            }
+            if self.is_punct("*") {
+                return Err(self.unsupported("generator methods are not supported"));
+            }
+            if self.is_punct("#") || self.punct_at(self.pos + 1) == Some("#") {
+                return Err(self.unsupported("private class members are not supported yet"));
+            }
+            let accessor = match self.token() {
+                Token::Ident(word)
+                    if matches!(&**word, "get" | "set") && !ends_name(self, self.pos + 1) =>
+                {
+                    Some(if &**word == "get" {
+                        PropKind::Getter
+                    } else {
+                        PropKind::Setter
+                    })
+                }
+                Token::Ident(word) if &**word == "async" && !ends_name(self, self.pos + 1) => {
+                    return Err(self.unsupported("async methods are not supported yet"));
+                }
+                _ => None,
+            };
+            if accessor.is_some() {
+                self.advance();
+            }
+            let (key, _) = self.property_name()?;
+            let Key::Static(key) = key else {
+                return Err(self.error_at(
+                    ErrorKind::Unsupported,
+                    "computed names of class members are not supported yet",
+                    offset,
+                ));
+            };
+            if is_static && &*key == "prototype" {
+                return Err(self.error_at(
+                    ErrorKind::Syntax,
+                    "Classes may not have a static property named 'prototype'",
+                    offset,
+                ));
+            }
+            if !self.is_punct("(") {
+                if accessor.is_some() {
+                    return Err(self.syntax(format!("expected `(`, found {}", self.describe())));
+                }
+                if &*key == "constructor" {
+                    return Err(self.error_at(
+                        ErrorKind::Syntax,
+                        "Classes may not have a field named 'constructor'",
+                        offset,
+                    ));
+                }
+                let value = if self.eat_punct("=") {
+                    let no_in = std::mem::replace(&mut self.no_in, false);
+                    let value = self.assignment();
+                    self.no_in = no_in;
+                    let value = value?;
+                    self.name_function(&value, &key);
+                    Some(value)
+                } else {
+                    None
+                };
+                if !self.eat_punct(";") && !self.is_punct("}") && !self.newline_before() {
+                    return Err(self.syntax(format!("Unexpected token {}", self.describe())));
+                }
+                if is_static {
+                    static_fields.push((key, value, offset));
+                } else {
+                    fields.push((key, value, offset));
+                }
+                continue;
+            }
+            if !is_static && &*key == "constructor" {
+                if accessor.is_some() {
+                    return Err(self.error_at(
+                        ErrorKind::Syntax,
+                        "Class constructor may not be an accessor",
+                        offset,
+                    ));
+                }
+                if constructor.is_some() {
+                    return Err(self.error_at(
+                        ErrorKind::Syntax,
+                        "A class may only have one constructor",
+                        offset,
+                    ));
+                }
+                let kind = if extends.is_some() {
+                    FunctionKind::DerivedConstructor
+                } else {
+                    FunctionKind::BaseConstructor
+                };
+                constructor = Some(self.function_rest(Arc::clone(&class_name), kind, offset)?);
+                continue;
+            }
+            let kind = accessor.unwrap_or(PropKind::Data);
+            let name: Arc<str> = match kind {
+                PropKind::Getter => Arc::from(format!("get {key}")),
+                PropKind::Setter => Arc::from(format!("set {key}")),
+                _ => Arc::clone(&key),
+            };
+            let func = self.function_rest(name, FunctionKind::Method, offset)?;
+            let params = self.functions[func]
+                .as_ref()
+                .map_or(0, |function| function.params);
+            if kind == PropKind::Getter && params != 0 {
+                return Err(self.error_at(
+                    ErrorKind::Syntax,
+                    "Getter must not have any formal parameters.",
+                    offset,
+                ));
+            }
+            if kind == PropKind::Setter && params != 1 {
+                return Err(self.error_at(
+                    ErrorKind::Syntax,
+                    "Setter must have exactly one formal parameter.",
+                    offset,
+                ));
+            }
+            if let Some(Some(function)) = self.functions.get_mut(func) {
+                function.home = Some(if is_static {
+                    Home::Static
+                } else {
+                    Home::Instance
+                });
+            }
+            members.push(ClassMember {
+                key,
+                is_static,
+                kind,
+                func,
+            });
+        }
+        let source: Arc<str> = Arc::from(&self.source[start..self.previous_end()]);
+        let derived = extends.is_some();
+        let constructor = match constructor {
+            Some(func) => func,
+            None => {
+                // `constructor(...args) { super(...args); }` when derived.
+                let (params, body, rest) = if derived {
+                    let call = Expr::SuperCall {
+                        args: Vec::new(),
+                        spread: Some(Box::new(Expr::Name(Ident::new(Arc::from("%args"), start)))),
+                        this: Box::new(this_at(start)),
+                        new_target: Ident::new(Arc::from(NEW_TARGET), start),
+                        fields: Box::new(Expr::Name(Ident::new(Arc::from(FIELDS_BINDING), start))),
+                    };
+                    (
+                        vec![(Arc::from("%args"), start)],
+                        vec![Stmt::Expr(call)],
+                        true,
+                    )
+                } else {
+                    (Vec::new(), Vec::new(), false)
+                };
+                let kind = if derived {
+                    FunctionKind::DerivedConstructor
+                } else {
+                    FunctionKind::BaseConstructor
+                };
+                let mut function = new_function(
+                    Arc::clone(&class_name),
+                    kind,
+                    params,
+                    body,
+                    true,
+                    Arc::clone(&source),
+                );
+                function.rest = rest;
+                self.functions.push(Some(function));
+                self.functions.len() - 1
+            }
+        };
+        if let Some(Some(function)) = self.functions.get_mut(constructor) {
+            // The constructor is the class: its text is the class's.
+            function.source = Arc::clone(&source);
+            function.home = Some(Home::Instance);
+            if !derived {
+                // A base class defines its fields before its constructor runs.
+                function.body.insert(
+                    0,
+                    Stmt::Expr(Expr::InitFields {
+                        fields: Box::new(Expr::Name(Ident::new(Arc::from(FIELDS_BINDING), start))),
+                        this: Box::new(this_at(start)),
+                    }),
+                );
+            }
+        }
+        let mut field_function = |fields: Vec<(Arc<str>, Option<Expr>, usize)>, home: Home| {
+            if fields.is_empty() {
+                return None;
+            }
+            let mut function = new_function(
+                Arc::from(""),
+                FunctionKind::Method,
+                Vec::new(),
+                field_body(fields),
+                true,
+                Arc::from(""),
+            );
+            function.home = Some(home);
+            self.functions.push(Some(function));
+            Some(self.functions.len() - 1)
+        };
+        let fields = field_function(fields, Home::Instance);
+        let static_fields = field_function(static_fields, Home::Static);
+        Ok(Expr::Class(Box::new(Class {
+            name,
+            extends,
+            constructor,
+            members,
+            fields,
+            static_fields,
+            class_binding: Ident::new(Arc::from(CLASS_BINDING), start),
+            fields_binding: Ident::new(Arc::from(FIELDS_BINDING), start),
+            locals: Vec::new(),
+        })))
+    }
+
     fn throw_statement(&mut self) -> Result<Stmt, Error> {
         self.advance();
         if self.newline_before() {
@@ -1395,6 +1730,11 @@ impl Parser<'_> {
             return Ok(expression);
         };
         let punct = *punct;
+        if matches!(expression, Expr::SuperMember { .. })
+            && (assignment_operator(punct).is_some() || logical_assignment(punct).is_some())
+        {
+            return Err(self.unsupported("assigning a `super` property is not supported yet"));
+        }
         if let Some(op) = assignment_operator(punct) {
             let Expr::Member { object, key } = expression else {
                 return Err(self.syntax("Invalid left-hand side in assignment"));
@@ -1709,6 +2049,11 @@ impl Parser<'_> {
                     "Delete of an unqualified identifier in strict mode.",
                     offset,
                 )),
+                Expr::SuperMember { .. } => Err(self.error_at(
+                    ErrorKind::Unsupported,
+                    "`delete` of a `super` property is not supported",
+                    offset,
+                )),
                 _ => Err(self.error_at(
                     ErrorKind::Unsupported,
                     "`delete` of something other than a property is not supported",
@@ -1955,6 +2300,9 @@ impl Parser<'_> {
         prefix: bool,
         offset: usize,
     ) -> Result<Expr, Error> {
+        if matches!(target, Expr::SuperMember { .. }) {
+            return Err(self.unsupported("updating a `super` property is not supported yet"));
+        }
         match target {
             Expr::Name(target) => {
                 if PROTECTED.contains(&&*target.name) {
@@ -2256,7 +2604,19 @@ impl Parser<'_> {
                 {
                     Err(self.unsupported("async functions are not supported yet"))
                 }
-                "class" | "super" | "import" | "yield" | "await" | "delete" | "void" => {
+                "class" => {
+                    self.advance();
+                    let name = match self.token() {
+                        Token::Ident(word) if !matches!(&**word, "extends") => {
+                            let (name, offset) = self.binding_name()?;
+                            Some(Ident::new(name, offset))
+                        }
+                        _ => None,
+                    };
+                    self.class_rest(name, offset)
+                }
+                "super" => self.super_expression(offset),
+                "import" | "yield" | "await" | "delete" | "void" => {
                     Err(self.unsupported(format!("`{word}` is not supported yet")))
                 }
                 _ if RESERVED.contains(&&*word) => {
@@ -2271,6 +2631,60 @@ impl Parser<'_> {
                 }
             },
         }
+    }
+
+    /// `super(args)`, `super.key`, `super[key]` and their calls. Where
+    /// `super` may appear is checked by the resolver.
+    fn super_expression(&mut self, offset: usize) -> Result<Expr, Error> {
+        self.advance();
+        if self.eat_punct("(") {
+            let args = self.arguments()?;
+            return Ok(Expr::SuperCall {
+                args,
+                spread: None,
+                this: Box::new(this_at(offset)),
+                new_target: Ident::new(Arc::from(NEW_TARGET), offset),
+                fields: Box::new(Expr::Name(Ident::new(Arc::from(FIELDS_BINDING), offset))),
+            });
+        }
+        let (key, text) = if self.eat_punct(".") {
+            let Token::Ident(name) = self.token() else {
+                return Err(self.syntax(format!(
+                    "expected a property name after `.`, found {}",
+                    self.describe()
+                )));
+            };
+            let name: Arc<str> = Arc::from(&**name);
+            self.advance();
+            let text = format!("(intermediate value).{name}");
+            (Key::Static(name), text)
+        } else if self.eat_punct("[") {
+            let no_in = std::mem::replace(&mut self.no_in, false);
+            let key = self.expression();
+            self.no_in = no_in;
+            let key = key?;
+            self.expect_punct("]")?;
+            let text = format!("(intermediate value)[{}]", callee_text(&key));
+            (Key::Computed(Box::new(key)), text)
+        } else {
+            return Err(self.error_at(
+                ErrorKind::Syntax,
+                "'super' keyword unexpected here",
+                offset,
+            ));
+        };
+        let call = if self.eat_punct("(") {
+            Some((self.arguments()?, Arc::from(text)))
+        } else {
+            None
+        };
+        Ok(Expr::SuperMember {
+            key,
+            call,
+            this: Box::new(this_at(offset)),
+            class: Box::new(Expr::Name(Ident::new(Arc::from(CLASS_BINDING), offset))),
+            is_static: false,
+        })
     }
 
     /// A template literal: its text and the strings of its substitutions,

@@ -41,8 +41,38 @@ pub(crate) enum FunctionKind {
     Expression,
     /// `(a) => a`: no `this` of its own.
     Arrow,
-    /// `{m() {}}`.
+    /// `{m() {}}`, a method of a class, or the function that runs the
+    /// field initialisers of a class.
     Method,
+    /// The constructor of a class without `extends`.
+    BaseConstructor,
+    /// The constructor of a class with `extends`: `this` exists once
+    /// `super()` returns.
+    DerivedConstructor,
+}
+
+impl FunctionKind {
+    /// Whether `new` may call a function of this kind.
+    pub(crate) fn is_constructor(self) -> bool {
+        matches!(
+            self,
+            Self::Declaration | Self::Expression | Self::BaseConstructor | Self::DerivedConstructor
+        )
+    }
+
+    /// Whether the function is the constructor of a class, which only `new`
+    /// may call.
+    pub(crate) fn is_class(self) -> bool {
+        matches!(self, Self::BaseConstructor | Self::DerivedConstructor)
+    }
+}
+
+/// Where `super.x` starts looking in a function of a class body: at the
+/// parent of the prototype, or of the class itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    Instance,
+    Static,
 }
 
 #[derive(Debug)]
@@ -82,7 +112,52 @@ pub(crate) struct Function {
     /// returns.
     pub(crate) source: Arc<str>,
     pub(crate) body: Vec<Stmt>,
+    /// Whether the last parameter is `...rest`, which receives the extra
+    /// arguments as an array.
+    pub(crate) rest: bool,
+    /// For a function of a class body, where `super.x` looks.
+    pub(crate) home: Option<Home>,
+    /// For a derived constructor, the slot that receives `new.target`.
+    pub(crate) new_target_local: Option<LocalId>,
 }
+
+/// A class: its constructor, its methods and accessors, and the functions
+/// that run its field initialisers.
+#[derive(Debug)]
+pub(crate) struct Class {
+    /// The name bound inside the class body.
+    pub(crate) name: Option<Ident>,
+    pub(crate) extends: Option<Expr>,
+    pub(crate) constructor: FuncId,
+    pub(crate) members: Vec<ClassMember>,
+    /// The function that defines the instance fields on `this`.
+    pub(crate) fields: Option<FuncId>,
+    /// The function that defines the static fields on the class.
+    pub(crate) static_fields: Option<FuncId>,
+    /// The hidden bindings of the class body: the class itself, which
+    /// `super` starts from, and the instance fields function.
+    pub(crate) class_binding: Ident,
+    pub(crate) fields_binding: Ident,
+    /// The slots of the class body's bindings, set by the resolver.
+    pub(crate) locals: Vec<LocalId>,
+}
+
+/// A method or accessor of a class.
+#[derive(Debug)]
+pub(crate) struct ClassMember {
+    pub(crate) key: Arc<str>,
+    pub(crate) is_static: bool,
+    /// `Data` for a method.
+    pub(crate) kind: PropKind,
+    pub(crate) func: FuncId,
+}
+
+/// The name of the hidden binding of a class body that holds the class.
+pub(crate) const CLASS_BINDING: &str = "%class";
+/// The name of the hidden binding that holds the instance fields function.
+pub(crate) const FIELDS_BINDING: &str = "%fields";
+/// The name of the hidden slot of a derived constructor for `new.target`.
+pub(crate) const NEW_TARGET: &str = "%newtarget";
 
 /// A variable of an enclosing function that a closure uses.
 #[derive(Clone, Debug)]
@@ -233,6 +308,36 @@ pub(crate) enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
         text: Arc<str>,
+    },
+    Class(Box<Class>),
+    /// `super(args)`, in a derived constructor; `spread` is an array whose
+    /// elements follow `args`. Binds `this`, then runs the instance fields.
+    SuperCall {
+        args: Vec<Expr>,
+        spread: Option<Box<Expr>>,
+        this: Box<Expr>,
+        new_target: Ident,
+        fields: Box<Expr>,
+    },
+    /// `super.key`, or `super.key(args)` with `call`: looks from the parent
+    /// of the home object, with `this` as the receiver.
+    SuperMember {
+        key: Key,
+        call: Option<(Vec<Expr>, Arc<str>)>,
+        this: Box<Expr>,
+        class: Box<Expr>,
+        is_static: bool,
+    },
+    /// Runs the instance fields function, if the class has one, on `this`.
+    InitFields {
+        fields: Box<Expr>,
+        this: Box<Expr>,
+    },
+    /// `key = value` in a class body: defines an own property of `this`.
+    DefineField {
+        key: Arc<str>,
+        value: Box<Expr>,
+        this: Box<Expr>,
     },
     /// `delete object[key]`.
     Delete {

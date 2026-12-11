@@ -104,7 +104,7 @@ pub(super) fn prototype_member(kind: ErrorType, name: &str) -> Option<Member> {
 
 /// A new error object of `kind` with `message`, as the engine raises them.
 pub(crate) fn make_error(kind: ErrorType, message: &str) -> Result<JsValue, Error> {
-    let object = create(kind, Some(Arc::from(message)))?;
+    let object = create(kind, Some(Arc::from(message)), None)?;
     Ok(JsValue::Object(object))
 }
 
@@ -117,15 +117,26 @@ fn hidden(value: JsValue) -> Definition {
     }
 }
 
-fn create(kind: ErrorType, message: Option<Arc<str>>) -> Result<ObjectRef, Error> {
-    let prototype = heap::global(kind.prototype())?;
-    let Some(prototype) = prototype.as_object() else {
-        return Err(Error::new(
-            ErrorKind::Internal,
-            "an error prototype is no object",
-        ));
+/// A new error object; `proto` replaces the prototype of `kind` for a
+/// class that extends it.
+fn create(
+    kind: ErrorType,
+    message: Option<Arc<str>>,
+    proto: Option<ObjectRef>,
+) -> Result<ObjectRef, Error> {
+    let proto = match proto {
+        Some(proto) => proto,
+        None => match heap::global(kind.prototype())? {
+            JsValue::Object(proto) => proto,
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::Internal,
+                    "an error prototype is no object",
+                ));
+            }
+        },
     };
-    let object = heap::new_error_object(prototype)?;
+    let object = heap::new_error_object(&proto)?;
     // As in V8, `stack` is an own accessor whose text is made when first
     // read, from the `name` and `message` of that moment.
     heap::define_own(
@@ -226,11 +237,21 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         return Err(Error::new(ErrorKind::Internal, "not an error function"));
     };
     // Called with or without `new`, the result is the same.
+    construct(kind, &mut cx, None)
+}
+
+/// An error of `kind` from the arguments of its constructor; `proto` is the
+/// prototype of a class extending it.
+pub(super) fn construct(
+    kind: ErrorType,
+    cx: &mut Args<'_>,
+    proto: Option<ObjectRef>,
+) -> Result<JsValue, Error> {
     let message = match cx.arg(0) {
         JsValue::Undefined => None,
         message => Some(value::to_js_string(&message)?),
     };
-    let object = create(kind, message)?;
+    let object = create(kind, message, proto)?;
     let options = cx.arg(1);
     if options.as_object().is_some() && heap::has_in(&JsValue::string("cause"), &options)? {
         let cause = cx.get(&options, &PropertyKey::Name(Arc::from("cause")))?;

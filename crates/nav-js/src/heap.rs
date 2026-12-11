@@ -861,6 +861,28 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
     Ok(names)
 }
 
+/// The own names of a class: `length` and `name`, then what is stored,
+/// `prototype` first. `None` for other functions, whose own names depend
+/// on details the engine does not keep (`arguments` and `caller`).
+pub(crate) fn class_own_names(function: &ObjectRef) -> Option<Vec<Arc<str>>> {
+    let inner = function.0.borrow();
+    match &inner.callable {
+        Some(Callable::Script { meta, .. }) if meta.kind.is_class() => {}
+        _ => return None,
+    }
+    let stored = inner
+        .properties
+        .iter()
+        .map(|property| Arc::clone(&property.key));
+    let mut names: Vec<Arc<str>> = vec![Arc::from("length"), Arc::from("name")];
+    for name in stored {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Some(names)
+}
+
 /// Whether an object has an own property `key`.
 pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Error> {
     let name = key.name();
@@ -1127,20 +1149,11 @@ pub(crate) fn constructor_name(object: &ObjectRef) -> Result<Option<Arc<str>>, E
     Err(chain_too_long())
 }
 
-/// The object `new` gives a function of the script as `this`, inheriting
-/// from its `prototype`.
-pub(crate) fn new_instance(
-    callee: &JsValue,
-    meta: &FunctionMeta,
-    text: &str,
-) -> Result<JsValue, Error> {
-    if !matches!(
-        meta.kind,
-        FunctionKind::Declaration | FunctionKind::Expression
-    ) {
-        return Err(type_error(format!("{text} is not a constructor")));
-    }
-    let prototype = get(callee, &PropertyKey::Name(Arc::from("prototype")))?;
+/// The object `new` gives a constructor of the script as `this`: one that
+/// inherits from the `prototype` of `new.target`, the function `new` was
+/// called on.
+pub(crate) fn new_instance(new_target: &JsValue) -> Result<JsValue, Error> {
+    let prototype = get(new_target, &PropertyKey::Name(Arc::from("prototype")))?;
     Ok(JsValue::Object(match prototype {
         prototype @ JsValue::Object(_) => new_object_with_proto(&prototype)?,
         JsValue::Function(_) => {
@@ -1151,6 +1164,187 @@ pub(crate) fn new_instance(
         }
         _ => new_object(Vec::new())?,
     }))
+}
+
+/// The `prototype` of `new.target` when it is an object, for a built-in
+/// constructor that `new.target` extends; `None` keeps its own.
+pub(crate) fn prototype_from(new_target: &JsValue) -> Result<Option<ObjectRef>, Error> {
+    match get(new_target, &PropertyKey::Name(Arc::from("prototype")))? {
+        JsValue::Object(prototype) => Ok(Some(prototype)),
+        _ => Ok(None),
+    }
+}
+
+/// Whether `new` may call `value`.
+pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
+    let JsValue::Function(function) = value else {
+        return Ok(false);
+    };
+    let mut function = function.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        match function.callable() {
+            Some(Callable::Script { meta, .. }) => return Ok(meta.kind.is_constructor()),
+            Some(Callable::Builtin(builtin)) => return Ok(is_constructor(builtin)),
+            Some(Callable::Bound { .. }) => match bound_parts(&function)?.0 {
+                JsValue::Function(target) => function = target,
+                _ => return Ok(false),
+            },
+            None => return Ok(false),
+        }
+    }
+    Err(chain_too_long())
+}
+
+/// A value as V8 shows it in an error message about it, without running
+/// any of the script's code: an object by its constructor's name.
+pub(crate) fn shown(value: &JsValue) -> String {
+    match value {
+        JsValue::Object(object) => {
+            let name = constructor_name(object).ok().flatten();
+            format!("#<{}>", name.as_deref().unwrap_or("Object"))
+        }
+        JsValue::Function(function) => function_source(function).to_string(),
+        other => {
+            value::to_js_string(other).map_or_else(|_| "?".to_owned(), |text| text.to_string())
+        }
+    }
+}
+
+/// What `class ... extends parent` inherits: the prototype of its
+/// prototype (`null` for `extends null`), and the class's own parent.
+pub(crate) fn class_parents(parent: &JsValue) -> Result<(JsValue, Option<JsValue>), Error> {
+    if matches!(parent, JsValue::Null) {
+        return Ok((JsValue::Null, None));
+    }
+    if !is_constructor_value(parent)? {
+        return Err(type_error(format!(
+            "Class extends value {} is not a constructor or null",
+            shown(parent)
+        )));
+    }
+    match get(parent, &PropertyKey::Name(Arc::from("prototype")))? {
+        prototype @ (JsValue::Object(_) | JsValue::Null) => Ok((prototype, Some(parent.clone()))),
+        JsValue::Function(_) => Err(Error::new(
+            ErrorKind::Unsupported,
+            "a function as the prototype of an object is not supported yet",
+        )),
+        other => Err(type_error(format!(
+            "Class extends value does not have valid prototype property {}",
+            shown(&other)
+        ))),
+    }
+}
+
+/// Makes `constructor` a class: its `prototype` is a new object inheriting
+/// from `proto_parent` (`undefined` for `Object.prototype`), whose
+/// `constructor` is the class, and the class inherits from `parent`.
+pub(crate) fn make_class(
+    constructor: &JsValue,
+    proto_parent: &JsValue,
+    parent: Option<&JsValue>,
+) -> Result<ObjectRef, Error> {
+    let JsValue::Function(class) = constructor else {
+        return Err(Error::new(ErrorKind::Internal, "a class is not a function"));
+    };
+    let prototype = match proto_parent {
+        JsValue::Undefined => new_object(Vec::new())?,
+        other => new_object_with_proto(other)?,
+    };
+    define_own(
+        class,
+        &PropertyKey::Name(Arc::from("prototype")),
+        Definition::Data {
+            value: JsValue::Object(prototype.clone()),
+            enumerable: false,
+            writable: false,
+            configurable: false,
+        },
+    )?;
+    define_own(
+        &prototype,
+        &PropertyKey::Name(Arc::from("constructor")),
+        Definition::Data {
+            value: constructor.clone(),
+            enumerable: false,
+            writable: true,
+            configurable: true,
+        },
+    )?;
+    if let Some(parent) = parent {
+        let previous = std::mem::replace(&mut class.0.borrow_mut().proto, parent.clone());
+        drop(previous);
+    }
+    Ok(prototype)
+}
+
+/// Defines a method (`Data`) or an accessor of a class on `target`: not
+/// enumerable, unlike in a literal.
+pub(crate) fn define_method(
+    target: &ObjectRef,
+    key: &str,
+    kind: crate::ast::PropKind,
+    function: JsValue,
+) -> Result<(), Error> {
+    use crate::ast::PropKind;
+    let key = PropertyKey::from_name(Arc::from(key));
+    let definition = match kind {
+        PropKind::Getter => Definition::Accessor {
+            get: Some(function),
+            set: None,
+            enumerable: false,
+            configurable: true,
+        },
+        PropKind::Setter => Definition::Accessor {
+            get: None,
+            set: Some(function),
+            enumerable: false,
+            configurable: true,
+        },
+        PropKind::Data | PropKind::Proto => Definition::Data {
+            value: function,
+            enumerable: false,
+            writable: true,
+            configurable: true,
+        },
+    };
+    define_own(target, &key, definition)
+}
+
+/// `CreateDataPropertyOrThrow` for a field of a class.
+pub(crate) fn define_field(target: &JsValue, key: &str, value: JsValue) -> Result<(), Error> {
+    let Some(object) = target.as_object() else {
+        return Err(Error::new(ErrorKind::Internal, "a field on a primitive"));
+    };
+    let fixed = object
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .any(|property| &*property.key == key && !property.configurable);
+    if fixed {
+        return Err(type_error(format!("Cannot redefine property: {key}")));
+    }
+    define_own(
+        object,
+        &PropertyKey::from_name(Arc::from(key)),
+        Definition::data(value),
+    )
+}
+
+/// The parent of a class as `super()` names it when it cannot construct
+/// it: `Function.prototype`, which `extends null` leaves, reads as `null`.
+pub(crate) fn super_parent_shown(parent: &JsValue) -> String {
+    match parent {
+        JsValue::Object(object) if namespace_of(object) == Some(Global::FunctionPrototype) => {
+            "null".to_owned()
+        }
+        other => shown(other),
+    }
+}
+
+/// Whether the variable held by `cell` has its value yet.
+pub(crate) fn cell_is_initialized(cell: &ObjectRef) -> bool {
+    !cell.0.borrow().elements.is_empty()
 }
 
 /// What `new` gives: the constructor's result if it is an object, else the
@@ -1211,7 +1405,7 @@ pub(crate) fn instance_of(value: &JsValue, constructor: &JsValue) -> Result<bool
     Err(chain_too_long())
 }
 
-fn is_constructor(builtin: Builtin) -> bool {
+pub(crate) fn is_constructor(builtin: Builtin) -> bool {
     matches!(
         builtin,
         Builtin::ObjectConstructor
@@ -1237,7 +1431,26 @@ pub(crate) fn tag(object: &ObjectRef) -> &'static str {
 
 /// How `util.inspect` names a function.
 pub(crate) fn function_label(function: &ObjectRef) -> String {
-    let name = function_name(function.callable().as_ref());
+    let callable = function.callable();
+    let name = function_name(callable.as_ref());
+    if let Some(Callable::Script { meta, .. }) = &callable
+        && meta.kind.is_class()
+    {
+        let shown = if name.is_empty() {
+            "(anonymous)"
+        } else {
+            &name
+        };
+        let parent = match &function.0.borrow().proto {
+            JsValue::Function(parent) => function_name(parent.callable().as_ref()),
+            _ => Arc::from(""),
+        };
+        return if parent.is_empty() {
+            format!("[class {shown}]")
+        } else {
+            format!("[class {shown} extends {parent}]")
+        };
+    }
     if name.is_empty() {
         "[Function (anonymous)]".to_owned()
     } else {
@@ -1355,6 +1568,13 @@ pub(crate) fn new_cell(value: Option<JsValue>) -> Result<ObjectRef, Error> {
 }
 
 fn uninitialized(name: &str) -> Error {
+    if name == "this" {
+        // Only the `this` of a derived constructor is ever empty.
+        return Error::new(
+            ErrorKind::Uncaught,
+            "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
+        );
+    }
     Error::new(
         ErrorKind::Uncaught,
         format!("ReferenceError: Cannot access '{name}' before initialization"),
@@ -1406,7 +1626,7 @@ pub(crate) fn function_source(function: &ObjectRef) -> Arc<str> {
     }
 }
 
-fn function_name(callable: Option<&Callable>) -> Arc<str> {
+pub(crate) fn function_name(callable: Option<&Callable>) -> Arc<str> {
     match callable {
         Some(Callable::Script { meta, .. }) => Arc::clone(&meta.name),
         Some(Callable::Builtin(builtin)) => Arc::from(builtin.name()),

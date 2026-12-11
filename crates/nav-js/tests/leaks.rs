@@ -99,3 +99,59 @@ fn thrown_values_are_freed() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }
+
+#[test]
+fn classes_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    let scripts = [
+        // A class and its prototype hold each other; instances hold both.
+        (
+            "class A { m() { return A; } } let a = new A(); a.self = a; 1;",
+            true,
+        ),
+        // A hierarchy with fields, statics and closures over `this`.
+        (
+            "class A { f = () => this; static s = A; } class B extends A { g = () => super.toString; } let b = new B(); b.f() === b;",
+            true,
+        ),
+        // A throw before `super()`, and one in a field initialiser.
+        (
+            "class A {} class B extends A { constructor() { let o = {}; o.o = o; throw o; } } try { new B(); } catch (e) {} 1;",
+            true,
+        ),
+        (
+            "class A { x = (() => { let o = {}; o.o = o; throw o; })(); } try { new A(); } catch (e) {} 1;",
+            true,
+        ),
+        // A subclass of Error thrown and never caught.
+        (
+            "class E extends Error { constructor() { super('m'); this.self = this; } } throw new E();",
+            false,
+        ),
+        // Classes made in a loop until the step limit.
+        (
+            "let keep = []; while (true) { keep.push(class { m() { return keep; } }); }",
+            false,
+        ),
+        // Rest parameters holding a cycle.
+        (
+            "function f(...r) { r.push(r); return r.length; } f(1, 2);",
+            true,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}

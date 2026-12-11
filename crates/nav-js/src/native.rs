@@ -496,6 +496,11 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Optional(_)
         | ExprKind::Delete { .. }
         | ExprKind::New { .. }
+        | ExprKind::Class(_)
+        | ExprKind::SuperCall { .. }
+        | ExprKind::SuperMember { .. }
+        | ExprKind::InitFields { .. }
+        | ExprKind::DefineField { .. }
         | ExprKind::FunctionObject { .. }
         | ExprKind::This { .. }
         | ExprKind::CallValue { .. }

@@ -267,3 +267,17 @@ fn exceptions_match_javascript() {
 fn random_exception_programs_match_javascript() {
     check_table(include_str!("data/exception-programs.tsv"), 250);
 }
+
+/// Classes, `extends`, `super`, fields, static members and rest
+/// parameters; `tests/data/gen-classes.js` generates the table.
+#[test]
+fn classes_match_javascript() {
+    check_table(include_str!("data/classes.tsv"), 190);
+}
+
+/// Random class hierarchies; `tests/data/gen-class-programs.js` generates
+/// the table.
+#[test]
+fn random_class_programs_match_javascript() {
+    check_table(include_str!("data/class-programs.tsv"), 200);
+}

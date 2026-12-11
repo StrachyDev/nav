@@ -683,13 +683,49 @@ pub(crate) fn call(
     Ok(result)
 }
 
-/// `new builtin(args)`.
+/// `new builtin(args)`, with `new_target` the function `new` was called on:
+/// another one when a class extends the built-in.
 pub(crate) fn construct(
     builtin: Builtin,
     invoke: &mut dyn Invoke,
     args: Vec<JsValue>,
+    new_target: &JsValue,
     text: &str,
 ) -> Result<JsValue, Error> {
+    let itself = match new_target {
+        JsValue::Function(function) => {
+            matches!(heap::callable(function)?, heap::Callable::Builtin(other) if other == builtin)
+        }
+        _ => true,
+    };
+    if !itself {
+        return match builtin {
+            Builtin::ObjectConstructor => {
+                let proto = match heap::prototype_from(new_target)? {
+                    Some(proto) => JsValue::Object(proto),
+                    None => heap::global(Global::ObjectPrototype)?,
+                };
+                Ok(JsValue::Object(heap::new_object_with_proto(&proto)?))
+            }
+            other => match ErrorType::of_constructor(other) {
+                Some(kind) => {
+                    let proto = heap::prototype_from(new_target)?;
+                    let mut cx = Args {
+                        invoke,
+                        this: JsValue::Undefined,
+                        args,
+                        text,
+                    };
+                    error::construct(kind, &mut cx, proto)
+                }
+                None if heap::is_constructor(other) => Err(unsupported(format!(
+                    "extending the built-in `{}` is not supported yet",
+                    other.name()
+                ))),
+                None => Err(type_error(format!("{text} is not a constructor"))),
+            },
+        };
+    }
     match builtin {
         Builtin::ObjectConstructor => match args.first() {
             None | Some(JsValue::Undefined | JsValue::Null) => {
@@ -771,6 +807,23 @@ pub(crate) fn get(
     key: &PropertyKey,
 ) -> Result<JsValue, Error> {
     match heap::lookup(receiver, key)? {
+        heap::Found::Value(value) => Ok(value),
+        heap::Found::Getter(JsValue::Undefined) => Ok(JsValue::Undefined),
+        heap::Found::Getter(getter) => {
+            invoke.invoke(&getter, receiver.clone(), Vec::new(), "getter")
+        }
+    }
+}
+
+/// `holder[key]` read for `receiver`, which a getter gets as `this`: what
+/// `super.key` reads.
+pub(crate) fn get_from(
+    invoke: &mut dyn Invoke,
+    holder: &JsValue,
+    receiver: &JsValue,
+    key: &PropertyKey,
+) -> Result<JsValue, Error> {
+    match heap::lookup(holder, key)? {
         heap::Found::Value(value) => Ok(value),
         heap::Found::Getter(JsValue::Undefined) => Ok(JsValue::Undefined),
         heap::Found::Getter(getter) => {

@@ -483,6 +483,13 @@ impl Lexer<'_> {
             }
             return Ok(Token::Punct(punct));
         }
+        if ch == '#' {
+            return Err(self.error(
+                ErrorKind::Unsupported,
+                "private names (`#x`) are not supported yet",
+                start,
+            ));
+        }
         Err(self.error(
             ErrorKind::Syntax,
             format!("unexpected character `{ch}`"),

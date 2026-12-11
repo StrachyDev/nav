@@ -27,8 +27,8 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    Capture, Expr, FuncId, Function, FunctionKind, Ident, Key, LocalId, SCRIPT, Script, Stmt,
-    UnaryOp, Var,
+    Capture, Class, Expr, FuncId, Function, FunctionKind, Home, Ident, Key, LocalId, NEW_TARGET,
+    SCRIPT, Script, Stmt, UnaryOp, Var,
 };
 use crate::builtins::Global;
 use crate::parser::UNSUPPORTED_GLOBALS;
@@ -228,6 +228,22 @@ impl Resolver<'_> {
                 name: Arc::clone(param),
                 target: Target::Local(local),
                 constant: false,
+                initialized: true,
+            });
+        }
+        // A derived constructor has `this` from `super()` on: in a cell,
+        // empty until then, which is what reading it too early finds.
+        if self.function_mut(id)?.kind == FunctionKind::DerivedConstructor {
+            let this = self.new_local(id, Arc::from("this"))?;
+            let function = self.function_mut(id)?;
+            function.this_local = Some(this);
+            function.captured[this] = true;
+            let new_target = self.new_local(id, Arc::from(NEW_TARGET))?;
+            self.function_mut(id)?.new_target_local = Some(new_target);
+            self.scope()?.bindings.push(Binding {
+                name: Arc::from(NEW_TARGET),
+                target: Target::Local(new_target),
+                constant: true,
                 initialized: true,
             });
         }
@@ -696,6 +712,90 @@ impl Resolver<'_> {
                 }
                 Ok(())
             }
+            Expr::Class(class) => self.class(class),
+            Expr::SuperCall {
+                args,
+                spread,
+                this,
+                new_target,
+                fields,
+            } => {
+                let (func, through_arrow) = self.enclosing_method();
+                if self.function_mut(func)?.kind != FunctionKind::DerivedConstructor {
+                    return Err(self.error(
+                        ErrorKind::Syntax,
+                        "'super' keyword unexpected here",
+                        new_target.offset,
+                    ));
+                }
+                if through_arrow {
+                    return Err(self.error(
+                        ErrorKind::Unsupported,
+                        "`super()` in an arrow function is not supported yet",
+                        new_target.offset,
+                    ));
+                }
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                if let Some(spread) = spread {
+                    self.expr(spread)?;
+                }
+                self.expr(this)?;
+                self.expr(fields)?;
+                match self.lookup(&new_target.name, new_target.offset)? {
+                    (Found::Var(var), _) => new_target.var = Some(var),
+                    _ => return Err(Error::new(ErrorKind::Internal, "no slot for new.target")),
+                }
+                Ok(())
+            }
+            Expr::SuperMember {
+                key,
+                call,
+                this,
+                class,
+                is_static,
+            } => {
+                let offset = match &**this {
+                    Expr::This { offset, .. } => *offset,
+                    _ => 0,
+                };
+                let (func, _) = self.enclosing_method();
+                let function = self.function_mut(func)?;
+                match function.home {
+                    Some(home) => *is_static = home == Home::Static,
+                    None if function.kind == FunctionKind::Method => {
+                        return Err(self.error(
+                            ErrorKind::Unsupported,
+                            "`super` in a method of an object literal is not supported yet",
+                            offset,
+                        ));
+                    }
+                    None => {
+                        return Err(self.error(
+                            ErrorKind::Syntax,
+                            "'super' keyword unexpected here",
+                            offset,
+                        ));
+                    }
+                }
+                self.key(key)?;
+                if let Some((args, _)) = call {
+                    for arg in args {
+                        self.expr(arg)?;
+                    }
+                }
+                self.expr(this)?;
+                self.expr(class)
+            }
+            Expr::InitFields { fields, this } => {
+                self.expr(fields)?;
+                self.expr(this)
+            }
+            Expr::DefineField { value, this, .. } => {
+                self.expr(value)?;
+                self.expr(this)
+            }
             Expr::Function(func) => self.function(*func),
             Expr::This {
                 offset,
@@ -763,7 +863,9 @@ impl Resolver<'_> {
                 }
                 // A function declared at the top level is called directly,
                 // and specialised for its argument types.
-                if let Expr::FunctionRef(func) = **callee {
+                if let Expr::FunctionRef(func) = **callee
+                    && !self.function_mut(func)?.rest
+                {
                     *expr = Expr::Call {
                         callee: func,
                         args: std::mem::take(args),
@@ -924,6 +1026,56 @@ impl Resolver<'_> {
 
     /// Resolves `this`: the `this` of the nearest function that is not an
     /// arrow function. Also returns whether that function is strict.
+    /// The innermost function that is not an arrow function, and whether
+    /// arrow functions lie in between.
+    fn enclosing_method(&self) -> (FuncId, bool) {
+        let innermost = self.stack.len() - 1;
+        let mut depth = innermost;
+        while depth > 0 && self.stack[depth].arrow {
+            depth -= 1;
+        }
+        (self.stack[depth].func, depth != innermost)
+    }
+
+    /// A class: its name, the class itself and its fields function are
+    /// bound in a scope of its own, where `extends` and every member are
+    /// resolved.
+    fn class(&mut self, class: &mut Class) -> Result<(), Error> {
+        self.frame()?.scopes.push(Scope::default());
+        let result = self.class_body(class);
+        self.frame()?.scopes.pop();
+        result
+    }
+
+    fn class_body(&mut self, class: &mut Class) -> Result<(), Error> {
+        let func = self.frame()?.func;
+        let mut locals = Vec::new();
+        let hidden = [&mut class.class_binding, &mut class.fields_binding];
+        for ident in class.name.iter_mut().chain(hidden) {
+            let local = self.new_local(func, Arc::clone(&ident.name))?;
+            self.scope()?.bindings.push(Binding {
+                name: Arc::clone(&ident.name),
+                target: Target::Local(local),
+                constant: true,
+                initialized: false,
+            });
+            ident.var = Some(Var::Local(local));
+            locals.push(local);
+        }
+        class.locals = locals;
+        if let Some(extends) = class.extends.as_mut() {
+            self.expr(extends)?;
+        }
+        self.function(class.constructor)?;
+        for member in &class.members {
+            self.function(member.func)?;
+        }
+        for func in [class.fields, class.static_fields].into_iter().flatten() {
+            self.function(func)?;
+        }
+        Ok(())
+    }
+
     fn this(&mut self, offset: usize) -> Result<(Var, bool), Error> {
         let innermost = self.stack.len() - 1;
         let mut depth = innermost;

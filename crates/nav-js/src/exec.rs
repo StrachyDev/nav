@@ -17,11 +17,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{FuncId, LogicalOp, PropKind};
+use crate::ast::{FuncId, FunctionKind, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
-use crate::heap::{self, Callable, ObjectRef};
+use crate::heap::{self, Callable, FunctionMeta, ObjectRef, PropertyKey};
 use crate::infer::SpecId;
-use crate::ir::{Catch, DynamicOp, Expr, ExprKind, Place, PropKey, Spec, Stmt, Target};
+use crate::ir::{
+    Catch, ClassIr, DynamicOp, Expr, ExprKind, InitTarget, Place, PropKey, Spec, Stmt, Target,
+};
 use crate::native::{self, NativeCode, NativeContext};
 use crate::runtime::{Counters, Flow, LoopStep, Outcome};
 use crate::types::{Kind, TypeSet};
@@ -628,6 +630,11 @@ impl<'a> Machine<'a> {
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
             ExprKind::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
+            ExprKind::Class(_)
+            | ExprKind::SuperCall { .. }
+            | ExprKind::SuperMember { .. }
+            | ExprKind::InitFields { .. }
+            | ExprKind::DefineField { .. } => self.eval_class_part(&expr.kind, frame)?,
             ExprKind::Unreachable(operands) => {
                 for operand in operands {
                     self.eval(operand, frame)?;
@@ -803,7 +810,18 @@ impl<'a> Machine<'a> {
         let Some(spec) = specs.get(id) else {
             return Err(internal("a call names a missing specialisation"));
         };
-        args.resize(spec.params.len(), JsValue::Undefined);
+        if spec.rest {
+            let fixed = spec.params.len().saturating_sub(1);
+            let extra = if args.len() > fixed {
+                args.split_off(fixed)
+            } else {
+                Vec::new()
+            };
+            args.resize(fixed, JsValue::Undefined);
+            args.push(JsValue::Object(heap::new_array(extra)?));
+        } else {
+            args.resize(spec.params.len(), JsValue::Undefined);
+        }
         if self.verify {
             for (arg, ty) in args.iter().zip(spec.params.iter()) {
                 if !ty.contains(arg.kind()) {
@@ -824,6 +842,15 @@ impl<'a> Machine<'a> {
         for (slot, arg) in frame.locals.iter_mut().zip(args) {
             *slot = arg;
         }
+        // A derived constructor gets `new.target` where others get `this`.
+        let this = if spec.derived {
+            if let Some(local) = spec.new_target_local {
+                frame.locals[local] = this;
+            }
+            JsValue::Undefined
+        } else {
+            this
+        };
         if let Some(local) = spec.this_local {
             frame.locals[local] = this;
         }
@@ -834,14 +861,22 @@ impl<'a> Machine<'a> {
             let value = std::mem::replace(&mut frame.locals[local], JsValue::Undefined);
             frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
         }
+        if spec.derived
+            && let Some(local) = spec.this_local
+        {
+            frame.locals[local] = JsValue::Object(heap::new_cell(None)?);
+        }
         frame.closure = callee;
         self.depth += 1;
         let flow = self.block(&spec.body, &mut frame);
         self.depth -= 1;
-        let result = match flow? {
+        let mut result = match flow? {
             Flow::Return(result) => result,
             Flow::Normal | Flow::Break(_) | Flow::Continue(_) => JsValue::Undefined,
         };
+        if spec.derived {
+            result = derived_result(result, spec.this_local.map(|local| &frame.locals[local]))?;
+        }
         if self.verify && !spec.ret.contains(result.kind()) {
             return Err(mismatch(spec.ret, &result, "a return value"));
         }
@@ -863,7 +898,10 @@ impl<'a> Machine<'a> {
                 return Err(type_error(format!("{text} is not a function")));
             };
             match heap::callable(function)? {
-                Callable::Script { spec, .. } => {
+                Callable::Script { spec, meta, .. } => {
+                    if meta.kind.is_class() {
+                        return Err(class_call(&meta));
+                    }
                     let function = function.clone();
                     return self.call(spec, args, this, Some(function));
                 }
@@ -1129,7 +1167,157 @@ impl<'a> Machine<'a> {
             values.push(self.eval(arg, frame)?);
         }
         self.counters.dynamic += 1;
-        self.construct(callee, values, text)
+        self.construct(callee.clone(), values, callee, text)
+    }
+
+    /// Classes and what their bodies use, kept out of
+    /// [`Machine::eval_expr`] so that its frame stays small.
+    #[inline(never)]
+    fn eval_class_part(
+        &mut self,
+        kind: &ExprKind,
+        frame: &mut Frame<'a>,
+    ) -> Result<JsValue, Error> {
+        match kind {
+            ExprKind::Class(class) => self.class(class, frame),
+            ExprKind::SuperCall {
+                args,
+                spread,
+                this,
+                new_target,
+                fields,
+            } => {
+                let Some(active) = frame.closure.clone() else {
+                    return Err(internal("`super()` outside a constructor"));
+                };
+                let parent = heap::prototype_of(&JsValue::Function(active.clone()))?;
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, frame)?);
+                }
+                if let Some(spread) = spread
+                    && let JsValue::Object(array) = self.eval(spread, frame)?
+                {
+                    values.extend(heap::array_values(&array));
+                }
+                let new_target = self.eval(new_target, frame)?;
+                if !heap::is_constructor_value(&parent)? {
+                    return Err(super_not_constructor(&parent, &active));
+                }
+                let result = self.construct(parent, values, new_target, "super")?;
+                let cell = self.cell(Place::Cell(*this), frame)?;
+                if heap::cell_is_initialized(&cell) {
+                    return Err(Error::new(
+                        ErrorKind::Uncaught,
+                        "ReferenceError: Super constructor may only be called once",
+                    ));
+                }
+                heap::cell_init(&cell, result.clone());
+                let fields = self.eval(fields, frame)?;
+                if matches!(fields, JsValue::Function(_)) {
+                    self.call_value(fields, result.clone(), Vec::new(), "")?;
+                }
+                Ok(result)
+            }
+            ExprKind::SuperMember {
+                class,
+                is_static,
+                key,
+                this,
+                call,
+            } => {
+                let receiver = self.eval(this, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let class = self.eval(class, frame)?;
+                let home = if *is_static {
+                    class
+                } else {
+                    heap::get(&class, &PropertyKey::Name(Arc::from("prototype")))?
+                };
+                let holder = heap::prototype_of(&home)?;
+                self.counters.dynamic += 1;
+                let value = builtins::get_from(self, &holder, &receiver, &key)?;
+                let Some((args, text)) = call else {
+                    return Ok(value);
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, frame)?);
+                }
+                self.call_value(value, receiver, values, text)
+            }
+            ExprKind::InitFields { fields, this } => {
+                let fields = self.eval(fields, frame)?;
+                if matches!(fields, JsValue::Function(_)) {
+                    let this = self.eval(this, frame)?;
+                    self.call_value(fields, this, Vec::new(), "")?;
+                }
+                Ok(JsValue::Undefined)
+            }
+            ExprKind::DefineField { key, value, this } => {
+                let this = self.eval(this, frame)?;
+                let value = self.eval(value, frame)?;
+                heap::define_field(&this, key, value)?;
+                Ok(JsValue::Undefined)
+            }
+            _ => Err(internal("not a part of a class")),
+        }
+    }
+
+    /// Builds a class: its prototype, methods and accessors, its bindings,
+    /// then its static fields.
+    fn class(&mut self, class: &ClassIr, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+        self.enter(&class.enter, false, frame)?;
+        let (proto_parent, parent) = match &class.extends {
+            Some(extends) => {
+                let parent = self.eval(extends, frame)?;
+                heap::class_parents(&parent)?
+            }
+            None => (JsValue::Undefined, None),
+        };
+        let constructor = self.eval(&class.constructor, frame)?;
+        let prototype = heap::make_class(&constructor, &proto_parent, parent.as_ref())?;
+        let Some(class_object) = constructor.as_object().cloned() else {
+            return Err(internal("a class is not a function"));
+        };
+        for member in &class.members {
+            let function = self.eval(&member.value, frame)?;
+            let target = if member.is_static {
+                &class_object
+            } else {
+                &prototype
+            };
+            heap::define_method(target, &member.key, member.kind, function)?;
+        }
+        for target in &class.bindings {
+            self.init_target(*target, constructor.clone(), frame)?;
+        }
+        let fields = match &class.fields {
+            Some(fields) => self.eval(fields, frame)?,
+            None => JsValue::Undefined,
+        };
+        self.init_target(class.fields_binding, fields, frame)?;
+        if let Some(static_fields) = &class.static_fields {
+            let function = self.eval(static_fields, frame)?;
+            self.call_value(function, constructor.clone(), Vec::new(), "")?;
+        }
+        Ok(constructor)
+    }
+
+    fn init_target(
+        &mut self,
+        target: InitTarget,
+        value: JsValue,
+        frame: &mut Frame<'a>,
+    ) -> Result<(), Error> {
+        match target {
+            InitTarget::Local(local) => self.set(frame, local, value),
+            InitTarget::Cell(local) => {
+                let cell = self.cell(Place::Cell(local), frame)?;
+                heap::cell_init(&cell, value);
+                Ok(())
+            }
+        }
     }
 
     /// `new callee(args)`.
@@ -1138,6 +1326,7 @@ impl<'a> Machine<'a> {
         &mut self,
         mut callee: JsValue,
         mut args: Vec<JsValue>,
+        mut new_target: JsValue,
         text: &str,
     ) -> Result<JsValue, Error> {
         loop {
@@ -1145,21 +1334,32 @@ impl<'a> Machine<'a> {
                 return Err(type_error(format!("{text} is not a constructor")));
             };
             match heap::callable(function)? {
-                Callable::Script { meta, .. } => {
-                    let this = heap::new_instance(&callee, &meta, text)?;
-                    let result = self.call_value(callee, this.clone(), args, text)?;
+                Callable::Script { spec, meta, .. } => {
+                    if !meta.kind.is_constructor() {
+                        return Err(type_error(format!("{text} is not a constructor")));
+                    }
+                    let function = function.clone();
+                    // A derived constructor gets `this` from `super()`.
+                    if meta.kind == FunctionKind::DerivedConstructor {
+                        return self.call(spec, args, new_target, Some(function));
+                    }
+                    let this = heap::new_instance(&new_target)?;
+                    let result = self.call(spec, args, this.clone(), Some(function))?;
                     return Ok(heap::constructed(result, this));
                 }
                 Callable::Builtin(builtin) => {
                     self.limits.tick(&mut self.steps)?;
                     self.limits.check_depth(self.depth)?;
                     self.depth += 1;
-                    let result = builtins::construct(builtin, self, args, text);
+                    let result = builtins::construct(builtin, self, args, &new_target, text);
                     self.depth -= 1;
                     return result;
                 }
                 Callable::Bound { .. } => {
                     let (target, _, mut bound_args) = heap::bound_parts(function)?;
+                    if matches!(&new_target, JsValue::Function(other) if other.ptr_eq(function)) {
+                        new_target = target.clone();
+                    }
                     bound_args.append(&mut args);
                     callee = target;
                     args = bound_args;
@@ -1176,6 +1376,45 @@ impl<'a> Machine<'a> {
             frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
         }
         Ok(())
+    }
+}
+
+/// The error of calling a class without `new`.
+fn class_call(meta: &FunctionMeta) -> Error {
+    type_error(format!(
+        "Class constructor {} cannot be invoked without 'new'",
+        meta.name
+    ))
+}
+
+/// The error of `super()` when the parent of the class is no constructor.
+fn super_not_constructor(parent: &JsValue, active: &ObjectRef) -> Error {
+    let name = heap::callable(active)
+        .map(|callable| heap::function_name(Some(&callable)))
+        .unwrap_or_default();
+    let class = if name.is_empty() {
+        "anonymous class".to_owned()
+    } else {
+        name.to_string()
+    };
+    let parent = heap::super_parent_shown(parent);
+    type_error(format!(
+        "Super constructor {parent} of {class} is not a constructor"
+    ))
+}
+
+/// What a derived constructor returns: an object it returns, else the
+/// object `super()` bound to `this`.
+fn derived_result(result: JsValue, this: Option<&JsValue>) -> Result<JsValue, Error> {
+    match result {
+        JsValue::Object(_) | JsValue::Function(_) => Ok(result),
+        JsValue::Undefined => match this {
+            Some(JsValue::Object(cell)) => heap::cell_get(cell, "this"),
+            _ => Err(internal("a derived constructor without `this`")),
+        },
+        _ => Err(type_error(
+            "Derived constructors may only return object or undefined".to_owned(),
+        )),
     }
 }
 
