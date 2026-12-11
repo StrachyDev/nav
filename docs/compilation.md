@@ -86,7 +86,7 @@ Le vrai levier est de réduire les allocations à la source, comme le fait le
 ### 4.1 `StyleProgram` : l'IR CSS
 
 Représentation compacte, indexée et éditable, qui remplace l'AST runtime.
-État après M1a :
+État après M1a/M1b :
 
 ```rust
 struct StyleProgram {
@@ -104,17 +104,18 @@ Principes et état :
 - **fait en M1a** : règles aplaties, déclarations et sélecteurs en arènes,
   plages `Range<u32>` au lieu de `Vec` par règle, index par compound le plus à
   droite, source brute conservée, AST du parseur jeté après compilation ;
-- **reste pour M1b** : internement des noms et valeurs, arène d'opérations de
-  sélecteurs (au lieu des `Vec` internes), `source_map` avec spans, `Value`
-  compact ;
+- **fait en M1b** : les listes internes des sélecteurs et des compounds sont
+  des `Box<[T]>`, sans capacité réservée inutile ;
+- **reste pour M1c** : internement des noms et valeurs, arène d'opérations de
+  sélecteurs, `source_map` avec spans, `Value` compact ;
 - IDs de règles stables dès maintenant pour préparer insertion/suppression ;
 - `source_map` servira à reconstruire `cssText` ou répondre au CSSOM ;
 - source brute conservée comme filet de sécurité.
 
 L'IR M1a est déjà réutilisé par la cascade et par
-`Page::styles_for_viewport` : changer de viewport ne reparse plus le CSS. La
-mémoire reste proche de M0b, mais le pic du restyle baisse fortement puisqu'il
-n'y a plus d'AST temporaire.
+`Page::styles_for_viewport` : changer de viewport ne reparse plus le CSS. M1b
+réduit encore la mémoire retenue de 4 à 7 Mo sur les pages extrêmes, sans
+changer le rendu ; le pic de la CLI reste dominé par le parsing initial.
 
 Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
 
@@ -262,16 +263,26 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
 - `Declaration` est ramené de 144 à 56 octets en boxant le seul variant
   `Padding`, ce qui divise le coût des déclarations par plus de deux.
 
-**M1b — compaction des valeurs (à venir).**
+**M1b — conteneurs compacts.**
+
+- Les listes de compounds, combinateurs, classes, attributs et pseudo-classes
+  deviennent des `Box<[T]>` : la capacité réservée par `Vec` disparaît.
+- Le parseur utilise un petit `Builder` local, puis convertit une seule fois.
+- Aucun changement de matching ni de cascade ; les tests existants couvrent le
+  comportement.
+- Résultat : 4 à 7 Mo de moins sur les pages extrêmes, rendu identique.
+
+**M1c — internement et spans (à venir).**
 
 - Interner les noms de propriétés, classes, identifiants et valeurs.
 - Remplacer les `Vec` internes des sélecteurs par une arène d'opérations.
 - Ajouter les spans source pour le CSSOM et le debug.
 - Mesurer avant/après ; ne pas complexifier sans gain démontré.
 
-Les résultats M1a sont dans [`profiling.md`](profiling.md). Le principal gain
-immédiat n'est pas le RSS au chargement, proche de M0b, mais le restyle : plus
-d'AST temporaire, un pic nettement plus bas et un temps divisé sur `youtube`.
+Les résultats M1a/M1b sont dans [`profiling.md`](profiling.md). Le principal
+gain de M1a n'est pas le RSS au chargement, proche de M0b, mais le restyle :
+plus d'AST temporaire, un pic nettement plus bas et un temps divisé sur
+`youtube`. M1b baisse ensuite la mémoire retenue sans toucher au comportement.
 
 ### M2 — snapshot
 
@@ -300,6 +311,7 @@ d'AST temporaire, un pic nettement plus bas et un temps divisé sur `youtube`.
 | 2026-12-11 | `0c35a01` | M0a | Sources CSS brutes, AST libéré | sans trim le RSS courant ne bouge pas ; avec trim `youtube` 140→110 Mo |
 | 2026-12-11 | `754cf4d` | M0b | `StyleTree` en `Vec` dense | load `chatprime` 105→88-95 Mo, `youtube` 140→129-131 Mo ; layout 129→105-112 Mo, 147→140-142 Mo |
 | 2026-12-11 | `e0b2ea5` | M1a | `StyleProgram` réutilisé, AST jeté après compilation | load proche de M0b ; restyle `youtube` 408→220 ms et pic 185→154 Mo, `chatprime` 4,6→3,6-3,8 s et pic 147→127-128 Mo |
+| 2026-12-11 | `0c4b737` | M1b | Listes de sélecteurs et de compounds en `Box<[T]>` | load 93-94→89 Mo et 133→126 Mo ; layout 111→106 Mo et 144→137 Mo ; restyle 127→123 Mo et 154→147 Mo ; rendu identique |
 
 ## 8. Questions ouvertes
 
