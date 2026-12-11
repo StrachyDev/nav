@@ -280,6 +280,20 @@ impl Inspector {
         if function && named_keys.is_empty() {
             return Ok(base);
         }
+        let length = if is_array {
+            heap::array_length(object)
+        } else {
+            0
+        };
+        // Empty, it shows whole at any depth.
+        if !function && named_keys.is_empty() && length == 0 {
+            let empty = if is_array { "[]" } else { "{}" };
+            return Ok(if base.is_empty() {
+                empty.to_owned()
+            } else {
+                format!("{base} {empty}")
+            });
+        }
         if depth > DEPTH {
             return Ok(if is_array {
                 "[Array]".to_owned()
@@ -287,19 +301,6 @@ impl Inspector {
                 base
             } else {
                 "[Object]".to_owned()
-            });
-        }
-        let length = if is_array {
-            heap::array_length(object)
-        } else {
-            0
-        };
-        if !function && named_keys.is_empty() && length == 0 {
-            let empty = if is_array { "[]" } else { "{}" };
-            return Ok(if base.is_empty() {
-                empty.to_owned()
-            } else {
-                format!("{base} {empty}")
             });
         }
         self.current_depth = depth;
