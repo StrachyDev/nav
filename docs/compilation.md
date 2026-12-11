@@ -110,7 +110,9 @@ Principes et état :
   ce qui ramène `Declaration` de 56 à 40 octets ;
 - **fait en M1d** : les noms et valeurs de propriétés personnalisées sont
   internés en `Arc<str>` partagés par tout le programme ;
-- **reste pour M1e** : arène d'opérations de sélecteurs, `source_map` avec
+- **fait en M1e** : `StyleTree` ne stocke qu'un style par valeur distincte et un
+  `u32` par nœud ; `chatprime` passe de 18 633 styles à 794 ;
+- **reste pour M1f** : arène d'opérations de sélecteurs, `source_map` avec
   spans, éventuel internement des classes et identifiants ;
 - IDs de règles stables dès maintenant pour préparer insertion/suppression ;
 - `source_map` servira à reconstruire `cssText` ou répondre au CSSOM ;
@@ -124,19 +126,23 @@ déclarations plus petites réduisent les allocations pendant le parsing et la
 cascade, avant même que l'IR final ne soit compacté. M1d partage les chaînes
 des propriétés personnalisées, très redondantes dans les feuilles Tailwind :
 le RSS retenu baisse encore de 1 à 2 Mo et le restyle raccourcit de 0,15 s sur
-`chatprime` et d'environ 25 ms sur `youtube`.
+`chatprime` et d'environ 25 ms sur `youtube`. M1e attaque le plus gros
+poste mesuré : la plupart des nœuds partagent le même style calculé. Dédupliquer
+la `StyleTree` fait passer `chatprime` de 87 à 73 Mo après chargement et de
+120 à 91 Mo après restyle, au prix d'environ 5 % de temps de cascade.
 
 Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
 
 ### 4.2 Styles et layout compacts
 
-- `StyleTree` : `Vec<ComputedStyle>` indexé par `NodeId`, avec slots vides
-  tolérés pour les nœuds retirés du DOM ; plus de `HashMap`.
+- `StyleTree` : styles distincts dans un `Vec<ComputedStyle>`, un `u32` par
+  nœud, slots vides tolérés pour les nœuds retirés du DOM ; plus de `HashMap`.
 - `ComputedStyle` : bitflags pour les booléens, enums compacts, chaînes
   internées, `Arc` pour les valeurs partagées (dégradés, pistes de grille).
-- `LayoutBox` : `StyleId` au lieu de `ComputedStyle` par valeur.
-- À terme, déduplication des styles identiques : beaucoup de nœuds Tailwind
-  partagent le même style.
+- `LayoutBox` : `StyleId` au lieu de `ComputedStyle` par valeur ; c'est le
+  prochain gros poste de layout.
+- Déduplication des styles identiques : faite en M1e. Les nœuds Tailwind
+  partagent massivement leur style (794 styles pour 18 633 nœuds).
 
 ### 4.3 Snapshot de page
 
@@ -301,18 +307,35 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
 - Résultat : RSS retenu en baisse de 1 à 2 Mo, restyle `chatprime` 3,35→3,2 s et
   `youtube` 236→210 ms, rendu identique.
 
-**M1e — internement et spans (à venir).**
+**M1e — styles calculés dédupliqués.**
+
+- La mesure avant optimisation montre 18 633 nœuds mais seulement 794 styles
+  distincts sur `chatprime`, et 12 219 nœuds pour 1 381 styles sur `youtube`.
+- `StyleTree` stocke donc un `Vec<ComputedStyle>` unique et un `Vec<u32>` par
+  nœud. `get` résout l'identifiant ; l'API publique ne change pas.
+- L'internement se fait pendant la cascade : le style temporaire d'un nœud est
+  consommé immédiatement, pas conservé jusqu'à la fin.
+- Une empreinte rapide choisit le seau ; l'égalité complète confirme. Les
+  propriétés personnalisées portent un hash incrémental et un fast path de
+  comparaison par pointeur, sinon comparer les longues chaînes héritées coûtait
+  plus de deux secondes.
+- Résultat : `chatprime` 87→73 Mo après `load` et 120→91 Mo après restyle ;
+  `youtube` 126→117 Mo et 144→128 Mo. Temps de cascade +5 à 10 %, rendu
+  identique.
+
+**M1f — internement et spans (à venir).**
 
 - Étendre l'internement aux classes et identifiants si la mesure le justifie.
 - Remplacer les listes internes des sélecteurs par une arène d'opérations.
 - Ajouter les spans source pour le CSSOM et le debug.
 - Mesurer avant/après ; ne pas complexifier sans gain démontré.
 
-Les résultats M1a–M1d sont dans [`profiling.md`](profiling.md). Le
+Les résultats M1a–M1e sont dans [`profiling.md`](profiling.md). Le
 principal gain de M1a n'est pas le RSS au chargement, proche de M0b, mais le
 restyle : plus d'AST temporaire, un pic nettement plus bas et un temps divisé
-sur `youtube`. M1b baisse la mémoire retenue, M1c le pic de compilation, et M1d
-réduit à la fois les chaînes retenues et le coût d'application des variables.
+sur `youtube`. M1b baisse la mémoire retenue, M1c le pic de compilation, M1d
+réduit les chaînes retenues et M1e supprime la copie d'un style complet par
+nœud, le poste le plus lourd mesuré jusqu'ici.
 
 ### M2 — snapshot
 
@@ -344,6 +367,7 @@ réduit à la fois les chaînes retenues et le coût d'application des variables
 | 2026-12-11 | `0c4b737` | M1b | Listes de sélecteurs et de compounds en `Box<[T]>` | load 93-94→89 Mo et 133→126 Mo ; layout 111→106 Mo et 144→137 Mo ; restyle 127→123 Mo et 154→147 Mo ; rendu identique |
 | 2026-12-11 | `6ee58b5` | M1c | `Custom`/`Pending` boxés, `Declaration` 56→40 o | pic CLI 122,7→119,7 Mo et 152,6→145,3 Mo ; RSS retenu stable ; rendu identique |
 | 2026-12-11 | `67b877f` | M1d | Noms/valeurs `--*` internés en `Arc<str>` | RSS retenu −1 à −2 Mo ; restyle `chatprime` 3,35→3,2 s, `youtube` 236→210 ms ; pic CLI 119,7→117,8 Mo et 145,3→143,2 Mo ; rendu identique |
+| 2026-12-11 | `0201d4a` | M1e | `StyleTree` dédupliqué : 794 styles pour 18 633 nœuds | load 87→73 Mo et 126→117 Mo ; layout 104→91 Mo et 135→128 Mo ; restyle 120→91 Mo et 144→128 Mo ; cascade +5-10 %, rendu identique |
 
 ## 8. Questions ouvertes
 
