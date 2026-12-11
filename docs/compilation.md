@@ -86,29 +86,35 @@ Le vrai levier est de réduire les allocations à la source, comme le fait le
 ### 4.1 `StyleProgram` : l'IR CSS
 
 Représentation compacte, indexée et éditable, qui remplace l'AST runtime.
+État après M1a :
 
 ```rust
 struct StyleProgram {
-    rules: Vec<CompiledRule>,        // règles aplaties, IDs stables
-    declarations: Vec<CompiledDecl>, // arène plate, pas de Vec par règle
-    values: Vec<Value>,              // valeurs internées
-    selectors: Vec<SelectorOp>,      // sélecteurs compilés / arène
-    index: SelectorIndex,            // tag/classe/id/universel -> règles
+    rules: Vec<CompiledRule>,        // 3 plages + origine + source, IDs stables
+    declarations: Vec<CompiledDeclaration>, // arène plate, pas de Vec par règle
+    selectors: Vec<Selector>,        // arène indexée par les plages des règles
     media: Vec<MediaCondition>,
-    source_map: Vec<SourceSpan>,     // cssText, CSSOM, debug
-    source: Arc<str>,                // CSS brut, gardé
+    index: StyleIndex,               // id/classe/tag/universel -> règles
+    sources: Vec<Arc<str>>,          // CSS brut de chaque feuille, gardé
 }
 ```
 
-Principes :
+Principes et état :
 
-- tableaux plats et plages `Range<u32>` au lieu de `Vec` et `String` par règle ;
-- internement des noms de propriétés, valeurs, classes et sélecteurs ;
-- index par compound le plus à droite, utilisé par la cascade et par
-  l'invalidation ;
-- IDs de règles stables, pour insertion/suppression/modification ;
-- `source_map` pour reconstruire `cssText` ou répondre au CSSOM ;
+- **fait en M1a** : règles aplaties, déclarations et sélecteurs en arènes,
+  plages `Range<u32>` au lieu de `Vec` par règle, index par compound le plus à
+  droite, source brute conservée, AST du parseur jeté après compilation ;
+- **reste pour M1b** : internement des noms et valeurs, arène d'opérations de
+  sélecteurs (au lieu des `Vec` internes), `source_map` avec spans, `Value`
+  compact ;
+- IDs de règles stables dès maintenant pour préparer insertion/suppression ;
+- `source_map` servira à reconstruire `cssText` ou répondre au CSSOM ;
 - source brute conservée comme filet de sécurité.
+
+L'IR M1a est déjà réutilisé par la cascade et par
+`Page::styles_for_viewport` : changer de viewport ne reparse plus le CSS. La
+mémoire reste proche de M0b, mais le pic du restyle baisse fortement puisqu'il
+n'y a plus d'AST temporaire.
 
 Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
 
@@ -206,7 +212,7 @@ règles « froides » pour les réactiver si une classe inconnue apparaît.
 | Étape | Objectif | Livrable | Critère d'acceptation |
 | --- | --- | --- | --- |
 | **M0** | Ne plus garder l'AST et densifier les styles | sources CSS brutes conservées, `StyleTree` en `Vec`, `styles_for_viewport` reparse à la demande | mémoire en baisse, tests verts |
-| **M1** | IR CSS compact | `StyleProgram` + index, utilisé par la cascade | matching plus rapide, mémoire en baisse |
+| **M1** | IR CSS compact | `StyleProgram` + index, utilisé par la cascade et le restyle | plus de reparse au changement de viewport, pic de restyle en baisse |
 | **M2** | Snapshot de page | `nav-cache`, clé de contenu, chargement chaud | `chatprime` chaud < ~0,5 s, pixels identiques |
 | **M3** | Invalidation par ressource | empreintes HTML/CSS/images, recompilation ciblée | une modification locale ne recompile que le nécessaire |
 | **M4** | Spécialisation par site | règles utiles, sélecteurs compilés, parties statiques/dynamiques | gain mesurable sur le corpus |
@@ -242,12 +248,30 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
 
 ### M1 — IR CSS compact
 
-- Introduire `StyleProgram` dans `nav-css`.
-- Le produire à partir de `StyleSheet::parse`, puis jeter l'AST.
-- Utiliser son index pour la cascade.
-- Garder la source et les spans pour le CSSOM et le debug.
-- Remplacer le reparse de `styles_for_viewport` par une réévaluation des
-  `@media` sur l'IR.
+**M1a — `StyleProgram` et source partagée.**
+
+- `StyleProgram` compile la feuille utilisateur et les feuilles auteur dans des
+  arènes plates : règles, sélecteurs, déclarations, conditions `@media`.
+- Une règle ne contient plus de `Vec` : elle référence ses plages avec
+  `Range<u32>`, son origine et sa feuille source.
+- L'index par compound le plus à droite est construit une fois, dans l'IR.
+- `StyleSheet` devient la représentation du parseur et porte sa source en
+  `Arc<str>` ; `Page` garde le `StyleProgram`, pas l'AST.
+- `StyleTree::compute_with_program` réutilise l'IR ;
+  `Page::styles_for_viewport` ne reparse plus le CSS.
+- `Declaration` est ramené de 144 à 56 octets en boxant le seul variant
+  `Padding`, ce qui divise le coût des déclarations par plus de deux.
+
+**M1b — compaction des valeurs (à venir).**
+
+- Interner les noms de propriétés, classes, identifiants et valeurs.
+- Remplacer les `Vec` internes des sélecteurs par une arène d'opérations.
+- Ajouter les spans source pour le CSSOM et le debug.
+- Mesurer avant/après ; ne pas complexifier sans gain démontré.
+
+Les résultats M1a sont dans [`profiling.md`](profiling.md). Le principal gain
+immédiat n'est pas le RSS au chargement, proche de M0b, mais le restyle : plus
+d'AST temporaire, un pic nettement plus bas et un temps divisé sur `youtube`.
 
 ### M2 — snapshot
 
@@ -275,6 +299,7 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
 | 2026-12-11 | `5e5d9ae` | — | Création du document | — |
 | 2026-12-11 | `0c35a01` | M0a | Sources CSS brutes, AST libéré | sans trim le RSS courant ne bouge pas ; avec trim `youtube` 140→110 Mo |
 | 2026-12-11 | `754cf4d` | M0b | `StyleTree` en `Vec` dense | load `chatprime` 105→88-95 Mo, `youtube` 140→129-131 Mo ; layout 129→105-112 Mo, 147→140-142 Mo |
+| 2026-12-11 | `e0b2ea5` | M1a | `StyleProgram` réutilisé, AST jeté après compilation | load proche de M0b ; restyle `youtube` 408→220 ms et pic 185→154 Mo, `chatprime` 4,6→3,6-3,8 s et pic 147→127-128 Mo |
 
 ## 8. Questions ouvertes
 

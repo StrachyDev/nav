@@ -720,11 +720,34 @@ l'emplacement du nœud dans l'arène ; il contient une entrée pour chaque nœud
 y compris les nœuds texte. Le `Vec` évite les seaux et le hachage d'une
 `HashMap`.
 
-`Page` ne conserve pas l'AST CSS après la cascade : seules les sources brutes
-des feuilles auteur sont gardées. `Page::stylesheet_count()` donne leur nombre
-et `Page::styles_for_viewport(width)` reparse ces sources pour calculer les
-styles d'un autre viewport. C'est une étape temporaire avant l'IR compact
-décrit dans [`compilation.md`](compilation.md).
+### Programmation CSS (implémenté dans `nav-css`)
+
+```rust
+pub struct StyleProgram {
+    // Règles aplaties : plages dans les arènes de sélecteurs, déclarations
+    // et conditions media, plus l'origine et la feuille source.
+    rules: Vec<CompiledRule>,
+    selectors: Vec<Selector>,
+    declarations: Vec<CompiledDeclaration>,
+    media: Vec<MediaCondition>,
+    // id / classe / tag / universel -> indices de règles candidates.
+    index: StyleIndex,
+    // CSS brut de chaque feuille, conservé pour le CSSOM et le debug.
+    sources: Vec<Arc<str>>,
+}
+```
+
+`StyleSheet` reste la représentation du parseur : elle porte ses règles et sa
+source, et sert à compiler un `StyleProgram`. `Page` ne conserve pas l'AST après
+la compilation : il garde le programme compilé, qui sert à la cascade initiale
+comme aux restyles. `Page::stylesheet_count()` donne le nombre de feuilles
+auteur et `Page::styles_for_viewport(width)` réévalue les conditions `@media`
+sur l'IR, sans reparser le CSS.
+
+L'index par compound le plus à droite est construit une fois avec le programme.
+Les déclarations sont stockées dans une arène plate et `Declaration` fait
+56 octets ; les `Vec` internes des sélecteurs et l'internement des valeurs
+resteront à compacter dans un incrément ultérieur, après mesure.
 
 Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.
