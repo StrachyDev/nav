@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
@@ -23,13 +24,14 @@ pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
 ///
 /// Equal computed styles are stored once: most elements on a page share a small
 /// number of styles, so a dense list of unique styles plus one `u32` id per node
-/// uses far less memory than one full [`ComputedStyle`] per element. The tree is
-/// currently immutable; a later mutation API must copy a style before changing
-/// it rather than editing a shared entry in place.
+/// uses far less memory than one full [`ComputedStyle`] per element. Each unique
+/// style is reference counted so layout can keep a handle instead of copying the
+/// style per box. The tree is currently immutable; a later mutation API must
+/// copy a style before changing it rather than editing a shared entry in place.
 #[derive(Debug)]
 pub struct StyleTree {
     /// Unique computed styles.
-    styles: Vec<ComputedStyle>,
+    styles: Vec<Arc<ComputedStyle>>,
     /// One index into `styles` per arena slot, indexed by `NodeId::index`.
     style_ids: Vec<u32>,
 }
@@ -136,7 +138,16 @@ impl StyleTree {
     /// Returns the computed style for `node`.
     pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
         let id = *self.style_ids.get(node.index())? as usize;
-        self.styles.get(id)
+        self.styles.get(id).map(Arc::as_ref)
+    }
+
+    /// Returns a shared handle to the computed style for `node`.
+    ///
+    /// Layout stores these handles per box, so equal styles stay shared instead
+    /// of being copied.
+    pub fn shared(&self, node: NodeId) -> Option<Arc<ComputedStyle>> {
+        let id = *self.style_ids.get(node.index())? as usize;
+        self.styles.get(id).cloned()
     }
 
     /// Returns how many distinct computed styles the tree retains.
@@ -172,7 +183,7 @@ fn compute_node(
     pool: &mut StylePool,
 ) {
     let style = {
-        let parent_style = &pool.styles[parent_id as usize];
+        let parent_style = pool.styles[parent_id as usize].as_ref();
         compute_style(document, node, parent_style, context, false)
     };
     let id = pool.intern(style);
@@ -326,7 +337,7 @@ fn compute_element(
 /// are never all alive at once. The fingerprint is only a bucket selector: full
 /// equality decides whether two styles are actually the same.
 struct StylePool {
-    styles: Vec<ComputedStyle>,
+    styles: Vec<Arc<ComputedStyle>>,
     buckets: HashMap<u64, Vec<u32>>,
 }
 
@@ -346,12 +357,12 @@ impl StylePool {
         let Self { styles, buckets } = self;
         let bucket = buckets.entry(key).or_default();
         for &id in bucket.iter() {
-            if styles[id as usize] == style {
+            if styles[id as usize].as_ref() == &style {
                 return id;
             }
         }
         let id = u32::try_from(styles.len()).expect("too many distinct computed styles");
-        styles.push(style);
+        styles.push(Arc::new(style));
         bucket.push(id);
         id
     }

@@ -31,7 +31,8 @@ impl BoxId {
 pub struct LayoutBox {
     node: Option<NodeId>,
     kind: BoxKind,
-    style: ComputedStyle,
+    /// Shared with every box that uses the same computed style.
+    style: Arc<ComputedStyle>,
     content: Rect,
     padding: Edges,
     border: Edges,
@@ -1131,14 +1132,14 @@ impl LayoutTree {
         let Some(root_node) = document_root_element(document) else {
             return tree;
         };
-        let Some(root_style) = styles.get(root_node) else {
+        let Some(root_style) = styles.shared(root_node) else {
             return tree;
         };
         if root_style.display == Display::None {
             return tree;
         }
 
-        let root_id = tree.build_box(document, styles, root_node, root_style.clone(), images);
+        let root_id = tree.build_box(document, styles, root_node, root_style, images);
         tree.root = Some(root_id);
         tree.build_parent_map();
         tree.layout_root(viewport_width);
@@ -1352,7 +1353,7 @@ impl LayoutTree {
         document: &Document,
         styles: &StyleTree,
         node: NodeId,
-        style: ComputedStyle,
+        style: Arc<ComputedStyle>,
         images: &HashMap<NodeId, std::sync::Arc<ImageData>>,
     ) -> BoxId {
         if let Some(image) = images.get(&node) {
@@ -1425,7 +1426,7 @@ impl LayoutTree {
             };
             match data {
                 NodeData::Element(_) => {
-                    let Some(style) = styles.get(child) else {
+                    let Some(style) = styles.shared(child) else {
                         continue;
                     };
                     if style.display == Display::None {
@@ -1435,7 +1436,7 @@ impl LayoutTree {
                         self.collect_children(document, styles, child, out, images);
                         continue;
                     }
-                    let id = self.build_box(document, styles, child, style.clone(), images);
+                    let id = self.build_box(document, styles, child, style, images);
                     out.push(id);
                 }
                 NodeData::Text(text) => {
@@ -1443,15 +1444,15 @@ impl LayoutTree {
                     if normalized.is_empty() {
                         continue;
                     }
-                    let Some(style) = styles.get(child) else {
+                    let Some(style) = styles.shared(child) else {
                         continue;
                     };
                     let transformed = transform_text(&normalized, style.text_transform);
-                    let line_height = used_line_height(&self.text, style);
+                    let line_height = used_line_height(&self.text, &style);
                     let id = self.push(LayoutBox {
                         node: Some(child),
                         kind: BoxKind::Text(transformed),
-                        style: style.clone(),
+                        style,
                         content: Rect::ZERO,
                         padding: Edges::ZERO,
                         margin: Edges::ZERO,
@@ -1520,7 +1521,7 @@ impl LayoutTree {
 
     fn make_anonymous_block(&mut self, children: Vec<BoxId>) -> BoxId {
         // Inherit a neutral style; real inheritance would need parent style.
-        let style = ComputedStyle::initial();
+        let style = Arc::new(ComputedStyle::initial());
         let line_height = used_line_height(&self.text, &style);
         self.push(LayoutBox {
             node: None,
@@ -4083,4 +4084,45 @@ fn find_body_element(document: &Document, parent: NodeId) -> Option<NodeId> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nav_css::StyleSheet;
+    use nav_dom::Attribute;
+
+    fn element(document: &mut Document, parent: NodeId, name: &str, class: &str) -> NodeId {
+        let node = document.create_element(name, [Attribute::new("class", class)]);
+        document.append_child(parent, node).expect("append element");
+        node
+    }
+
+    #[test]
+    fn boxes_share_styles_instead_of_copying_them() {
+        let mut document = Document::new();
+        let root = document.root();
+        let body = element(&mut document, root, "body", "");
+        let first = element(&mut document, body, "div", "card");
+        let second = element(&mut document, body, "div", "card");
+        let different = element(&mut document, body, "div", "other");
+        let styles = StyleTree::compute(
+            &document,
+            &[StyleSheet::parse(
+                "div { color: red; } .other { color: blue; }",
+            )],
+        );
+        let layout = LayoutTree::build(&document, &styles, 800.0);
+
+        let style = |node| {
+            layout
+                .boxes
+                .iter()
+                .find(|layout_box| layout_box.node == Some(node))
+                .map(|layout_box| Arc::clone(&layout_box.style))
+                .expect("box")
+        };
+        assert!(Arc::ptr_eq(&style(first), &style(second)));
+        assert!(!Arc::ptr_eq(&style(first), &style(different)));
+    }
 }
