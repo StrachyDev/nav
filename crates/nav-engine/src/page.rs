@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use nav_css::{ComputedStyle, StyleSheet, StyleSource, StyleTree, style_sources_from_document};
+use nav_css::{
+    ComputedStyle, DEFAULT_VIEWPORT_WIDTH, StyleProgram, StyleSheet, StyleSource, StyleTree,
+    style_sources_from_document,
+};
 use nav_dom::{Document, NodeData, NodeId};
 use nav_html::{ParsedDocument, QuirksMode, parse};
 use nav_layout::{ImageData, LayoutTree, ScrollableArea};
@@ -20,14 +23,14 @@ use nav_text::TextEngine;
 use crate::subresources::{SubresourceRequest, fetch_subresources};
 use crate::{Source, SourceError};
 
-/// A page that has been read, parsed and styled, with its stylesheet sources
-/// and images loaded.
+/// A page that has been read, parsed and styled, with its compiled stylesheet
+/// program and images loaded.
 #[derive(Debug)]
 pub struct Page {
     source: Source,
     base_url: Url,
     parsed: ParsedDocument,
-    stylesheet_sources: Vec<String>,
+    program: StyleProgram,
     styles: StyleTree,
     images: HashMap<NodeId, Arc<ImageData>>,
     text: Arc<TextEngine>,
@@ -56,18 +59,19 @@ impl Page {
     pub fn from_source(source: Source, fetcher: &Fetcher, text: Arc<TextEngine>) -> Self {
         let parsed = parse(source.text());
         let base_url = document_base_url(parsed.document(), source.url());
-        let (stylesheet_sources, stylesheets, images) =
+        let (stylesheets, images) =
             load_subresources(parsed.document(), &base_url, source.url(), fetcher);
-        let styles = StyleTree::compute(parsed.document(), &stylesheets);
-        // The parsed sheets are only needed for the initial cascade. Keep the
-        // raw sources for a later restyle and let the AST go.
-        drop(stylesheets);
+        // Compiling moves the parsed rules into flat arenas, so the author AST
+        // does not survive the initial cascade.
+        let program = StyleProgram::from_stylesheets(stylesheets);
+        let styles =
+            StyleTree::compute_with_program(parsed.document(), &program, DEFAULT_VIEWPORT_WIDTH);
 
         Self {
             source,
             base_url,
             parsed,
-            stylesheet_sources,
+            program,
             styles,
             images,
             text,
@@ -194,27 +198,19 @@ impl Page {
         self.parsed.errors()
     }
 
-    /// Returns the number of author stylesheets collected from the document.
-    ///
-    /// The parsed sheets are not retained after the initial cascade; only the
-    /// raw sources are kept for [`Page::styles_for_viewport`].
+    /// Returns the number of author stylesheets compiled into the page.
     pub fn stylesheet_count(&self) -> usize {
-        self.stylesheet_sources.len()
+        self.program.source_count()
     }
 
     /// Computes styles for another viewport width.
     ///
     /// The initial cascade is done by [`Page::load`] or
-    /// [`Page::from_source`] for the default viewport. This method reparses
-    /// the retained CSS sources, which is a temporary bridge until the
-    /// compact style program replaces the parser AST.
+    /// [`Page::from_source`] for the default viewport. The compiled program is
+    /// reused here; only its media conditions are evaluated again, so the CSS
+    /// is not parsed a second time.
     pub fn styles_for_viewport(&self, viewport_width: f32) -> StyleTree {
-        let sheets: Vec<StyleSheet> = self
-            .stylesheet_sources
-            .iter()
-            .map(|css| StyleSheet::parse(css))
-            .collect();
-        StyleTree::compute_with_viewport(self.document(), &sheets, viewport_width)
+        StyleTree::compute_with_program(self.document(), &self.program, viewport_width)
     }
 
     /// Returns the styles computed for every node of the document.
@@ -475,11 +471,7 @@ fn load_subresources(
     base_url: &Url,
     document_url: &Url,
     fetcher: &Fetcher,
-) -> (
-    Vec<String>,
-    Vec<StyleSheet>,
-    HashMap<NodeId, Arc<ImageData>>,
-) {
+) -> (Vec<StyleSheet>, HashMap<NodeId, Arc<ImageData>>) {
     let local_allowed = document_url.scheme() == "file";
     let allowed = |url: &Url| local_allowed || url.scheme() != "file";
     let mut requests: Vec<SubresourceRequest> = Vec::new();
@@ -523,19 +515,13 @@ fn load_subresources(
 
     let mut loaded = fetch_subresources(fetcher, &requests);
 
-    let mut stylesheet_sources = Vec::new();
     let mut stylesheets = Vec::new();
     for slot in slots {
         match slot {
-            SheetSlot::Inline(css) => {
-                let parsed = StyleSheet::parse(&css);
-                stylesheet_sources.push(css);
-                stylesheets.push(parsed);
-            }
+            SheetSlot::Inline(css) => stylesheets.push(StyleSheet::parse_owned(css)),
             SheetSlot::External(index) => {
-                if let Some((css, parsed)) = loaded[index].take_stylesheet() {
-                    stylesheet_sources.push(css);
-                    stylesheets.push(parsed);
+                if let Some(sheet) = loaded[index].take_stylesheet() {
+                    stylesheets.push(sheet);
                 }
             }
         }
@@ -544,7 +530,7 @@ fn load_subresources(
         .into_iter()
         .filter_map(|(node, index)| loaded[index].image().map(|image| (node, image)))
         .collect();
-    (stylesheet_sources, stylesheets, images)
+    (stylesheets, images)
 }
 
 /// Calls `found` with every `<img>` and the URL it displays: `src`, or the

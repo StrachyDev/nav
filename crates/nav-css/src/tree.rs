@@ -4,9 +4,10 @@
 
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
+use crate::program::StyleProgram;
 use crate::selector::INLINE_SPECIFICITY;
 use crate::style::{ComputedStyle, Declaration, Display, LetterSpacingSpec, LineHeightSpec};
-use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute, user_agent_stylesheet};
+use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute};
 
 /// Default viewport width used to evaluate media queries.
 pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
@@ -25,8 +26,13 @@ impl StyleTree {
     ///
     /// Media queries are evaluated against [`DEFAULT_VIEWPORT_WIDTH`]. Use
     /// [`StyleTree::compute_with_viewport`] for another width.
+    ///
+    /// This convenience path compiles the parsed sheets into a temporary
+    /// [`StyleProgram`]; page loading builds one program and calls
+    /// [`StyleTree::compute_with_program`] instead.
     pub fn compute(document: &Document, sheets: &[StyleSheet]) -> Self {
-        Self::compute_with_viewport(document, sheets, DEFAULT_VIEWPORT_WIDTH)
+        let program = StyleProgram::from_sheet_refs(sheets);
+        Self::compute_with_program(document, &program, DEFAULT_VIEWPORT_WIDTH)
     }
 
     /// Computes styles, evaluating media queries against `viewport_width`.
@@ -35,15 +41,24 @@ impl StyleTree {
         sheets: &[StyleSheet],
         viewport_width: f32,
     ) -> Self {
-        let user_agent = user_agent_stylesheet();
-        let mut all_sheets = Vec::with_capacity(sheets.len() + 1);
-        all_sheets.push(user_agent);
-        all_sheets.extend(sheets.iter());
-
-        Self::compute_with(document, &all_sheets, viewport_width)
+        let program = StyleProgram::from_sheet_refs(sheets);
+        Self::compute_with_program(document, &program, viewport_width)
     }
 
-    fn compute_with(document: &Document, sheets: &[&StyleSheet], viewport_width: f32) -> Self {
+    /// Computes styles from an already compiled [`StyleProgram`].
+    ///
+    /// The program holds the user-agent and author rules, so changing the
+    /// viewport only re-evaluates its media conditions; the CSS is not parsed
+    /// again.
+    pub fn compute_with_program(
+        document: &Document,
+        program: &StyleProgram,
+        viewport_width: f32,
+    ) -> Self {
+        Self::compute_with(document, program, viewport_width)
+    }
+
+    fn compute_with(document: &Document, program: &StyleProgram, viewport_width: f32) -> Self {
         let initial = ComputedStyle::initial();
         let mut styles = vec![initial.clone(); document.node_count()];
 
@@ -60,7 +75,7 @@ impl StyleTree {
         let mut root_font_size = initial.font_size;
         if let Some(root_element) = root_element {
             let context = ComputeContext {
-                sheets,
+                program,
                 viewport_width,
                 root_font_size,
             };
@@ -68,7 +83,7 @@ impl StyleTree {
             root_font_size = style.font_size;
             styles[root_element.index()] = style.clone();
             let context = ComputeContext {
-                sheets,
+                program,
                 viewport_width,
                 root_font_size,
             };
@@ -78,7 +93,7 @@ impl StyleTree {
         }
 
         let context = ComputeContext {
-            sheets,
+            program,
             viewport_width,
             root_font_size,
         };
@@ -108,7 +123,7 @@ struct Priority {
 
 /// Values shared by every node during one style computation.
 struct ComputeContext<'a> {
-    sheets: &'a [&'a StyleSheet],
+    program: &'a StyleProgram,
     viewport_width: f32,
     root_font_size: f32,
 }
@@ -164,55 +179,53 @@ fn compute_element(
     context: &ComputeContext<'_>,
     is_root: bool,
 ) -> ComputedStyle {
-    let mut matched = Vec::new();
-    let mut order = 0;
+    let inline = element
+        .attribute("style")
+        .map(parse_style_attribute)
+        .unwrap_or_default();
+    let mut matched: Vec<(Priority, &Declaration)> = Vec::new();
     let mut candidates = Vec::new();
 
-    for sheet in context.sheets {
-        sheet.candidates(element, &mut candidates);
-        for &rule_index in &candidates {
-            let rule = &sheet.rules[rule_index];
-            if !rule.media_matches(context.viewport_width) {
-                continue;
-            }
-            let specificity = rule
-                .selectors
-                .iter()
-                .filter(|selector| selector.matches(document, node))
-                .map(|selector| selector.specificity())
-                .max();
-            let Some(specificity) = specificity else {
-                continue;
-            };
-
-            for declaration in &rule.declarations {
-                matched.push((
-                    Priority {
-                        important: declaration.important,
-                        origin: sheet.origin,
-                        specificity,
-                        order,
-                    },
-                    declaration.clone(),
-                ));
-                order += 1;
-            }
+    context.program.candidates(element, &mut candidates);
+    for &rule_index in &candidates {
+        let rule = context.program.rule(rule_index);
+        if !context.program.media_matches(rule, context.viewport_width) {
+            continue;
         }
-    }
+        let specificity = context
+            .program
+            .selectors(rule)
+            .iter()
+            .filter(|selector| selector.matches(document, node))
+            .map(|selector| selector.specificity())
+            .max();
+        let Some(specificity) = specificity else {
+            continue;
+        };
 
-    if let Some(text) = element.attribute("style") {
-        for declaration in parse_style_attribute(text) {
+        for (offset, declaration) in context.program.declarations(rule).iter().enumerate() {
             matched.push((
                 Priority {
                     important: declaration.important,
-                    origin: Origin::Author,
-                    specificity: INLINE_SPECIFICITY,
-                    order,
+                    origin: rule.origin,
+                    specificity,
+                    order: rule.declarations.start as usize + offset,
                 },
-                declaration,
+                &declaration.declaration,
             ));
-            order += 1;
         }
+    }
+
+    for (offset, declaration) in inline.iter().enumerate() {
+        matched.push((
+            Priority {
+                important: declaration.important,
+                origin: Origin::Author,
+                specificity: INLINE_SPECIFICITY,
+                order: context.program.declaration_count() + offset,
+            },
+            &declaration.declaration,
+        ));
     }
 
     matched.sort_by_key(|(priority, _)| *priority);
@@ -225,9 +238,9 @@ fn compute_element(
     // Custom properties are resolved lazily, so they must all be in place
     // before any `var()` reference is substituted, whatever the source order.
     for (_, declaration) in &matched {
-        if matches!(declaration.declaration, Declaration::Custom { .. }) {
+        if matches!(declaration, Declaration::Custom { .. }) {
             style.apply(
-                &declaration.declaration,
+                declaration,
                 parent_font_size,
                 context.root_font_size,
                 &mut pending_line_height,
@@ -236,11 +249,11 @@ fn compute_element(
         }
     }
     for (_, declaration) in matched {
-        if matches!(declaration.declaration, Declaration::Custom { .. }) {
+        if matches!(declaration, Declaration::Custom { .. }) {
             continue;
         }
         style.apply(
-            &declaration.declaration,
+            declaration,
             parent_font_size,
             context.root_font_size,
             &mut pending_line_height,

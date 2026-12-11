@@ -240,7 +240,8 @@ fn restyles_for_another_viewport() {
         Color::rgb(1, 2, 3)
     );
 
-    // The parsed sheets are gone, but the raw sources are kept for a restyle.
+    // The page keeps the compiled program, not the parser AST, so the restyle
+    // re-evaluates the media conditions instead of reparsing the CSS.
     let narrow = page.styles_for_viewport(400.0);
     assert_eq!(
         narrow.get(paragraph).expect("narrow style").color,

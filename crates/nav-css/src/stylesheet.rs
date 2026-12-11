@@ -2,16 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
 };
-use nav_dom::{Document, Element, HTML_NAMESPACE, Node, NodeData, NodeId};
+use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
-use crate::selector::{Selector, SelectorKey};
+use crate::selector::Selector;
 use crate::style::{
     AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
     CalcLength, Clear, Color, Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap,
@@ -110,7 +111,7 @@ pub(crate) struct MediaCondition {
 }
 
 impl MediaCondition {
-    fn matches(&self, viewport_width: f32) -> bool {
+    pub(crate) fn matches(&self, viewport_width: f32) -> bool {
         self.queries.is_empty()
             || self
                 .queries
@@ -120,69 +121,25 @@ impl MediaCondition {
 }
 
 /// A parsed CSS stylesheet.
-#[derive(Debug)]
+///
+/// This is the parser representation, not the runtime one: [`StyleProgram`]
+/// flattens its rules into compact arenas and owns the source text.
+///
+/// [`StyleProgram`]: crate::StyleProgram
 pub struct StyleSheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<StyleRule>,
-    index: RuleIndex,
+    pub(crate) source: Arc<str>,
 }
 
-/// Lookup tables for candidate rules, keyed by the rightmost selector.
-#[derive(Debug, Default)]
-struct RuleIndex {
-    by_id: HashMap<Box<str>, Vec<usize>>,
-    by_class: HashMap<Box<str>, Vec<usize>>,
-    by_tag: HashMap<Box<str>, Vec<usize>>,
-    universal: Vec<usize>,
-}
-
-impl RuleIndex {
-    fn build(rules: &[StyleRule]) -> Self {
-        let mut index = Self::default();
-        for (rule_index, rule) in rules.iter().enumerate() {
-            for selector in &rule.selectors {
-                match selector.key() {
-                    SelectorKey::Id(id) => {
-                        index.by_id.entry(id.into()).or_default().push(rule_index)
-                    }
-                    SelectorKey::Class(class) => index
-                        .by_class
-                        .entry(class.into())
-                        .or_default()
-                        .push(rule_index),
-                    SelectorKey::Tag(tag) => index
-                        .by_tag
-                        .entry(tag.to_ascii_lowercase().into())
-                        .or_default()
-                        .push(rule_index),
-                    SelectorKey::Universal => index.universal.push(rule_index),
-                }
-            }
-        }
-        index
-    }
-
-    fn candidates(&self, element: &Element, out: &mut Vec<usize>) {
-        out.clear();
-        out.extend_from_slice(&self.universal);
-        if let Some(id) = element.attribute("id")
-            && let Some(rules) = self.by_id.get(id)
-        {
-            out.extend_from_slice(rules);
-        }
-        if let Some(classes) = element.attribute("class") {
-            for class in classes.split_ascii_whitespace() {
-                if let Some(rules) = self.by_class.get(class) {
-                    out.extend_from_slice(rules);
-                }
-            }
-        }
-        let tag = element.name().to_ascii_lowercase();
-        if let Some(rules) = self.by_tag.get(tag.as_str()) {
-            out.extend_from_slice(rules);
-        }
-        out.sort_unstable();
-        out.dedup();
+impl fmt::Debug for StyleSheet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StyleSheet")
+            .field("origin", &self.origin)
+            .field("rules", &self.rules)
+            .field("source_len", &self.source.len())
+            .finish()
     }
 }
 
@@ -192,31 +149,48 @@ impl StyleSheet {
         Self::parse_with_origin(css, Origin::Author)
     }
 
+    /// Parses an author stylesheet, taking ownership of its source text.
+    pub fn parse_owned(css: String) -> Self {
+        Self::parse_owned_with_origin(css, Origin::Author)
+    }
+
     fn parse_with_origin(css: &str, origin: Origin) -> Self {
-        let mut parser = Parser::new(css);
-        let mut rule_parser = RuleParser::default();
-        let mut rules = Vec::new();
-
-        for result in StyleSheetParser::new(&mut parser, &mut rule_parser) {
-            let Ok(mut found) = result else {
-                continue;
-            };
-            rules.append(&mut found);
-        }
-        rules.retain(|rule| !rule.declarations.is_empty());
-
-        let index = RuleIndex::build(&rules);
+        let rules = parse_rules(css);
         Self {
             origin,
             rules,
-            index,
+            source: Arc::from(css),
         }
     }
 
-    /// Appends rule indices that could match `element`, in source order.
-    pub(crate) fn candidates(&self, element: &Element, out: &mut Vec<usize>) {
-        self.index.candidates(element, out);
+    fn parse_owned_with_origin(css: String, origin: Origin) -> Self {
+        let rules = parse_rules(&css);
+        Self {
+            origin,
+            rules,
+            source: Arc::from(css),
+        }
     }
+
+    /// Returns the source text this stylesheet was parsed from.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+}
+
+fn parse_rules(css: &str) -> Vec<StyleRule> {
+    let mut parser = Parser::new(css);
+    let mut rule_parser = RuleParser::default();
+    let mut rules = Vec::new();
+
+    for result in StyleSheetParser::new(&mut parser, &mut rule_parser) {
+        let Ok(mut found) = result else {
+            continue;
+        };
+        rules.append(&mut found);
+    }
+    rules.retain(|rule| !rule.declarations.is_empty());
+    rules
 }
 
 /// Returns the shared user-agent stylesheet.
@@ -329,15 +303,7 @@ pub(crate) struct StyleRule {
     pub(crate) selectors: Vec<Selector>,
     pub(crate) declarations: Vec<ParsedDeclaration>,
     /// Conditions from enclosing `@media` rules; all must match.
-    media: Vec<MediaCondition>,
-}
-
-impl StyleRule {
-    pub(crate) fn media_matches(&self, viewport_width: f32) -> bool {
-        self.media
-            .iter()
-            .all(|condition| condition.matches(viewport_width))
-    }
+    pub(crate) media: Vec<MediaCondition>,
 }
 
 #[derive(Clone, Debug)]
@@ -944,7 +910,7 @@ fn parse_declaration(
     } else if name.eq_ignore_ascii_case("margin-left") {
         vec![Declaration::MarginLeft(parse_margin_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding") {
-        vec![Declaration::Padding(parse_padding_edges(input)?)]
+        vec![Declaration::Padding(Box::new(parse_padding_edges(input)?))]
     } else if name.eq_ignore_ascii_case("padding-top") {
         vec![Declaration::PaddingTop(parse_padding_value(input)?)]
     } else if name.eq_ignore_ascii_case("padding-right") {

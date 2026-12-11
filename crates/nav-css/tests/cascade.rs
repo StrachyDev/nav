@@ -6,9 +6,9 @@ use nav_css::{
     AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
     FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, StyleSheet,
-    StyleTree, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
-    WhiteSpace, stylesheets_from_document,
+    MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType,
+    StyleProgram, StyleSheet, StyleTree, TextAlign, TextDecoration, TextTransform, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -2705,4 +2705,42 @@ fn line_clamp_none_clears_the_limit() {
 
     let tree = StyleTree::compute(&document, &sheets);
     assert_eq!(style(&tree, div).line_clamp, None);
+}
+
+#[test]
+fn compiles_multiple_sheets_into_one_program() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let program = StyleProgram::from_stylesheets(vec![
+        StyleSheet::parse("p { color: red; }"),
+        StyleSheet::parse("p { color: blue; }"),
+    ]);
+
+    assert_eq!(program.source_count(), 2);
+
+    let tree = StyleTree::compute_with_program(&document, &program, 800.0);
+    // Author sheets keep their document order, so the later rule wins the tie.
+    assert_eq!(style(&tree, paragraph).color, Color::BLUE);
+}
+
+#[test]
+fn reuses_a_style_program_across_viewports() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let program = StyleProgram::from_stylesheets(vec![StyleSheet::parse(
+        "p { color: blue; } \
+         @media (min-width: 600px) { p { color: rgb(1, 2, 3); } }",
+    )]);
+
+    let wide = StyleTree::compute_with_program(&document, &program, 800.0);
+    assert_eq!(style(&wide, paragraph).color, Color::rgb(1, 2, 3));
+
+    // The same compiled rules are reused; only the media conditions are
+    // evaluated again for the narrower viewport.
+    let narrow = StyleTree::compute_with_program(&document, &program, 400.0);
+    assert_eq!(style(&narrow, paragraph).color, Color::BLUE);
 }

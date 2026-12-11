@@ -43,10 +43,7 @@ impl SubresourceRequest {
 
 /// The outcome of one request.
 pub(crate) enum Loaded {
-    Stylesheet {
-        css: String,
-        parsed: Box<StyleSheet>,
-    },
+    Stylesheet(StyleSheet),
     Image(Arc<ImageData>),
     Failed,
 }
@@ -54,9 +51,9 @@ pub(crate) enum Loaded {
 impl Loaded {
     /// Takes the stylesheet out, leaving `Failed`; a stylesheet linked twice
     /// is applied once, as it is fetched once.
-    pub(crate) fn take_stylesheet(&mut self) -> Option<(String, StyleSheet)> {
+    pub(crate) fn take_stylesheet(&mut self) -> Option<StyleSheet> {
         match std::mem::replace(self, Self::Failed) {
-            Self::Stylesheet { css, parsed } => Some((css, *parsed)),
+            Self::Stylesheet(sheet) => Some(sheet),
             other => {
                 *self = other;
                 None
@@ -138,8 +135,7 @@ fn load_stylesheet(resource: &Resource) -> Loaded {
         return Loaded::Failed;
     }
     let css = decode_text(resource.body(), resource.charset());
-    let parsed = Box::new(StyleSheet::parse(&css));
-    Loaded::Stylesheet { css, parsed }
+    Loaded::Stylesheet(StyleSheet::parse_owned(css))
 }
 
 fn load_image(resource: &Resource) -> Loaded {

@@ -25,11 +25,13 @@
 //! combine pixel, percentage and `rem` values, and relative units are
 //! supported for `font-size` and `line-height`.
 
+mod program;
 mod selector;
 mod style;
 mod stylesheet;
 mod tree;
 
+pub use program::StyleProgram;
 pub use style::{
     AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
     CalcLength, Clear, Color, ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap,
