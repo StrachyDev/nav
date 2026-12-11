@@ -14,8 +14,8 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::{Args, Builtin, Global, Settled};
-use crate::heap::{self, ObjectRef, PropertyKey};
+use super::{Args, Builtin, Global, Settled, collection, unsupported};
+use crate::heap::{self, Internal, ObjectRef, PropertyKey};
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -27,14 +27,17 @@ const DEPTH: usize = 2;
 /// Elements shown before `... more items`.
 const MAX_ARRAY_LENGTH: usize = 100;
 
-pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
+pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
     match builtin {
         Builtin::ConsoleLog
         | Builtin::ConsoleInfo
         | Builtin::ConsoleWarn
         | Builtin::ConsoleError
         | Builtin::ConsoleDebug => {
+            collection::take_shown();
             let line = format_arguments(&cx.args)?;
+            // Showing a map goes through its tombstones too.
+            cx.charge(collection::take_shown())?;
             heap::print(line)?;
             Ok(JsValue::Undefined)
         }
@@ -77,6 +80,13 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
             };
             chars.next();
             rest = remaining;
+            // `%s` inspects with a depth of 0, `%j` gives JSON, `%o` shows
+            // hidden properties four levels deep.
+            if matches!(spec, 's' | 'j' | 'o') && collection::is_keyed(arg) {
+                return Err(unsupported(format!(
+                    "`%{spec}` of a Map or a Set is not supported yet"
+                )));
+            }
             match spec {
                 's' => match arg {
                     JsValue::String(text) => out.push_str(text),
@@ -247,6 +257,9 @@ impl Inspector {
                 }
             };
             return Ok(format!("[Circular *{number}]"));
+        }
+        if let Some(text) = self.keyed(value, object, depth, id)? {
+            return Ok(text);
         }
         let is_array = heap::is_array(value);
         let function = matches!(value, JsValue::Function(_));
@@ -686,6 +699,132 @@ impl Inspector {
         }
         Ok(grouped)
     }
+}
+
+impl Inspector {
+    /// A map, a set or one of their prototypes, as `formatRaw` shows them
+    /// with `formatMap` and `formatSet`: `Map(2) { 'a' => 1, 'b' => 2 }`,
+    /// `Set(1) { 1 }`, own enumerable properties after the entries,
+    /// `Object [Map] {}`; `None` for any other object.
+    fn keyed(
+        &mut self,
+        value: &JsValue,
+        object: &ObjectRef,
+        depth: usize,
+        id: usize,
+    ) -> Result<Option<String>, Error> {
+        let (tag, size, entries, width) =
+            if let Some((kind, size, entries)) = collection::contents(object, MAX_ARRAY_LENGTH) {
+                let (tag, width) = if kind == Internal::Map {
+                    ("Map", 2)
+                } else {
+                    ("Set", 1)
+                };
+                (tag, Some(size), entries, width)
+            } else if let Some(tag) = collection::prototype_tag(object) {
+                (tag, None, Vec::new(), 1)
+            } else {
+                return Ok(None);
+            };
+        let keys = heap::own_keys(object)?;
+        let constructor = heap::constructor_name(object)?;
+        let constructor = constructor.as_deref();
+        let prefix = match size {
+            Some(size) => prefix(constructor, tag, tag, &format!("({size})")),
+            None => prefix(constructor, tag, "Object", ""),
+        };
+        if size.unwrap_or(0) == 0 && keys.is_empty() {
+            return Ok(Some(format!("{prefix}{{}}")));
+        }
+        if depth > DEPTH {
+            // `getCtxStyle`: without a constructor, the fallback would be the
+            // class, the same as the tag, which gives `Object`.
+            let fallback = if constructor.is_none() { "Object" } else { "" };
+            let short = prefix_of(constructor, tag, fallback);
+            return Ok(Some(match constructor {
+                Some(_) => format!("[{short}]"),
+                None => short,
+            }));
+        }
+        self.current_depth = depth;
+        self.path.push(id);
+        self.indentation += 2;
+        let mut output = Vec::new();
+        let result = (|| -> Result<(), Error> {
+            let size = size.unwrap_or(0);
+            for entry in entries.chunks(width).take(MAX_ARRAY_LENGTH) {
+                let mut shown = self.value(&entry[0], depth + 1)?;
+                if let Some(value) = entry.get(1) {
+                    shown = format!("{shown} => {}", self.value(value, depth + 1)?);
+                }
+                output.push(shown);
+            }
+            let more = size.saturating_sub(MAX_ARRAY_LENGTH);
+            if more > 0 {
+                output.push(format!(
+                    "... {more} more item{}",
+                    if more > 1 { "s" } else { "" }
+                ));
+            }
+            for key in &keys {
+                // An accessor is shown, never called.
+                let shown = match heap::own_accessor(object, key) {
+                    Some((true, true)) => "[Getter/Setter]".to_owned(),
+                    Some((true, false)) => "[Getter]".to_owned(),
+                    Some(_) => "[Setter]".to_owned(),
+                    None => {
+                        let element = heap::get(value, &PropertyKey::from_name(key.clone()))?;
+                        self.value(&element, depth + 1)?
+                    }
+                };
+                output.push(format!("{}: {shown}", key_text(key)));
+            }
+            Ok(())
+        })();
+        self.indentation -= 2;
+        self.path.pop();
+        result?;
+        // The reference goes in the base, which counts in the width.
+        let base = match self.circular.iter().find(|(other, _)| *other == id) {
+            Some((_, number)) => format!("<ref *{number}>"),
+            None => String::new(),
+        };
+        let open = format!("{prefix}{{");
+        self.reduce(output, &base, &open, "}", false, false, value, 0, depth)
+            .map(Some)
+    }
+}
+
+/// `getPrefix` of `util.inspect`: the constructor, the size, and the tag
+/// when the constructor's name does not already say it.
+fn prefix(constructor: Option<&str>, tag: &str, fallback: &str, size: &str) -> String {
+    let Some(constructor) = constructor else {
+        if !tag.is_empty() && fallback != tag {
+            return format!("[{fallback}{size}: null prototype] [{tag}] ");
+        }
+        return format!("[{fallback}{size}: null prototype] ");
+    };
+    let mut result = format!("{constructor}{size} ");
+    if !tag.is_empty() {
+        let shown = match constructor.find(tag) {
+            None => true,
+            Some(position) => constructor[position + tag.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.to_lowercase().eq(std::iter::once(next))),
+        };
+        if shown {
+            let _ = write!(result, "[{tag}] ");
+        }
+    }
+    result
+}
+
+/// `getPrefix` without its trailing space, as a value too deep shows.
+fn prefix_of(constructor: Option<&str>, tag: &str, fallback: &str) -> String {
+    let mut text = prefix(constructor, tag, fallback, "");
+    text.pop();
+    text
 }
 
 /// Pads `text` to `width` characters, at the start for numbers.

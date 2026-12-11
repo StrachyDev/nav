@@ -210,6 +210,19 @@ pub fn workloads() -> Vec<Workload> {
              });\n\
              all.length;",
         ),
+        (
+            "collections",
+            "const m = new Map();\n\
+             for (let i = 0; i < 20000; i++) m.set(\"k\" + (i % 5000), i);\n\
+             let total = 0;\n\
+             for (let i = 0; i < 20000; i++) {\n\
+               if (m.has(\"k\" + i)) total += m.get(\"k\" + i);\n\
+               m.delete(\"k\" + (i % 7));\n\
+             }\n\
+             const s = new Set();\n\
+             m.forEach((v, k) => { s.add(v % 100); });\n\
+             total + m.size + s.size;",
+        ),
     ]
     .into_iter()
     .map(|(name, source)| Workload {

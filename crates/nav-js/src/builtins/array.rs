@@ -327,6 +327,11 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
                 .collect()
         }
         JsValue::Object(object) if heap::is_array(&items) => heap::array_values(object),
+        _ if super::collection::is_keyed(&items) => {
+            return Err(unsupported(
+                "`Array.from` of a Map or a Set needs its iterator, which is not supported yet",
+            ));
+        }
         JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
         object => {
             let length = cx.length_of(object)?;
