@@ -45,7 +45,7 @@ use crate::ast::{ArithOp, CompareOp, LogicalOp, SCRIPT};
 use crate::infer::SpecId;
 use crate::ir::{Expr, ExprKind, Spec, Stmt, Target, visit, walk_exprs};
 use crate::types::{Kind, TypeSet};
-use crate::value::Value;
+use crate::value::{JsValue, Value};
 use crate::{Error, ErrorKind};
 
 /// State shared by the interpreter and native code, read and written by the
@@ -104,7 +104,7 @@ impl Repr {
             Kind::Number => Some(Self::Number),
             Kind::Boolean => Some(Self::Bool),
             Kind::Undefined | Kind::Null => Some(Self::Unit),
-            Kind::String => None,
+            Kind::String | Kind::Object => None,
         }
     }
 
@@ -190,7 +190,7 @@ impl NativeCode {
     pub(crate) fn call(
         &self,
         id: SpecId,
-        args: &[Value],
+        args: &[JsValue],
         context: &mut NativeContext,
     ) -> Result<u64, Error> {
         let Some(Some((entry, params))) = self.entries.get(id) else {
@@ -365,27 +365,27 @@ fn spec_signature(
     Ok(signature)
 }
 
-fn to_bits(value: &Value) -> u64 {
+fn to_bits(value: &JsValue) -> u64 {
     match value {
-        Value::Number(number) => number.to_bits(),
-        Value::Boolean(boolean) => u64::from(*boolean),
-        Value::Undefined | Value::Null | Value::String(_) => 0,
+        JsValue::Number(number) => number.to_bits(),
+        JsValue::Boolean(boolean) => u64::from(*boolean),
+        JsValue::Undefined | JsValue::Null | JsValue::String(_) | JsValue::Object(_) => 0,
     }
 }
 
 /// Converts the bits returned for a value of type `ty` back to a value.
-pub(crate) fn from_bits(ty: TypeSet, bits: u64) -> Option<Value> {
+pub(crate) fn from_bits(ty: TypeSet, bits: u64) -> Option<JsValue> {
     Some(match ty.single()? {
-        Kind::Number => Value::Number(f64::from_bits(bits)),
-        Kind::Boolean => Value::Boolean(bits & 0xff != 0),
-        Kind::Undefined => Value::Undefined,
-        Kind::Null => Value::Null,
-        Kind::String => return None,
+        Kind::Number => JsValue::Number(f64::from_bits(bits)),
+        Kind::Boolean => JsValue::Boolean(bits & 0xff != 0),
+        Kind::Undefined => JsValue::Undefined,
+        Kind::Null => JsValue::Null,
+        Kind::String | Kind::Object => return None,
     })
 }
 
 /// The script result recorded in the context by native code.
-pub(crate) fn completion(context: &NativeContext) -> Option<Value> {
+pub(crate) fn completion(context: &NativeContext) -> Option<JsValue> {
     let index = usize::try_from(context.completion_kind)
         .ok()?
         .checked_sub(1)?;
@@ -435,11 +435,11 @@ fn supported(expr: &Expr) -> bool {
         return false;
     }
     match &expr.kind {
-        ExprKind::Const(value) => !matches!(value, Value::String(_)),
+        ExprKind::Const(value) => !matches!(value, Value::String(_) | Value::Object(_)),
         ExprKind::Increment { from, .. } => *from == Some(Kind::Number),
-        ExprKind::Same { kind, .. } => *kind != Kind::String,
-        ExprKind::Convert { to, from, .. } => *to != Target::String && *from != Kind::String,
-        ExprKind::Logical { test, .. } => test.is_some_and(|kind| kind != Kind::String),
+        ExprKind::Same { kind, .. } => !kind.becomes_string(),
+        ExprKind::Convert { to, from, .. } => *to != Target::String && !from.becomes_string(),
+        ExprKind::Logical { test, .. } => test.is_some_and(|kind| !kind.becomes_string()),
         ExprKind::Local(_)
         | ExprKind::Assign { .. }
         | ExprKind::Arith { .. }
@@ -451,6 +451,11 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Unreachable(_) => true,
         ExprKind::Concat { .. }
         | ExprKind::StringCompare { .. }
+        | ExprKind::NewObject { .. }
+        | ExprKind::NewArray(_)
+        | ExprKind::GetProp { .. }
+        | ExprKind::SetProp { .. }
+        | ExprKind::IncrementProp { .. }
         | ExprKind::TypeOf { .. }
         | ExprKind::Dynamic { .. } => false,
     }
@@ -829,7 +834,7 @@ impl Codegen<'_, '_> {
                     self.builder.ins().iconst(types::I8, i64::from(*boolean))
                 }
                 Value::Undefined | Value::Null => self.builder.ins().iconst(types::I8, 0),
-                Value::String(_) => return Err(unsupported()),
+                Value::String(_) | Value::Object(_) => return Err(unsupported()),
             },
             ExprKind::Local(local) => self.builder.use_var(self.vars[*local]),
             ExprKind::Assign { local, value } => {
@@ -909,7 +914,7 @@ impl Codegen<'_, '_> {
                     self.expr(right)?;
                     self.builder.ins().iconst(types::I8, i64::from(!*negate))
                 }
-                Kind::String => return Err(unsupported()),
+                Kind::String | Kind::Object => return Err(unsupported()),
             },
             ExprKind::Negate(operand) => {
                 let operand = self.expr_as(operand, Repr::Number)?;
@@ -976,7 +981,7 @@ impl Codegen<'_, '_> {
             }
             Kind::Boolean => value,
             Kind::Undefined | Kind::Null => self.builder.ins().iconst(types::I8, 0),
-            Kind::String => return Err(unsupported()),
+            Kind::String | Kind::Object => return Err(unsupported()),
         })
     }
 
@@ -991,7 +996,9 @@ impl Codegen<'_, '_> {
             (Target::Number, Kind::Undefined) => self.number(f64::NAN),
             (Target::Number, Kind::Null) => self.number(0.0),
             (Target::Boolean, kind) => self.truthy(kind, value)?,
-            (Target::String, _) | (Target::Number, Kind::String) => return Err(unsupported()),
+            (Target::String, _) | (Target::Number, Kind::String | Kind::Object) => {
+                return Err(unsupported());
+            }
         })
     }
 

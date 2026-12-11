@@ -17,12 +17,13 @@
 use std::sync::Arc;
 
 use crate::ast::LogicalOp;
+use crate::heap;
 use crate::infer::SpecId;
-use crate::ir::{DynamicOp, Expr, ExprKind, Spec, Stmt, Target};
+use crate::ir::{DynamicOp, Expr, ExprKind, PropKey, Spec, Stmt, Target};
 use crate::native::{self, NativeCode, NativeContext};
 use crate::runtime::{Counters, Flow, Outcome};
 use crate::types::{Kind, TypeSet};
-use crate::value::{self, Value};
+use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
 
 pub(crate) fn run(
@@ -31,6 +32,25 @@ pub(crate) fn run(
     limits: Limits,
     verify: bool,
 ) -> Result<Outcome, Error> {
+    heap::begin_run(limits.max_objects);
+    let result = run_values(specs, native, limits, verify);
+    // Every value of the run is dropped by now, even after an error: the
+    // final cycle pass frees what a failed run leaves behind.
+    let memory = heap::end_run();
+    let (value, counters) = result?;
+    Ok(Outcome {
+        value,
+        counters,
+        memory,
+    })
+}
+
+fn run_values(
+    specs: &[Spec],
+    native: Option<&NativeCode>,
+    limits: Limits,
+    verify: bool,
+) -> Result<(Value, Counters), Error> {
     let Some(entry) = specs.first() else {
         return Err(internal("the program has no entry point"));
     };
@@ -41,7 +61,8 @@ pub(crate) fn run(
         verify,
         steps: 0,
         depth: 0,
-        completion: Value::Undefined,
+        nesting: 0,
+        completion: JsValue::Undefined,
         counters: Counters::default(),
     };
     if let Some(code) = native
@@ -49,34 +70,29 @@ pub(crate) fn run(
     {
         let mut context = machine.native_context();
         code.call(0, &[], &mut context)?;
-        return Ok(Outcome {
-            value: native::completion(&context).unwrap_or(Value::Undefined),
-            counters: machine.counters,
-        });
+        let value = native::completion(&context).unwrap_or(JsValue::Undefined);
+        return Ok((value.to_value(), machine.counters));
     }
     let mut frame = Frame {
         spec: entry,
-        locals: vec![Value::Undefined; entry.locals.len()],
+        locals: vec![JsValue::Undefined; entry.locals.len()],
     };
     machine.block(&entry.body, &mut frame)?;
-    Ok(Outcome {
-        value: machine.completion,
-        counters: machine.counters,
-    })
+    Ok((machine.completion.to_value(), machine.counters))
 }
 
 fn internal(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Internal, message)
 }
 
-fn mismatch(expected: TypeSet, found: &Value, place: &str) -> Error {
+fn mismatch(expected: TypeSet, found: &JsValue, place: &str) -> Error {
     internal(format!(
         "{place} typed {expected} received a {}",
         found.kind().name()
     ))
 }
 
-fn expect_kind(value: &Value, kind: Kind) -> Result<(), Error> {
+fn expect_kind(value: &JsValue, kind: Kind) -> Result<(), Error> {
     if value.kind() == kind {
         Ok(())
     } else {
@@ -86,8 +102,12 @@ fn expect_kind(value: &Value, kind: Kind) -> Result<(), Error> {
 
 struct Frame<'a> {
     spec: &'a Spec,
-    locals: Vec<Value>,
+    locals: Vec<JsValue>,
 }
+
+/// Deepest recursion of the interpreter, statements and expressions across
+/// all calls, within the stack of the thread that runs scripts.
+const MAX_RECURSION: usize = 8_000;
 
 struct Machine<'a> {
     specs: &'a [Spec],
@@ -96,7 +116,9 @@ struct Machine<'a> {
     verify: bool,
     steps: u64,
     depth: u32,
-    completion: Value,
+    /// Statements and expressions being evaluated, across calls.
+    nesting: usize,
+    completion: JsValue,
     counters: Counters,
 }
 
@@ -119,8 +141,8 @@ impl<'a> Machine<'a> {
         &mut self,
         code: &NativeCode,
         id: SpecId,
-        args: &[Value],
-    ) -> Result<Value, Error> {
+        args: &[JsValue],
+    ) -> Result<JsValue, Error> {
         let spec = &self.specs[id];
         let mut context = self.native_context();
         let fuel = context.fuel;
@@ -132,7 +154,7 @@ impl<'a> Machine<'a> {
             .ok_or_else(|| internal("native code returned from a function that never returns"))
     }
 
-    fn set(&self, frame: &mut Frame<'_>, local: usize, value: Value) -> Result<(), Error> {
+    fn set(&self, frame: &mut Frame<'_>, local: usize, value: JsValue) -> Result<(), Error> {
         if self.verify && !frame.spec.locals[local].contains(value.kind()) {
             return Err(mismatch(frame.spec.locals[local], &value, "a variable"));
         }
@@ -151,6 +173,13 @@ impl<'a> Machine<'a> {
     }
 
     fn stmt(&mut self, stmt: &Stmt, frame: &mut Frame<'a>) -> Result<Flow, Error> {
+        self.nest()?;
+        let flow = self.stmt_inner(stmt, frame);
+        self.nesting -= 1;
+        flow
+    }
+
+    fn stmt_inner(&mut self, stmt: &Stmt, frame: &mut Frame<'a>) -> Result<Flow, Error> {
         self.limits.tick(&mut self.steps)?;
         match stmt {
             Stmt::Expr { value, record } => {
@@ -218,28 +247,49 @@ impl<'a> Machine<'a> {
 
     fn number(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<f64, Error> {
         match self.eval(expr, frame)? {
-            Value::Number(number) => Ok(number),
+            JsValue::Number(number) => Ok(number),
             other => Err(mismatch(TypeSet::NUMBER, &other, "a number operand")),
         }
     }
 
     fn string(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<Arc<str>, Error> {
         match self.eval(expr, frame)? {
-            Value::String(text) => Ok(text),
+            JsValue::String(text) => Ok(text),
             other => Err(mismatch(TypeSet::STRING, &other, "a string operand")),
         }
     }
 
     fn boolean(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<bool, Error> {
         match self.eval(expr, frame)? {
-            Value::Boolean(boolean) => Ok(boolean),
+            JsValue::Boolean(boolean) => Ok(boolean),
             other => Err(mismatch(TypeSet::BOOLEAN, &other, "a condition")),
         }
     }
 
-    fn eval(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<Value, Error> {
+    /// Evaluates `expr`, counting the recursion: expression depth and call
+    /// depth multiply, so each alone bounding the stack is not enough.
+    fn eval(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+        self.nest()?;
+        let result = self.eval_expr(expr, frame);
+        self.nesting -= 1;
+        result
+    }
+
+    fn nest(&mut self) -> Result<(), Error> {
+        self.nesting += 1;
+        if self.nesting > MAX_RECURSION {
+            Err(Error::new(
+                ErrorKind::Limit,
+                "the script recursed too deeply to run",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
         let result = match &expr.kind {
-            ExprKind::Const(constant) => constant.clone(),
+            ExprKind::Const(constant) => JsValue::from(constant),
             ExprKind::Local(local) => frame.locals[*local].clone(),
             ExprKind::Assign { local, value } => {
                 let result = self.eval(value, frame)?;
@@ -257,47 +307,47 @@ impl<'a> Machine<'a> {
                     Some(Kind::Number) => {
                         self.counters.typed += 1;
                         match old {
-                            Value::Number(number) => *number,
+                            JsValue::Number(number) => *number,
                             other => return Err(mismatch(TypeSet::NUMBER, other, "an increment")),
                         }
                     }
                     Some(kind) => {
                         self.counters.typed += 1;
                         expect_kind(old, *kind)?;
-                        value::to_number(old)
+                        value::to_number(old)?
                     }
                     None => {
                         self.counters.dynamic += 1;
-                        value::to_number(old)
+                        value::to_number(old)?
                     }
                 };
                 let new = old + delta;
-                self.set(frame, *local, Value::Number(new))?;
-                Value::Number(if *prefix { new } else { old })
+                self.set(frame, *local, JsValue::Number(new))?;
+                JsValue::Number(if *prefix { new } else { old })
             }
             ExprKind::Arith { op, left, right } => {
                 let left = self.number(left, frame)?;
                 let right = self.number(right, frame)?;
                 self.counters.typed += 1;
-                Value::Number(value::arithmetic(*op, left, right))
+                JsValue::Number(value::arithmetic(*op, left, right))
             }
             ExprKind::Concat { left, right } => {
                 let left = self.string(left, frame)?;
                 let right = self.string(right, frame)?;
                 self.counters.typed += 1;
-                Value::String(value::concat(&left, &right))
+                JsValue::String(value::concat(&left, &right)?)
             }
             ExprKind::NumberCompare { op, left, right } => {
                 let left = self.number(left, frame)?;
                 let right = self.number(right, frame)?;
                 self.counters.typed += 1;
-                Value::Boolean(value::compare_numbers(*op, left, right))
+                JsValue::Boolean(value::compare_numbers(*op, left, right))
             }
             ExprKind::StringCompare { op, left, right } => {
                 let left = self.string(left, frame)?;
                 let right = self.string(right, frame)?;
                 self.counters.typed += 1;
-                Value::Boolean(value::compare_strings(*op, &left, &right))
+                JsValue::Boolean(value::compare_strings(*op, &left, &right))
             }
             ExprKind::Same {
                 kind,
@@ -312,17 +362,17 @@ impl<'a> Machine<'a> {
                     expect_kind(&right, *kind)?;
                 }
                 self.counters.typed += 1;
-                Value::Boolean(value::strict_equals(&left, &right) != *negate)
+                JsValue::Boolean(value::strict_equals(&left, &right) != *negate)
             }
             ExprKind::Negate(operand) => {
                 let operand = self.number(operand, frame)?;
                 self.counters.typed += 1;
-                Value::Number(-operand)
+                JsValue::Number(-operand)
             }
             ExprKind::Not(operand) => {
                 let operand = self.boolean(operand, frame)?;
                 self.counters.typed += 1;
-                Value::Boolean(!operand)
+                JsValue::Boolean(!operand)
             }
             ExprKind::TypeOf { from, value } => {
                 let operand = self.eval(value, frame)?;
@@ -330,7 +380,7 @@ impl<'a> Machine<'a> {
                     expect_kind(&operand, *from)?;
                 }
                 self.counters.typed += 1;
-                Value::string(from.type_of())
+                JsValue::string(from.type_of())
             }
             ExprKind::Convert { to, from, value } => {
                 let operand = self.eval(value, frame)?;
@@ -339,9 +389,9 @@ impl<'a> Machine<'a> {
                 }
                 self.counters.typed += 1;
                 match to {
-                    Target::Number => Value::Number(value::to_number(&operand)),
-                    Target::String => Value::String(value::to_js_string(&operand)),
-                    Target::Boolean => Value::Boolean(value::to_boolean(&operand)),
+                    Target::Number => JsValue::Number(value::to_number(&operand)?),
+                    Target::String => JsValue::String(value::to_js_string(&operand)?),
+                    Target::Boolean => JsValue::Boolean(value::to_boolean(&operand)),
                 }
             }
             ExprKind::Dynamic { op, operands } => self.dynamic(*op, operands, frame)?,
@@ -399,6 +449,68 @@ impl<'a> Machine<'a> {
                 }
                 return Err(internal("reached a call the inference proved unreachable"));
             }
+            ExprKind::NewObject { keys, values } => {
+                let mut entries = Vec::with_capacity(values.len());
+                for (key, operand) in keys.iter().zip(values) {
+                    entries.push((Arc::clone(key), self.eval(operand, frame)?));
+                }
+                JsValue::Object(heap::new_object(entries)?)
+            }
+            ExprKind::NewArray(elements) => {
+                let mut values = Vec::with_capacity(elements.len());
+                for element in elements {
+                    values.push(self.eval(element, frame)?);
+                }
+                JsValue::Object(heap::new_array(values)?)
+            }
+            ExprKind::GetProp { object, key } => {
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                self.counters.dynamic += 1;
+                heap::get(&receiver, &key)?
+            }
+            ExprKind::SetProp {
+                object,
+                key,
+                op,
+                value: operand,
+            } => {
+                let receiver = self.eval(object, frame)?;
+                let key = self.key_value(key, frame)?;
+                self.counters.dynamic += 1;
+                match op {
+                    // The right-hand side runs before the receiver is checked.
+                    None => {
+                        let result = self.eval(operand, frame)?;
+                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        result
+                    }
+                    // The property is read before the right-hand side runs.
+                    // The key converts once to read and again to write, after
+                    // the right-hand side, which may have changed it.
+                    Some(op) => {
+                        let old = heap::get(&receiver, &heap::property_key(&key)?)?;
+                        let right = self.eval(operand, frame)?;
+                        let result = value::binary_arith(*op, &old, &right)?;
+                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        result
+                    }
+                }
+            }
+            ExprKind::IncrementProp {
+                object,
+                key,
+                delta,
+                prefix,
+            } => {
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                self.counters.dynamic += 1;
+                let old = value::to_number(&heap::get(&receiver, &key)?)?;
+                let new = old + delta;
+                heap::set(&receiver, &key, JsValue::Number(new))?;
+                JsValue::Number(if *prefix { new } else { old })
+            }
         };
         if self.verify && !expr.ty.contains(result.kind()) {
             return Err(mismatch(expr.ty, &result, "an expression"));
@@ -406,26 +518,33 @@ impl<'a> Machine<'a> {
         Ok(result)
     }
 
+    fn key_value(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+        match key {
+            PropKey::Static(name) => Ok(JsValue::String(Arc::clone(name))),
+            PropKey::Computed(expr) => self.eval(expr, frame),
+        }
+    }
+
     fn dynamic(
         &mut self,
         op: DynamicOp,
         operands: &[Expr],
         frame: &mut Frame<'a>,
-    ) -> Result<Value, Error> {
+    ) -> Result<JsValue, Error> {
         let mut values = Vec::with_capacity(operands.len());
         for operand in operands {
             values.push(self.eval(operand, frame)?);
         }
         self.counters.dynamic += 1;
         Ok(match (op, values.as_slice()) {
-            (DynamicOp::Add, [a, b]) => value::add(a, b),
-            (DynamicOp::Compare(op), [a, b]) => Value::Boolean(value::compare(op, a, b)),
+            (DynamicOp::Add, [a, b]) => value::add(a, b)?,
+            (DynamicOp::Compare(op), [a, b]) => JsValue::Boolean(value::compare(op, a, b)?),
             (DynamicOp::StrictEquals { negate }, [a, b]) => {
-                Value::Boolean(value::strict_equals(a, b) != negate)
+                JsValue::Boolean(value::strict_equals(a, b) != negate)
             }
-            (DynamicOp::ToNumber, [a]) => Value::Number(value::to_number(a)),
-            (DynamicOp::ToBoolean, [a]) => Value::Boolean(value::to_boolean(a)),
-            (DynamicOp::Typeof, [a]) => Value::string(value::type_of(a)),
+            (DynamicOp::ToNumber, [a]) => JsValue::Number(value::to_number(a)?),
+            (DynamicOp::ToBoolean, [a]) => JsValue::Boolean(value::to_boolean(a)),
+            (DynamicOp::Typeof, [a]) => JsValue::string(value::type_of(a)),
             _ => {
                 return Err(internal(
                     "a dynamic operation has the wrong number of operands",
@@ -434,7 +553,7 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn call(&mut self, id: SpecId, args: Vec<Value>) -> Result<Value, Error> {
+    fn call(&mut self, id: SpecId, args: Vec<JsValue>) -> Result<JsValue, Error> {
         self.limits.tick(&mut self.steps)?;
         self.limits.check_depth(self.depth)?;
         let specs = self.specs;
@@ -455,7 +574,7 @@ impl<'a> Machine<'a> {
         }
         let mut frame = Frame {
             spec,
-            locals: vec![Value::Undefined; spec.locals.len()],
+            locals: vec![JsValue::Undefined; spec.locals.len()],
         };
         for (slot, arg) in frame.locals.iter_mut().zip(args) {
             *slot = arg;
@@ -465,7 +584,7 @@ impl<'a> Machine<'a> {
         self.depth -= 1;
         let result = match flow? {
             Flow::Return(result) => result,
-            Flow::Normal | Flow::Break | Flow::Continue => Value::Undefined,
+            Flow::Normal | Flow::Break | Flow::Continue => JsValue::Undefined,
         };
         if self.verify && !spec.ret.contains(result.kind()) {
             return Err(mismatch(spec.ret, &result, "a return value"));

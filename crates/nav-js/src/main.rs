@@ -14,6 +14,8 @@ use nav_js::{Limits, Value, compile};
 const USAGE: &str = "usage:
   nav-js dump <file.js>                print the specialisations of a script
   nav-js run <file.js>                 compile a script, run it and print its result
+  nav-js batch <file>                  run every script of a file, separated by lines
+                                       `//---`, and print one result per line
   nav-js bench [--runs N] [file.js...] compare the compiled program with the reference
                                        interpreter (built-in workloads when no file is given)";
 
@@ -22,6 +24,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("dump") => single_file(&args[1..]).and_then(dump),
         Some("run") => single_file(&args[1..]).and_then(run),
+        Some("batch") => single_file(&args[1..]).and_then(batch),
         Some("bench") => bench_command(&args[1..]),
         Some("-h" | "--help") => {
             println!("{USAGE}");
@@ -72,6 +75,19 @@ fn run(workload: Workload) -> Result<(), String> {
         .run(Limits::default())
         .map_err(|error| format!("{}: {error}", workload.name))?;
     println!("{value}");
+    Ok(())
+}
+
+/// Runs many scripts in one process, for comparisons with another engine:
+/// `ok<TAB>value` or `error<TAB>kind<TAB>message` per script.
+fn batch(workload: Workload) -> Result<(), String> {
+    let text = workload.source.replace("\r\n", "\n");
+    for source in text.split("\n//---\n") {
+        match compile(source).and_then(|program| program.run(Limits::default())) {
+            Ok(value) => println!("ok\t{value}"),
+            Err(error) => println!("error\t{:?}\t{}", error.kind(), error.message()),
+        }
+    }
     Ok(())
 }
 
@@ -178,6 +194,17 @@ fn print_row(measurement: &Measurement) {
         measurement.dynamic_sites,
         short(&measurement.value)
     );
+    let memory = measurement.memory;
+    if memory.allocated > 0 {
+        println!(
+            "{:<16} objects: {} allocated, peak {}, {} freed by the cycle pass, {} leaked",
+            "",
+            count(memory.allocated),
+            memory.peak,
+            count(memory.collected),
+            memory.live
+        );
+    }
 }
 
 fn duration(duration: Duration) -> String {

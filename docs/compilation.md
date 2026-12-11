@@ -596,8 +596,9 @@ l'équivalent de « + compilation ») et médiane de 9 exécutions à chaud.
 
 Sur le calcul numérique pur, le code natif fait jeu égal avec V8 au premier
 lancement et le dépasse sur `fib` et `numeric-loop`. V8 garde l'avantage sur
-`collatz`, qu'il exécute en entiers 32 bits (`%` et `/ 2` y sont bien moins
-chers qu'un `fmod` flottant appelé en fonction). Partout où `nav-js` interprète
+`collatz`, probablement parce qu'il l'exécute en entiers 32 bits (`%` et
+`/ 2` y seraient bien moins chers qu'un `fmod` flottant appelé en fonction) ;
+cette explication n'est pas mesurée. Partout où `nav-js` interprète
 encore, V8 est 10 à 600 fois plus rapide : c'est là que se trouve le gros du
 travail restant.
 
@@ -627,7 +628,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | # | Étape | Contenu | Ce que ça débloque |
 | --- | --- | --- | --- |
 | ✅ | Socle (M6a, M6b) | inférence, monomorphisation, code natif numérique | l'idée de `dream.md` validée |
-| 1 | Objets et tableaux (M6c) | littéraux, propriétés, `length`, gestion mémoire ci-dessous | manipuler des données |
+| ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | 2 | Fonctions comme valeurs | fonctions anonymes, `=>`, fermetures, méthodes, `this` | les callbacks |
 | 3 | Bibliothèque de base | `Math`, méthodes des chaînes et tableaux, `JSON`, `console` | le code utilitaire courant |
 | 4 | Reste de la syntaxe | `try`/`catch`, `==`, `var`, classes, templates, déstructuration | du code écrit comme sur le web |
@@ -672,6 +673,111 @@ et LLVM dans le navigateur. On garde l'idée utile : les notions de propriété
 vérification, et LLVM pourra servir plus tard en lui donnant directement de
 l'IR LLVM pour le code chaud mis en cache.
 
+### M6c — objets et tableaux (étape 1)
+
+Ajouté au sous-ensemble :
+
+- littéraux `{a: 1, "b c": 2, 3: x, raccourci}` et `[1, 2, 3]` ; accès
+  `o.nom`, `o[clé]`, chaînes d'accès ; affectation `o.x = v`, `o.x += v`,
+  `o[i]++` ; `length` des tableaux et des chaînes, indexation des chaînes ;
+- sémantique d'ECMAScript pour les objets ordinaires et les tableaux :
+  `ToPropertyKey` (indices canoniques, `a["01"]` est une propriété nommée,
+  `a[-0]` est `a[0]`), trous des tableaux, `typeof`, `===` par identité,
+  conversion en primitive (`[1, 2] + 1` donne `"1,21"`, cycles joints en
+  chaîne vide), propriétés de primitives ignorées en écriture ;
+- erreurs : lire ou écrire une propriété de `undefined` ou `null` lève une
+  `TypeError` avec le message de V8, dans le même ordre d'évaluation (le
+  membre droit d'une affectation s'exécute avant l'erreur, une affectation
+  composée lit d'abord). Sans `try`/`catch`, c'est une erreur
+  `ErrorKind::Uncaught` qui arrête le script, comme une exception non
+  rattrapée ;
+- refusé plutôt qu'approché : les noms hérités des prototypes (`toString`,
+  `push`, `__proto__`, relevés avec `Object.getOwnPropertyNames` sur chaque
+  prototype), en lecture, en écriture et comme clé littérale, puisqu'ils
+  seraient des fonctions ; l'écriture de `length` ; les méthodes, accesseurs,
+  clés calculées, trous et étalements dans les littéraux.
+
+Mémoire, selon le modèle décidé plus haut :
+
+- valeur d'exécution (`JsValue`) séparée de la valeur publique (`Value`) :
+  un objet ne sort jamais du fil qui exécute le script, et un résultat objet
+  est rendu sous forme de texte ;
+- chaque objet est compté (`Rc<RefCell<…>>`, caché derrière `ObjectRef` dans
+  `src/heap.rs`) et libéré dès sa dernière référence ; la libération d'une
+  chaîne d'objets passe par une liste de travail, sans récursion (testé sur une
+  chaîne et un emboîtement d'un million de niveaux) ;
+- une passe de cycles, après un nombre d'allocations proportionnel aux objets
+  vivants, retire de chaque compteur les références venant d'autres objets
+  comptés : ce qui reste vient des variables du script ; tout ce qui n'est pas
+  atteignable depuis là est un cycle mort, libéré ;
+- plafonds contre les scripts hostiles : 4 194 304 éléments par tableau,
+  64 Mio par chaîne (le doublement d'une chaîne quarante fois s'arrête net),
+  2 millions d'objets vivants par défaut (`Limits::max_objects`, qui lance une
+  passe de cycles avant de refuser une allocation), 1 000 niveaux
+  d'emboîtement à la conversion en chaîne ;
+- une exécution qui échoue libère aussi ses objets : la passe de cycles finale
+  tourne sur le chemin d'erreur (`nav_js::live_objects` revient à zéro, testé
+  après une `TypeError`, la limite de pas, une construction non prise en
+  charge et une chaîne trop longue) ;
+- limite connue : `length` et l'indexation d'une chaîne coûtent un temps
+  proportionnel à sa longueur (jusqu'à 64 Mio) pour un seul pas du budget,
+  qui ne borne donc pas exactement le temps.
+
+Typage : un genre `object` rejoint les primitives. Les règles qui supposaient
+des primitives ont été revues : un objet devient une chaîne par `ToPrimitive`,
+donc `+` concatène et la comparaison est textuelle quand les deux opérandes
+deviennent des chaînes. Les types des propriétés ne sont pas encore suivis :
+une lecture de propriété est de type quelconque, et le code qui manipule des
+objets reste interprété, avec répartition dynamique. Le suivi des propriétés
+par site d'allocation est la suite naturelle.
+
+Vérification :
+
+- 1 477 combinaisons d'opérateurs avec des tableaux et des objets en
+  opérandes, calculées par Node.js (`tests/data/gen-object-operators.js`),
+  chacune exécutée de trois façons (littéraux, fonction spécialisée, valeurs
+  de type quelconque) et par les trois exécutants ;
+- clés, membres, rendus et messages d'erreur comparés aux valeurs de Node.js ;
+- 300 programmes aléatoires à objets dans les tests, plus 2 000 comparés à
+  Node.js hors tests en un seul processus avec la nouvelle commande
+  `nav-js batch` (3,4 s) : 2 000 résultats identiques, valeurs et messages
+  d'erreur compris, aucun écarté ;
+- mémoire : temporaires d'une boucle libérés à mesure (pic de 4 objets sur
+  200 000 alloués), 40 001 objets en cycles tous récupérés, aucun objet vivant
+  à la fin d'une exécution ;
+- mutations : `+` typé comme numérique sur un objet, comparaison numérique
+  d'objets, passe de cycles inopérante, récepteur contrôlé avant le membre
+  droit : chacune fait échouer au moins un test ;
+- ordre de conversion des clés vérifié avec Node.js : après le membre droit
+  pour `o[k] = …`, deux fois (lecture puis écriture) pour `o[k] += …` ; le
+  second cas était faux, il est corrigé.
+
+Profondeur : une chaîne d'opérateurs (`1+1+…`) imbrique un niveau par
+opérateur sans parenthèse ; 500 000 termes faisaient déborder la pile et
+planter le processus, défaut présent depuis M6a. Chaque opérateur compte
+maintenant dans la limite d'imbrication du parseur (1 000 niveaux), et les
+deux interprètes bornent leur récursion totale (8 000 niveaux d'instructions
+et d'expressions, tous appels confondus, car profondeur d'expression et
+profondeur d'appel se multiplient), sur un fil dont la pile passe à 256 Mio
+réservés. Vérifié sans plantage en debug, où les cadres sont les plus gros,
+juste sous et au-delà de chaque limite.
+
+Mesures release, médiane de 7 exécutions, comparées à Node.js 24 (V8) sur la
+même machine :
+
+| Charge | Référence | `nav-js` | V8, premier lancement | V8, à chaud | Mémoire `nav-js` |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `objects` (20 000 objets) | 21,7 ms | 25,7 ms | 3,7 ms | 0,9 ms | pic 20 001, aucune fuite |
+| `cycles` (20 000 cycles) | 23,2 ms | 25,0 ms | 1,9 ms | 0,012 ms | pic 4 098, 40 000 récupérés, aucune fuite |
+
+L'étape apporte la justesse et une mémoire déterministe, pas la vitesse : le
+code à objets est interprété et même un peu plus lent que la référence. V8 est
+7 à 13 fois plus rapide au premier lancement, et 29 (`objects`) à 2 000 fois
+(`cycles`) à chaud ; à chaud, `cycles` prend 12 µs, ce qui laisse penser que
+son analyse d'échappement supprime les allocations, sans que ce soit vérifié. Ce sont les deux leviers suivants : suivre les types
+des propriétés (pour typer et compiler ce code), puis déduire à la compilation
+les objets qui ne s'échappent pas (la couche 1 du modèle mémoire).
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -699,8 +805,9 @@ l'IR LLVM pour le code chaud mis en cache.
 | 2026-12-11 | `67b877f` | M1d | Noms/valeurs `--*` internés en `Arc<str>` | RSS retenu −1 à −2 Mo ; restyle `chatprime` 3,35→3,2 s, `youtube` 236→210 ms ; pic CLI 119,7→117,8 Mo et 145,3→143,2 Mo ; rendu identique |
 | 2026-12-11 | `0201d4a` | M1e | `StyleTree` dédupliqué : 794 styles pour 18 633 nœuds | load 87→73 Mo et 126→117 Mo ; layout 104→91 Mo et 135→128 Mo ; restyle 120→91 Mo et 144→128 Mo ; cascade +5-10 %, rendu identique |
 | 2026-12-11 | `b4a2e53` | M1f | `LayoutBox` partage `Arc<ComputedStyle>` : 936→136 o | layout 91→76 Mo et 128→117 Mo ; restyle 91→77 Mo et 128→118 Mo ; pic CLI 118→100 Mo et 144→134 Mo ; rendu identique |
-| 2026-12-11 | — | M6a | Crate `nav-js` : inférence par signature d'appel, IR typé, réutilisation des spécialisations chaîne, `nav-js bench` | répartition dynamique −100 % sur 6 charges monomorphes, −81 % sur la charge à union ; temps 0,92× à 1,09× (interprète contre interprète) ; compilation 12 à 30 µs |
-| 2026-12-11 | — | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
+| 2026-12-11 | `10b3088` | M6a | Crate `nav-js` : inférence par signature d'appel, IR typé, réutilisation des spécialisations chaîne, `nav-js bench` | répartition dynamique −100 % sur 6 charges monomorphes, −81 % sur la charge à union ; temps 0,92× à 1,09× (interprète contre interprète) ; compilation 12 à 30 µs |
+| 2026-12-11 | `10b3088` | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
+| 2026-12-11 | — | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
 
 ## 8. Questions ouvertes
 

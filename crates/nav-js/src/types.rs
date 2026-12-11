@@ -20,15 +20,18 @@ pub(crate) enum Kind {
     Boolean,
     Number,
     String,
+    /// A plain object or an array.
+    Object,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 5] = [
+    pub(crate) const ALL: [Kind; 6] = [
         Kind::Undefined,
         Kind::Null,
         Kind::Boolean,
         Kind::Number,
         Kind::String,
+        Kind::Object,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -38,7 +41,15 @@ impl Kind {
             Kind::Boolean => "boolean",
             Kind::Number => "number",
             Kind::String => "string",
+            Kind::Object => "object",
         }
+    }
+
+    /// Whether `ToPrimitive` turns a value of this kind into a string: a
+    /// string, or an object (which converts through its string, since
+    /// scripts cannot define `valueOf` or `toString` yet).
+    pub(crate) fn becomes_string(self) -> bool {
+        matches!(self, Kind::String | Kind::Object)
     }
 
     /// The result of `typeof` for a value of this kind.
@@ -63,7 +74,8 @@ impl TypeSet {
     pub(crate) const BOOLEAN: Self = Self(1 << 2);
     pub(crate) const NUMBER: Self = Self(1 << 3);
     pub(crate) const STRING: Self = Self(1 << 4);
-    pub(crate) const ANY: Self = Self(0b11111);
+    pub(crate) const OBJECT: Self = Self(1 << 5);
+    pub(crate) const ANY: Self = Self(0b11_1111);
 
     pub(crate) fn of(kind: Kind) -> Self {
         Self(kind.bit())
@@ -136,13 +148,13 @@ pub(crate) fn boolean_result(inputs: &[TypeSet]) -> TypeSet {
     reachable(inputs, TypeSet::BOOLEAN)
 }
 
-/// `+` concatenates as soon as one operand is a string, and adds numbers
-/// otherwise.
+/// `+` concatenates as soon as one operand becomes a string, and adds
+/// numbers otherwise.
 pub(crate) fn add_result(left: TypeSet, right: TypeSet) -> TypeSet {
     let mut result = TypeSet::EMPTY;
     for a in left.kinds() {
         for b in right.kinds() {
-            let kind = if a == Kind::String || b == Kind::String {
+            let kind = if a.becomes_string() || b.becomes_string() {
                 Kind::String
             } else {
                 Kind::Number
@@ -189,5 +201,17 @@ pub(crate) fn logical_result(op: LogicalOp, left: TypeSet, right: TypeSet) -> Ty
             .without(Kind::Undefined)
             .without(Kind::Null)
             .union(right),
+    }
+}
+
+/// `object.key`: `length` of a string is a number; any other property may
+/// hold anything, since property types are not tracked yet.
+pub(crate) fn member_result(object: TypeSet, string_length: bool) -> TypeSet {
+    if object.is_empty() {
+        TypeSet::EMPTY
+    } else if string_length && object == TypeSet::STRING {
+        TypeSet::NUMBER
+    } else {
+        TypeSet::ANY
     }
 }

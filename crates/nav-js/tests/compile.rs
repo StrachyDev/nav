@@ -235,8 +235,13 @@ fn outside_the_subset_is_unsupported() {
     let cases = [
         "1 == 1;",
         "var x = 1;",
-        "let o = {};",
-        "let a = [1];",
+        "let o = {f() {}};",
+        "let a = [1, , 2];",
+        "let o = {toString: 1};",
+        "let o = {__proto__: null};",
+        "let o = {[1]: 2};",
+        "let o = {}; o.f();",
+        "let a = [...[1]];",
         "let s = `t`;",
         "Math.max(1, 2);",
         "function f() { return y; } let y = 1; f();",
@@ -291,6 +296,7 @@ fn limits_stop_hostile_scripts() {
     let limits = Limits {
         max_steps: 10_000,
         max_call_depth: 100,
+        ..Limits::default()
     };
     for source in [
         "while (true) {}",
@@ -331,4 +337,35 @@ fn the_benchmark_checks_results_against_the_reference() {
     assert!(measurement.reference_operations > 0);
     assert!((measurement.dispatch_removed() - 1.0).abs() < f64::EPSILON);
     assert_string(&measurement.value, "3|ab|Hello! Here is a number: 354");
+}
+
+#[test]
+fn deep_nesting_and_recursion_stop_without_crashing() {
+    // A chain of operators nests one level per operator.
+    let chain = format!("1{};", "+1".repeat(500_000));
+    assert_eq!(
+        compile(&chain).expect_err("too deep").kind(),
+        ErrorKind::Limit
+    );
+    let chain = format!("1{};", "+1".repeat(900));
+    assert!(run(&chain).same_value(&Value::Number(901.0)));
+
+    // Expression depth multiplies with call depth: a string function stays
+    // interpreted, and the interpreters bound their recursion.
+    let nested = |depth: usize, calls: usize| {
+        format!(
+            "function f(n, s) {{ if (n < 1) return s; return {}f(n - 1, s + \"x\"){}; }}\nf({calls}, \"\").length;",
+            "(\"\" + ".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    let deep = nested(300, 195);
+    let error = compile(&deep)
+        .expect("compiles")
+        .run(Limits::default())
+        .expect_err("too deep");
+    assert_eq!(error.kind(), ErrorKind::Limit);
+    let error = evaluate(&deep, Limits::default()).expect_err("too deep");
+    assert_eq!(error.kind(), ErrorKind::Limit);
+    assert!(run(&nested(18, 190)).same_value(&Value::Number(190.0)));
 }

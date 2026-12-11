@@ -13,7 +13,9 @@
 //!   interpreter alone, and of the program with machine code;
 //! - how many specialisations got machine code;
 //! - how many executed operations still had to look at the type of a value,
-//!   which does not depend on the machine.
+//!   which does not depend on the machine;
+//! - the objects allocated, the most alive at once, those freed by the cycle
+//!   pass, and those still alive at the end, which must be none.
 //!
 //! Before timing, the typed interpreter (with type verification) and the
 //! program with machine code must both give the result of the reference
@@ -21,7 +23,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{Error, Limits, Options, Value, build_typed, exec, parser, reference, with_stack};
+use crate::{
+    Error, Limits, MemoryStats, Options, Value, build_typed, exec, parser, reference, with_stack,
+};
 
 /// A script to measure.
 #[derive(Clone, Debug)]
@@ -58,6 +62,8 @@ pub struct Measurement {
     pub dynamic_operations: u64,
     /// The result of the program with machine code.
     pub value: Value,
+    /// Memory use of the program with machine code.
+    pub memory: MemoryStats,
     /// Whether the typed interpreter, with type verification, and the
     /// program with machine code both produced the reference result.
     pub agrees: bool,
@@ -147,6 +153,25 @@ pub fn workloads() -> Vec<Workload> {
              sum;",
         ),
         (
+            "objects",
+            "let points = [];\n\
+             for (let i = 0; i < 20000; i++) { points[i] = {x: i, y: i * 2}; }\n\
+             let sum = 0;\n\
+             for (let i = 0; i < points.length; i++) { sum += points[i].x + points[i].y; }\n\
+             sum;",
+        ),
+        (
+            "cycles",
+            "let total = 0;\n\
+             for (let i = 0; i < 20000; i++) {\n\
+               let a = {i: i};\n\
+               let b = {a: a};\n\
+               a.b = b;\n\
+               total += b.a.i;\n\
+             }\n\
+             total;",
+        ),
+        (
             "union-loop",
             "let acc = 0;\n\
              let hits = 0;\n\
@@ -213,6 +238,9 @@ fn measure_here(
     let with_native = exec::run(&program.specs, native, limits, true);
     let agrees = matches!(&typed, Ok(outcome) if outcome.value.same_value(&expected.value))
         && matches!(&with_native, Ok(outcome) if outcome.value.same_value(&expected.value));
+    let memory = with_native
+        .map(|outcome| outcome.memory)
+        .unwrap_or_default();
 
     let mut reference_times = Vec::with_capacity(runs);
     let mut interpreted_times = Vec::with_capacity(runs);
@@ -249,6 +277,7 @@ fn measure_here(
         typed_operations: interpreted.counters.typed,
         dynamic_operations: interpreted.counters.dynamic,
         value: result.value,
+        memory,
         agrees,
     })
 }

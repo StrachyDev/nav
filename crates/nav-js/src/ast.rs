@@ -7,6 +7,8 @@
 //! Variables are slots of their function (`LocalId`) and calls name their
 //! function (`FuncId`), so later passes never look names up.
 
+use std::sync::Arc;
+
 use crate::value::Value;
 
 /// Index of a function in [`Script::functions`].
@@ -100,6 +102,38 @@ pub(crate) enum Expr {
         callee: FuncId,
         args: Vec<Expr>,
     },
+    /// `{key: value, ...}`, keys in source order.
+    Object(Vec<(Arc<str>, Expr)>),
+    /// `[value, ...]`.
+    Array(Vec<Expr>),
+    /// `object.key` or `object[key]`.
+    Member {
+        object: Box<Expr>,
+        key: Key,
+    },
+    /// `object.key = value`, or `object.key op= value` when `op` is set.
+    AssignMember {
+        object: Box<Expr>,
+        key: Key,
+        op: Option<ArithOp>,
+        value: Box<Expr>,
+    },
+    /// `++object.key` and the other updates of a property.
+    UpdateMember {
+        object: Box<Expr>,
+        key: Key,
+        increment: bool,
+        prefix: bool,
+    },
+}
+
+/// The key of a property access.
+#[derive(Debug)]
+pub(crate) enum Key {
+    /// `object.name`.
+    Static(Arc<str>),
+    /// `object[expression]`.
+    Computed(Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

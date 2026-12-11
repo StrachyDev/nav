@@ -15,10 +15,12 @@
 //! are folded. Passes that reason about how a variable is used, such as
 //! [`crate::reuse`], rely on seeing every read in the IR.
 
+use std::sync::Arc;
+
 use crate::ast::{self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, SCRIPT, Script, UnaryOp};
-use crate::infer::{Analysis, SpecId, call_key};
+use crate::infer::{Analysis, SpecId, call_key, is_length};
 use crate::types::{self, Kind, TypeSet};
-use crate::value::{self, Value};
+use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind};
 
 /// Names kept for diagnostics.
@@ -213,6 +215,38 @@ pub(crate) enum ExprKind {
     /// A call whose arguments never all produce a value: they are evaluated,
     /// and reaching the call itself would be a compiler bug.
     Unreachable(Vec<Expr>),
+    /// A plain object literal: keys in source order.
+    NewObject {
+        keys: Vec<Arc<str>>,
+        values: Vec<Expr>,
+    },
+    NewArray(Vec<Expr>),
+    /// `object[key]`: dispatches on the receiver at run time.
+    GetProp {
+        object: Box<Expr>,
+        key: PropKey,
+    },
+    /// `object[key] = value`, or `object[key] op= value`.
+    SetProp {
+        object: Box<Expr>,
+        key: PropKey,
+        op: Option<ArithOp>,
+        value: Box<Expr>,
+    },
+    /// `++` and `--` on a property.
+    IncrementProp {
+        object: Box<Expr>,
+        key: PropKey,
+        delta: f64,
+        prefix: bool,
+    },
+}
+
+/// The key of a property access.
+#[derive(Debug)]
+pub(crate) enum PropKey {
+    Static(Arc<str>),
+    Computed(Box<Expr>),
 }
 
 impl Expr {
@@ -242,10 +276,30 @@ impl Expr {
                 f(then);
                 f(otherwise);
             }
-            ExprKind::Dynamic { operands, .. } | ExprKind::Unreachable(operands) => {
+            ExprKind::Dynamic { operands, .. }
+            | ExprKind::Unreachable(operands)
+            | ExprKind::NewArray(operands)
+            | ExprKind::NewObject {
+                values: operands, ..
+            } => {
                 for operand in operands {
                     f(operand);
                 }
+            }
+            ExprKind::GetProp { object, key } | ExprKind::IncrementProp { object, key, .. } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+            }
+            ExprKind::SetProp {
+                object, key, value, ..
+            } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                f(value);
             }
             ExprKind::Call { args, extra, .. } => {
                 for arg in args.iter().chain(extra) {
@@ -281,10 +335,30 @@ impl Expr {
                 f(then);
                 f(otherwise);
             }
-            ExprKind::Dynamic { operands, .. } | ExprKind::Unreachable(operands) => {
+            ExprKind::Dynamic { operands, .. }
+            | ExprKind::Unreachable(operands)
+            | ExprKind::NewArray(operands)
+            | ExprKind::NewObject {
+                values: operands, ..
+            } => {
                 for operand in operands {
                     f(operand);
                 }
+            }
+            ExprKind::GetProp { object, key } | ExprKind::IncrementProp { object, key, .. } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+            }
+            ExprKind::SetProp {
+                object, key, value, ..
+            } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                f(value);
             }
             ExprKind::Call { args, extra, .. } => {
                 for arg in args.iter_mut().chain(extra) {
@@ -301,6 +375,9 @@ impl Expr {
             ExprKind::Dynamic { .. }
                 | ExprKind::Logical { test: None, .. }
                 | ExprKind::Increment { from: None, .. }
+                | ExprKind::GetProp { .. }
+                | ExprKind::SetProp { .. }
+                | ExprKind::IncrementProp { .. }
         )
     }
 }
@@ -660,6 +737,111 @@ impl Lowerer<'_> {
                 }
             }
             ast::Expr::Call { callee, args } => self.call(*callee, args)?,
+            ast::Expr::Object(properties) => {
+                let values = properties
+                    .iter()
+                    .map(|(_, value)| self.expr(value))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = if values.iter().any(|value| value.ty.is_empty()) {
+                    TypeSet::EMPTY
+                } else {
+                    TypeSet::OBJECT
+                };
+                let keys = properties.iter().map(|(key, _)| Arc::clone(key)).collect();
+                Expr {
+                    kind: ExprKind::NewObject { keys, values },
+                    ty,
+                }
+            }
+            ast::Expr::Array(elements) => {
+                let elements = elements
+                    .iter()
+                    .map(|element| self.expr(element))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = if elements.iter().any(|element| element.ty.is_empty()) {
+                    TypeSet::EMPTY
+                } else {
+                    TypeSet::OBJECT
+                };
+                Expr {
+                    kind: ExprKind::NewArray(elements),
+                    ty,
+                }
+            }
+            ast::Expr::Member { object, key } => {
+                let object = self.expr(object)?;
+                let (prop, key_ty) = self.key(key)?;
+                let ty = if key_ty.is_empty() {
+                    TypeSet::EMPTY
+                } else {
+                    types::member_result(object.ty, is_length(key))
+                };
+                Expr {
+                    kind: ExprKind::GetProp {
+                        object: Box::new(object),
+                        key: prop,
+                    },
+                    ty,
+                }
+            }
+            ast::Expr::AssignMember {
+                object,
+                key,
+                op,
+                value,
+            } => {
+                let object = self.expr(object)?;
+                let (prop, key_ty) = self.key(key)?;
+                let value = self.expr(value)?;
+                let ty = if object.ty.is_empty() || key_ty.is_empty() {
+                    TypeSet::EMPTY
+                } else {
+                    match op {
+                        None => value.ty,
+                        Some(op) => types::arith_result(*op, TypeSet::ANY, value.ty),
+                    }
+                };
+                Expr {
+                    kind: ExprKind::SetProp {
+                        object: Box::new(object),
+                        key: prop,
+                        op: *op,
+                        value: Box::new(value),
+                    },
+                    ty,
+                }
+            }
+            ast::Expr::UpdateMember {
+                object,
+                key,
+                increment,
+                prefix,
+            } => {
+                let object = self.expr(object)?;
+                let (prop, key_ty) = self.key(key)?;
+                let ty = types::number_result(&[object.ty, key_ty]);
+                Expr {
+                    kind: ExprKind::IncrementProp {
+                        object: Box::new(object),
+                        key: prop,
+                        delta: if *increment { 1.0 } else { -1.0 },
+                        prefix: *prefix,
+                    },
+                    ty,
+                }
+            }
+        })
+    }
+
+    /// Lowers a property key, with its type.
+    fn key(&self, key: &ast::Key) -> Result<(PropKey, TypeSet), Error> {
+        Ok(match key {
+            ast::Key::Static(name) => (PropKey::Static(Arc::clone(name)), TypeSet::STRING),
+            ast::Key::Computed(expr) => {
+                let expr = self.expr(expr)?;
+                let ty = expr.ty;
+                (PropKey::Computed(Box::new(expr)), ty)
+            }
         })
     }
 
@@ -791,7 +973,8 @@ fn arith(op: ArithOp, left: Expr, right: Expr) -> Expr {
     let ty = types::arith_result(op, left.ty, right.ty);
     if op == ArithOp::Add {
         match (left.ty.single(), right.ty.single()) {
-            (Some(l), Some(r)) if l == Kind::String || r == Kind::String => {
+            // An object operand becomes its string, so `+` concatenates.
+            (Some(l), Some(r)) if l.becomes_string() || r.becomes_string() => {
                 return boxed(
                     ExprKind::Concat {
                         left: Box::new(to_string(left, l)),
@@ -816,17 +999,18 @@ fn arith(op: ArithOp, left: Expr, right: Expr) -> Expr {
 
 fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     let ty = types::boolean_result(&[left.ty, right.ty]);
+    let may_become_string = |ty: TypeSet| ty.kinds().any(Kind::becomes_string);
     match (left.ty.single(), right.ty.single()) {
-        (Some(Kind::String), Some(Kind::String)) => Expr {
+        // Operands compare as strings only when both become strings.
+        (Some(l), Some(r)) if l.becomes_string() && r.becomes_string() => Expr {
             kind: ExprKind::StringCompare {
                 op,
-                left: Box::new(left),
-                right: Box::new(right),
+                left: Box::new(to_string(left, l)),
+                right: Box::new(to_string(right, r)),
             },
             ty,
         },
-        // Strings compare as strings only when both operands are strings.
-        _ if left.ty.contains(Kind::String) && right.ty.contains(Kind::String) => {
+        _ if may_become_string(left.ty) && may_become_string(right.ty) => {
             dynamic(DynamicOp::Compare(op), vec![left, right], ty)
         }
         _ => Expr {
@@ -859,10 +1043,13 @@ fn strict_equals(negate: bool, left: Expr, right: Expr) -> Expr {
 /// Evaluates an operation at compile time when its operands are constants.
 fn fold(expr: Expr) -> Expr {
     let folded = match &expr.kind {
-        ExprKind::Convert { to, value, .. } => const_of(value).map(|value| match to {
-            Target::Number => Value::Number(value::to_number(value)),
-            Target::String => Value::String(value::to_js_string(value)),
-            Target::Boolean => Value::Boolean(value::to_boolean(value)),
+        ExprKind::Convert { to, value, .. } => const_of(value).and_then(|value| {
+            let value = JsValue::from(value);
+            match to {
+                Target::Number => value::to_number(&value).ok().map(Value::Number),
+                Target::String => value::to_js_string(&value).ok().map(Value::String),
+                Target::Boolean => Some(Value::Boolean(value::to_boolean(&value))),
+            }
         }),
         ExprKind::Arith { op, left, right } => match (const_of(left), const_of(right)) {
             (Some(Value::Number(a)), Some(Value::Number(b))) => {
@@ -872,7 +1059,7 @@ fn fold(expr: Expr) -> Expr {
         },
         ExprKind::Concat { left, right } => match (const_of(left), const_of(right)) {
             (Some(Value::String(a)), Some(Value::String(b))) => {
-                Some(Value::String(value::concat(a, b)))
+                value::concat(a, b).ok().map(Value::String)
             }
             _ => None,
         },

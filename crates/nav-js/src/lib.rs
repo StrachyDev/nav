@@ -31,6 +31,7 @@ mod ast;
 pub mod bench;
 mod dump;
 mod exec;
+mod heap;
 mod infer;
 mod ir;
 mod lexer;
@@ -45,6 +46,7 @@ mod value;
 
 use std::fmt;
 
+pub use heap::{MemoryStats, live_objects};
 pub use number::{number_to_string, string_to_number};
 pub use value::Value;
 
@@ -55,8 +57,13 @@ pub enum ErrorKind {
     Syntax,
     /// The source is valid JavaScript outside the supported subset.
     Unsupported,
-    /// A limit was reached: nesting depth, steps or call depth.
+    /// A limit was reached: nesting depth, steps, call depth, objects or the
+    /// length of a string or an array.
     Limit,
+    /// A JavaScript exception that the script did not catch, such as reading
+    /// a property of `undefined`; the message starts with its type
+    /// (`TypeError: ...`). Scripts cannot catch exceptions yet.
+    Uncaught,
     /// A bug in the compiler, such as a value of a type the inference did
     /// not predict.
     Internal,
@@ -133,6 +140,8 @@ pub struct Limits {
     pub max_steps: u64,
     /// Deepest chain of calls, capped at 1000 whatever the value.
     pub max_call_depth: u32,
+    /// Most objects and arrays alive at the same time.
+    pub max_objects: usize,
 }
 
 impl Default for Limits {
@@ -140,6 +149,7 @@ impl Default for Limits {
         Self {
             max_steps: 100_000_000,
             max_call_depth: 200,
+            max_objects: 2_000_000,
         }
     }
 }
@@ -206,6 +216,14 @@ impl Program {
         with_stack(|| exec::run(&self.specs, None, limits, true).map(|outcome| outcome.value))?
     }
 
+    /// Runs the program like [`Program::run`] and reports its memory use.
+    pub fn run_with_memory(&self, limits: Limits) -> Result<(Value, MemoryStats), Error> {
+        with_stack(|| {
+            exec::run(&self.specs, self.native.as_ref(), limits, true)
+                .map(|outcome| (outcome.value, outcome.memory))
+        })?
+    }
+
     /// Lists the specialisations in a readable form.
     pub fn dump(&self) -> String {
         dump::program(&self.specs, &self.functions)
@@ -223,6 +241,14 @@ pub fn compile(source: &str) -> Result<Program, Error> {
 
 pub fn compile_with(source: &str, options: Options) -> Result<Program, Error> {
     with_stack(|| build(source, options))?
+}
+
+/// Runs `source` with the reference interpreter and reports its memory use.
+pub fn evaluate_with_memory(source: &str, limits: Limits) -> Result<(Value, MemoryStats), Error> {
+    with_stack(|| {
+        let script = parser::parse(source)?;
+        reference::run(&script, limits).map(|outcome| (outcome.value, outcome.memory))
+    })?
 }
 
 /// Runs `source` with the reference interpreter, without compiling it, and
@@ -291,7 +317,7 @@ fn build_typed(source: &str, options: Options) -> Result<Program, Error> {
 /// Stack of the thread that compiles and runs scripts. Parsing and the
 /// interpreters recurse, and their depth is bounded by [`Limits`] and by the
 /// parser's nesting limit, not by the caller's stack.
-const STACK_SIZE: usize = 32 * 1024 * 1024;
+const STACK_SIZE: usize = 256 * 1024 * 1024;
 
 /// Runs `task` on a thread with a known stack. A panic, which would be a
 /// compiler bug, becomes an internal error instead of unwinding into the

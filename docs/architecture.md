@@ -117,7 +117,7 @@ nav/
 │       ├── src/main.rs
 │       ├── src/{lexer,parser,ast}.rs
 │       ├── src/{types,infer,ir,reuse}.rs
-│       ├── src/{value,number,runtime,reference,exec}.rs
+│       ├── src/{value,heap,number,runtime,reference,exec}.rs
 │       ├── src/{dump,bench}.rs
 │       └── tests/{compile,conversions,differential}.rs
 ├── docs/
@@ -296,8 +296,8 @@ remplace `unsafe_code = "forbid"` par `deny`, et seul `src/native.rs`
 l'autorise, pour exécuter le code machine généré par Cranelift.
 
 - `lexer`, `parser` : sous-ensemble volontairement restreint (valeurs
-  primitives, `let`/`const`, `if`, `while`, `for`, fonctions de premier niveau
-  et appels directs). Les noms sont résolus pendant le parsing ; tout ce qui
+  primitives, objets et tableaux, `let`/`const`, `if`, `while`, `for`,
+  fonctions de premier niveau et appels directs). Les noms sont résolus pendant le parsing ; tout ce qui
   sort du sous-ensemble est refusé avec `ErrorKind::Unsupported`, jamais
   approché ;
 - `infer` : inférence de types par signature d'appel, jusqu'à un point fixe ;
@@ -309,11 +309,16 @@ l'autorise, pour exécuter le code machine généré par Cranelift.
   [`dream.md`](dream.md) ;
 - `reference`, `exec` : interprète de référence non typé et interprète de
   l'IR, qui vérifie chaque type promis par l'inférence ;
+- `heap` : objets et tableaux, comptés par références et libérés dès leur
+  dernière référence, avec une passe de cycles ; sémantique des propriétés
+  d'ECMAScript pour les objets ordinaires et les tableaux ;
 - `native` : code machine Cranelift pour les spécialisations dont toutes les
   valeurs sont des nombres, des booléens, `undefined` ou `null` ; les autres
   restent interprétées ;
-- `bench`, binaire `nav-js` : `dump`, `run` et `bench`, qui compare
-  l'interprète de référence, l'interprète typé et le code natif.
+- `bench`, binaire `nav-js` : `dump`, `run`, `batch` (plusieurs scripts dans
+  un seul processus, pour comparer avec un autre moteur) et `bench`, qui
+  compare l'interprète de référence, l'interprète typé et le code natif, et
+  rapporte la mémoire.
 
 ### `nav-net`
 

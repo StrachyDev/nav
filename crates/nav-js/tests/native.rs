@@ -120,6 +120,7 @@ fn limits_stop_native_code() {
     let limits = Limits {
         max_steps: 10_000,
         max_call_depth: 100,
+        ..Limits::default()
     };
     for source in [
         // The script itself is native.
@@ -149,6 +150,7 @@ fn limits_stop_native_code() {
         .run(Limits {
             max_steps: u64::MAX,
             max_call_depth: u32::MAX,
+            ..Limits::default()
         })
         .expect_err("capped");
     assert_eq!(error.kind(), ErrorKind::Limit);

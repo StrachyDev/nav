@@ -4,7 +4,8 @@
 
 //! Pieces shared by the two interpreters.
 
-use crate::value::Value;
+use crate::heap::MemoryStats;
+use crate::value::{JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
 
 /// How a statement ended.
@@ -12,7 +13,7 @@ pub(crate) enum Flow {
     Normal,
     Break,
     Continue,
-    Return(Value),
+    Return(JsValue),
 }
 
 /// Operations executed, split by whether they had to look at the type of a
@@ -27,6 +28,7 @@ pub(crate) struct Counters {
 pub(crate) struct Outcome {
     pub(crate) value: Value,
     pub(crate) counters: Counters,
+    pub(crate) memory: MemoryStats,
 }
 
 impl Limits {

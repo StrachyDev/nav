@@ -54,7 +54,9 @@ fn find_candidate(specs: &[Spec]) -> Option<Candidate> {
             let Some(kind) = ty.single() else {
                 continue;
             };
-            if kind == Kind::String || !only_converted_to_string(spec, param, kind) {
+            // Strings need no conversion; objects would need `ToPrimitive`,
+            // which will call user code once functions exist.
+            if kind.becomes_string() || !only_converted_to_string(spec, param, kind) {
                 continue;
             }
             let into = specs.iter().enumerate().position(|(other, target)| {

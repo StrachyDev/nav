@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::ast::{Expr, FuncId, SCRIPT, Script, Stmt, completes};
+use crate::ast::{Expr, FuncId, Key, SCRIPT, Script, Stmt, completes};
 use crate::types::{self, TypeSet};
 
 pub(crate) type SpecId = usize;
@@ -54,6 +54,11 @@ pub(crate) struct Analysis {
     counts: Vec<usize>,
     queue: VecDeque<SpecId>,
     queued: Vec<bool>,
+}
+
+/// Whether a property access reads `length` by name.
+pub(crate) fn is_length(key: &Key) -> bool {
+    matches!(key, Key::Static(name) if &**name == "length")
 }
 
 /// The signature of a call: missing arguments are `undefined` and extra
@@ -285,6 +290,65 @@ impl Typer<'_> {
                 }
             }
             Expr::Call { callee, args } => self.call(*callee, args),
+            Expr::Object(properties) => {
+                let types: Vec<TypeSet> = properties
+                    .iter()
+                    .map(|(_, value)| self.expr(value))
+                    .collect();
+                if types.iter().any(|ty| ty.is_empty()) {
+                    TypeSet::EMPTY
+                } else {
+                    TypeSet::OBJECT
+                }
+            }
+            Expr::Array(elements) => {
+                let types: Vec<TypeSet> =
+                    elements.iter().map(|element| self.expr(element)).collect();
+                if types.iter().any(|ty| ty.is_empty()) {
+                    TypeSet::EMPTY
+                } else {
+                    TypeSet::OBJECT
+                }
+            }
+            Expr::Member { object, key } => {
+                let object = self.expr(object);
+                let key_ty = self.key(key);
+                if key_ty.is_empty() {
+                    TypeSet::EMPTY
+                } else {
+                    types::member_result(object, is_length(key))
+                }
+            }
+            Expr::AssignMember {
+                object,
+                key,
+                op,
+                value,
+            } => {
+                let object = self.expr(object);
+                let key_ty = self.key(key);
+                let value = self.expr(value);
+                if object.is_empty() || key_ty.is_empty() {
+                    return TypeSet::EMPTY;
+                }
+                match op {
+                    None => value,
+                    Some(op) => types::arith_result(*op, TypeSet::ANY, value),
+                }
+            }
+            Expr::UpdateMember { object, key, .. } => {
+                let object = self.expr(object);
+                let key_ty = self.key(key);
+                types::number_result(&[object, key_ty])
+            }
+        }
+    }
+
+    /// Types a computed key; a static key always has a value.
+    fn key(&mut self, key: &Key) -> TypeSet {
+        match key {
+            Key::Static(_) => TypeSet::STRING,
+            Key::Computed(expr) => self.expr(expr),
         }
     }
 

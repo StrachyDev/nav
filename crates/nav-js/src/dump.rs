@@ -11,7 +11,7 @@
 use std::fmt::Write;
 
 use crate::ast::SCRIPT;
-use crate::ir::{Expr, ExprKind, FunctionInfo, Spec, Stmt};
+use crate::ir::{Expr, ExprKind, FunctionInfo, PropKey, Spec, Stmt};
 use crate::types::Kind;
 
 pub(crate) fn program(specs: &[Spec], functions: &[FunctionInfo]) -> String {
@@ -164,6 +164,13 @@ impl Printer<'_> {
         }
     }
 
+    fn key(&self, key: &PropKey) -> String {
+        match key {
+            PropKey::Static(name) => format!("{name:?}"),
+            PropKey::Computed(expr) => self.expr(expr),
+        }
+    }
+
     fn list(&self, exprs: &[Expr]) -> String {
         exprs
             .iter()
@@ -290,6 +297,43 @@ impl Printer<'_> {
                 }
             }
             ExprKind::Unreachable(operands) => format!("unreachable({})", self.list(operands)),
+            ExprKind::NewObject { keys, values } => {
+                let entries: Vec<String> = keys
+                    .iter()
+                    .zip(values)
+                    .map(|(key, value)| format!("{key:?}: {}", self.expr(value)))
+                    .collect();
+                format!("new {{{}}}", entries.join(", "))
+            }
+            ExprKind::NewArray(elements) => format!("new [{}]", self.list(elements)),
+            ExprKind::GetProp { object, key } => {
+                format!("get({}, {})", self.expr(object), self.key(key))
+            }
+            ExprKind::SetProp {
+                object,
+                key,
+                op,
+                value,
+            } => {
+                let operation =
+                    op.map_or_else(|| String::from("set"), |op| format!("set.{}", op.name()));
+                format!(
+                    "{operation}({}, {}, {})",
+                    self.expr(object),
+                    self.key(key),
+                    self.expr(value)
+                )
+            }
+            ExprKind::IncrementProp {
+                object,
+                key,
+                delta,
+                prefix,
+            } => {
+                let symbol = if *delta > 0.0 { "inc" } else { "dec" };
+                let order = if *prefix { "pre" } else { "post" };
+                format!("{order}{symbol}({}, {})", self.expr(object), self.key(key))
+            }
         }
     }
 }

@@ -18,16 +18,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{
-    ArithOp, BinaryOp, CompareOp, Expr, FuncId, Function, LocalId, LogicalOp, SCRIPT, Script, Stmt,
-    UnaryOp,
+    ArithOp, BinaryOp, CompareOp, Expr, FuncId, Function, Key, LocalId, LogicalOp, SCRIPT, Script,
+    Stmt, UnaryOp,
 };
+use crate::heap;
 use crate::lexer::{Lexed, Token, tokenize};
+use crate::number::number_to_string;
 use crate::value::Value;
 use crate::{Error, ErrorKind};
 
 /// Deepest nesting of statements and expressions, so that hostile input
-/// cannot exhaust the stack.
-const MAX_NESTING: usize = 100;
+/// cannot exhaust the stack. Each operator of a chain such as `a + b + c`
+/// counts, since the tree nests one level per operator.
+const MAX_NESTING: usize = 1_000;
 
 const RESERVED: &[&str] = &[
     "await",
@@ -773,13 +776,27 @@ impl Parser<'_> {
             });
         }
         let expression = self.conditional()?;
-        if let Token::Punct(punct) = self.token() {
-            if assignment_operator(punct).is_some() {
+        let assign = match self.token() {
+            Token::Punct(punct) => assignment_operator(punct),
+            _ => None,
+        };
+        if let Some(op) = assign {
+            let Expr::Member { object, key } = expression else {
                 return Err(self.syntax("invalid assignment target"));
-            }
-            if UNSUPPORTED_ASSIGNMENT.contains(punct) {
-                return Err(self.unsupported(format!("operator `{punct}` is not supported")));
-            }
+            };
+            self.advance();
+            let value = self.assignment()?;
+            return Ok(Expr::AssignMember {
+                object,
+                key,
+                op,
+                value: Box::new(value),
+            });
+        }
+        if let Token::Punct(punct) = self.token()
+            && UNSUPPORTED_ASSIGNMENT.contains(punct)
+        {
+            return Err(self.unsupported(format!("operator `{punct}` is not supported")));
         }
         Ok(expression)
     }
@@ -801,24 +818,33 @@ impl Parser<'_> {
 
     fn logical_or(&mut self) -> Result<Expr, Error> {
         let mut left = self.logical_and()?;
+        let mut levels = 0;
         while self.eat_punct("||") {
             let right = self.logical_and()?;
+            self.enter()?;
+            levels += 1;
             left = logical(LogicalOp::Or, left, right);
         }
+        self.depth -= levels;
         Ok(left)
     }
 
     fn logical_and(&mut self) -> Result<Expr, Error> {
         let mut left = self.equality()?;
+        let mut levels = 0;
         while self.eat_punct("&&") {
             let right = self.equality()?;
+            self.enter()?;
+            levels += 1;
             left = logical(LogicalOp::And, left, right);
         }
+        self.depth -= levels;
         Ok(left)
     }
 
     fn equality(&mut self) -> Result<Expr, Error> {
         let mut left = self.relational()?;
+        let mut levels = 0;
         loop {
             let op = if self.eat_punct("===") {
                 BinaryOp::StrictEq
@@ -828,13 +854,17 @@ impl Parser<'_> {
                 break;
             };
             let right = self.relational()?;
+            self.enter()?;
+            levels += 1;
             left = binary(op, left, right);
         }
+        self.depth -= levels;
         Ok(left)
     }
 
     fn relational(&mut self) -> Result<Expr, Error> {
         let mut left = self.additive()?;
+        let mut levels = 0;
         loop {
             let op = match self.token() {
                 Token::Punct("<") => CompareOp::Lt,
@@ -845,13 +875,17 @@ impl Parser<'_> {
             };
             self.advance();
             let right = self.additive()?;
+            self.enter()?;
+            levels += 1;
             left = binary(BinaryOp::Compare(op), left, right);
         }
+        self.depth -= levels;
         Ok(left)
     }
 
     fn additive(&mut self) -> Result<Expr, Error> {
         let mut left = self.multiplicative()?;
+        let mut levels = 0;
         loop {
             let op = match self.token() {
                 Token::Punct("+") => ArithOp::Add,
@@ -860,13 +894,17 @@ impl Parser<'_> {
             };
             self.advance();
             let right = self.multiplicative()?;
+            self.enter()?;
+            levels += 1;
             left = binary(BinaryOp::Arith(op), left, right);
         }
+        self.depth -= levels;
         Ok(left)
     }
 
     fn multiplicative(&mut self) -> Result<Expr, Error> {
         let mut left = self.unary()?;
+        let mut levels = 0;
         loop {
             let op = match self.token() {
                 Token::Punct("*") => ArithOp::Mul,
@@ -876,6 +914,8 @@ impl Parser<'_> {
             };
             self.advance();
             let right = self.unary()?;
+            self.enter()?;
+            levels += 1;
             left = binary(BinaryOp::Arith(op), left, right);
         }
         // Any binary operator met here, at the tightest level, is one the
@@ -883,6 +923,7 @@ impl Parser<'_> {
         if let Some(op) = self.unsupported_operator() {
             return Err(self.unsupported(format!("operator `{op}` is not supported")));
         }
+        self.depth -= levels;
         Ok(left)
     }
 
@@ -922,16 +963,9 @@ impl Parser<'_> {
         if self.is_punct("++") || self.is_punct("--") {
             let increment = self.is_punct("++");
             self.advance();
-            let (name, offset) = self.identifier()?;
-            if self.is_punct("(") || self.is_punct(".") || self.is_punct("[") {
-                return Err(self.syntax("invalid update target"));
-            }
-            let local = self.assignment_target(&name, offset)?;
-            return Ok(Expr::Update {
-                local,
-                increment,
-                prefix: true,
-            });
+            let offset = self.offset();
+            let operand = self.unary()?;
+            return self.update(operand, increment, true, offset);
         }
         match self.token() {
             Token::Punct("~") => return Err(self.unsupported("operator `~` is not supported")),
@@ -947,32 +981,178 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> Result<Expr, Error> {
         let offset = self.offset();
-        let expression = self.primary()?;
-        if self.is_punct(".") || self.is_punct("?.") || self.is_punct("[") || self.is_punct("(") {
-            return Err(
-                self.unsupported("property access and calls on expressions are not supported")
-            );
+        let mut expression = self.primary()?;
+        // Each access nests one level, like a parenthesis.
+        let mut accesses = 0;
+        let result = self.accesses(&mut expression, &mut accesses);
+        self.depth -= accesses;
+        result?;
+        if self.is_punct("?.") {
+            return Err(self.unsupported("optional chaining is not supported yet"));
+        }
+        if self.is_punct("(") {
+            return Err(self.unsupported(
+                "calling a property or the result of an expression is not supported yet",
+            ));
         }
         if (self.is_punct("++") || self.is_punct("--")) && !self.newline_before() {
             let increment = self.is_punct("++");
-            let Expr::Local(local) = expression else {
-                return Err(self.syntax("invalid update target"));
+            self.advance();
+            return self.update(expression, increment, false, offset);
+        }
+        Ok(expression)
+    }
+
+    /// Parses `.name` and `[key]` accesses after `expression`.
+    fn accesses(&mut self, expression: &mut Expr, accesses: &mut usize) -> Result<(), Error> {
+        loop {
+            let key = if self.eat_punct(".") {
+                let name = match self.token() {
+                    // Any identifier name, keywords included: `o.if`.
+                    Token::Ident(name) => Arc::from(&**name),
+                    _ => {
+                        return Err(self.syntax(format!(
+                            "expected a property name after `.`, found {}",
+                            self.describe()
+                        )));
+                    }
+                };
+                self.advance();
+                Key::Static(name)
+            } else if self.eat_punct("[") {
+                let key = self.expression()?;
+                self.expect_punct("]")?;
+                Key::Computed(Box::new(key))
+            } else {
+                return Ok(());
             };
-            if self.context.constants.get(local).copied().unwrap_or(false) {
+            self.enter()?;
+            *accesses += 1;
+            let object = std::mem::replace(expression, Expr::Literal(Value::Undefined));
+            *expression = Expr::Member {
+                object: Box::new(object),
+                key,
+            };
+        }
+    }
+
+    /// `++target`, `target++` and their `--` forms.
+    fn update(
+        &mut self,
+        target: Expr,
+        increment: bool,
+        prefix: bool,
+        offset: usize,
+    ) -> Result<Expr, Error> {
+        match target {
+            Expr::Local(local) => {
+                if self.context.constants.get(local).copied().unwrap_or(false) {
+                    return Err(self.error_at(
+                        ErrorKind::Unsupported,
+                        "cannot update a constant",
+                        offset,
+                    ));
+                }
+                Ok(Expr::Update {
+                    local,
+                    increment,
+                    prefix,
+                })
+            }
+            Expr::Member { object, key } => Ok(Expr::UpdateMember {
+                object,
+                key,
+                increment,
+                prefix,
+            }),
+            _ => Err(self.error_at(ErrorKind::Syntax, "invalid update target", offset)),
+        }
+    }
+
+    fn array_literal(&mut self) -> Result<Expr, Error> {
+        self.advance();
+        let mut elements = Vec::new();
+        while !self.eat_punct("]") {
+            if self.is_punct(",") {
+                return Err(self.unsupported("holes in array literals are not supported"));
+            }
+            if self.is_punct("...") {
+                return Err(self.unsupported("spread elements are not supported yet"));
+            }
+            elements.push(self.assignment()?);
+            if !self.eat_punct(",") {
+                self.expect_punct("]")?;
+                break;
+            }
+        }
+        Ok(Expr::Array(elements))
+    }
+
+    fn object_literal(&mut self) -> Result<Expr, Error> {
+        self.advance();
+        let mut properties = Vec::new();
+        while !self.eat_punct("}") {
+            let offset = self.offset();
+            let (key, identifier): (Arc<str>, bool) = match self.token().clone() {
+                Token::Ident(name) => {
+                    let accessor = matches!(&*name, "get" | "set" | "async")
+                        && !matches!(self.punct_at(self.pos + 1), Some(":" | "," | "}" | "("));
+                    if accessor {
+                        return Err(self.unsupported(
+                            "getters, setters and async methods are not supported yet",
+                        ));
+                    }
+                    self.advance();
+                    (Arc::from(name), true)
+                }
+                Token::String(text) => {
+                    self.advance();
+                    (Arc::from(text), false)
+                }
+                Token::Number(number) => {
+                    self.advance();
+                    (Arc::from(number_to_string(number)), false)
+                }
+                Token::Punct("[") => {
+                    return Err(self.unsupported("computed property keys are not supported yet"));
+                }
+                Token::Punct("...") => {
+                    return Err(self.unsupported("spread properties are not supported yet"));
+                }
+                Token::Punct("*") => {
+                    return Err(self.unsupported("generator methods are not supported"));
+                }
+                _ => {
+                    return Err(self.syntax(format!(
+                        "expected a property name, found {}",
+                        self.describe()
+                    )));
+                }
+            };
+            if heap::is_inherited_by_objects(&key) {
                 return Err(self.error_at(
                     ErrorKind::Unsupported,
-                    "cannot update a constant",
+                    format!("`{key}` as a property name is not supported yet"),
                     offset,
                 ));
             }
-            self.advance();
-            return Ok(Expr::Update {
-                local,
-                increment,
-                prefix: false,
-            });
+            let value = if self.eat_punct(":") {
+                self.assignment()?
+            } else if self.is_punct("(") {
+                return Err(self.unsupported("methods are not supported yet"));
+            } else if identifier && !RESERVED.contains(&&*key) {
+                // Shorthand `{name}` reads the variable `name`.
+                self.identifier_expression(&key, offset)?
+            } else {
+                return Err(self.syntax(format!("expected `:`, found {}", self.describe())));
+            };
+            properties.push((key, value));
+            if !self.eat_punct(",") {
+                self.expect_punct("}")?;
+                break;
+            }
         }
-        Ok(expression)
+        Ok(Expr::Object(properties))
     }
 
     fn primary(&mut self) -> Result<Expr, Error> {
@@ -996,8 +1176,8 @@ impl Parser<'_> {
                 }
                 Ok(expression)
             }
-            Token::Punct("[") => Err(self.unsupported("array literals are not supported")),
-            Token::Punct("{") => Err(self.unsupported("object literals are not supported")),
+            Token::Punct("[") => self.array_literal(),
+            Token::Punct("{") => self.object_literal(),
             Token::Punct(punct) => Err(self.syntax(format!("unexpected `{punct}`"))),
             Token::Eof => Err(self.syntax("unexpected end of input")),
             Token::Ident(word) => match &*word {

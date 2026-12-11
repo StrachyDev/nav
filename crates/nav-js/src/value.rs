@@ -2,20 +2,29 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Primitive values and the semantics of the operators on them.
+//! Values and the semantics of the operators on them.
 //!
-//! Both interpreters and the constant folder use these functions, so the
+//! [`Value`] is what the public API returns and what constants in the
+//! compiled program hold: it can cross threads. [`JsValue`] is a value while
+//! a script runs; it holds references to objects, which live and die with
+//! the run.
+//!
+//! Both interpreters and the constant folder use the functions below, so the
 //! tests check them against values produced by a real JavaScript engine.
+//! Conversions can fail only on a limit: converting an array to a string may
+//! build too long a string or meet too deep a nesting.
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::Error;
 use crate::ast::{ArithOp, CompareOp};
+use crate::heap::{self, ObjectRef};
 use crate::number::{number_to_string, string_to_number};
 use crate::types::Kind;
 
-/// A JavaScript primitive value.
+/// A JavaScript value returned by the public API.
 #[derive(Clone, Debug)]
 pub enum Value {
     Undefined,
@@ -23,6 +32,9 @@ pub enum Value {
     Boolean(bool),
     Number(f64),
     String(Arc<str>),
+    /// An object or an array, as a readable rendering: objects do not
+    /// outlive the run that created them.
+    Object(Arc<str>),
 }
 
 impl Value {
@@ -37,17 +49,21 @@ impl Value {
             Self::Boolean(_) => Kind::Boolean,
             Self::Number(_) => Kind::Number,
             Self::String(_) => Kind::String,
+            Self::Object(_) => Kind::Object,
         }
     }
 
     /// Compares two values like `Object.is`: NaN equals NaN, and `0` differs
-    /// from `-0`.
+    /// from `-0`. Objects compare by their rendering.
     pub fn same_value(&self, other: &Value) -> bool {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
-            _ => strict_equals(self, other),
+            (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
+            (Self::Boolean(a), Self::Boolean(b)) => a == b,
+            (Self::String(a), Self::String(b)) | (Self::Object(a), Self::Object(b)) => a == b,
+            _ => false,
         }
     }
 }
@@ -60,67 +76,160 @@ impl fmt::Display for Value {
             Self::Boolean(value) => write!(f, "{value}"),
             Self::Number(value) => f.write_str(&number_to_string(*value)),
             Self::String(text) => write!(f, "{:?}", &**text),
+            Self::Object(rendering) => f.write_str(rendering),
         }
     }
 }
 
-pub(crate) fn to_number(value: &Value) -> f64 {
-    match value {
-        Value::Undefined => f64::NAN,
-        Value::Null => 0.0,
-        Value::Boolean(value) => f64::from(u8::from(*value)),
-        Value::Number(value) => *value,
-        Value::String(text) => string_to_number(text),
+/// A value while a script runs.
+#[derive(Clone, Debug)]
+pub(crate) enum JsValue {
+    Undefined,
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(Arc<str>),
+    Object(ObjectRef),
+}
+
+impl From<&Value> for JsValue {
+    /// Constants are primitives; an object rendering stays a string.
+    fn from(value: &Value) -> Self {
+        match value {
+            Value::Undefined => Self::Undefined,
+            Value::Null => Self::Null,
+            Value::Boolean(boolean) => Self::Boolean(*boolean),
+            Value::Number(number) => Self::Number(*number),
+            Value::String(text) | Value::Object(text) => Self::String(Arc::clone(text)),
+        }
     }
 }
 
-pub(crate) fn to_js_string(value: &Value) -> Arc<str> {
-    match value {
-        Value::Undefined => Arc::from("undefined"),
-        Value::Null => Arc::from("null"),
-        Value::Boolean(true) => Arc::from("true"),
-        Value::Boolean(false) => Arc::from("false"),
-        Value::Number(value) => Arc::from(number_to_string(*value)),
-        Value::String(text) => Arc::clone(text),
+impl JsValue {
+    pub(crate) fn string(text: &str) -> Self {
+        Self::String(Arc::from(text))
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        match self {
+            Self::Undefined => Kind::Undefined,
+            Self::Null => Kind::Null,
+            Self::Boolean(_) => Kind::Boolean,
+            Self::Number(_) => Kind::Number,
+            Self::String(_) => Kind::String,
+            Self::Object(_) => Kind::Object,
+        }
+    }
+
+    /// The value as the public API returns it.
+    pub(crate) fn to_value(&self) -> Value {
+        match self {
+            Self::Undefined => Value::Undefined,
+            Self::Null => Value::Null,
+            Self::Boolean(boolean) => Value::Boolean(*boolean),
+            Self::Number(number) => Value::Number(*number),
+            Self::String(text) => Value::String(Arc::clone(text)),
+            Self::Object(object) => Value::Object(Arc::from(heap::render(object))),
+        }
     }
 }
 
-pub(crate) fn to_boolean(value: &Value) -> bool {
+/// `undefined` or `null`, for error messages.
+pub(crate) fn type_name(value: &JsValue) -> &'static str {
+    value.kind().name()
+}
+
+/// `ToPrimitive`: an object becomes its string; a primitive stays itself.
+pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
-        Value::Undefined | Value::Null => false,
-        Value::Boolean(value) => *value,
-        Value::Number(value) => !(*value == 0.0 || value.is_nan()),
-        Value::String(text) => !text.is_empty(),
+        JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
+        other => Ok(other.clone()),
     }
 }
 
-pub(crate) fn type_of(value: &Value) -> &'static str {
+pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
+    Ok(match value {
+        JsValue::Undefined => f64::NAN,
+        JsValue::Null => 0.0,
+        JsValue::Boolean(value) => f64::from(u8::from(*value)),
+        JsValue::Number(value) => *value,
+        JsValue::String(text) => string_to_number(text),
+        JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
+    })
+}
+
+pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
+    Ok(match value {
+        JsValue::Undefined => Arc::from("undefined"),
+        JsValue::Null => Arc::from("null"),
+        JsValue::Boolean(true) => Arc::from("true"),
+        JsValue::Boolean(false) => Arc::from("false"),
+        JsValue::Number(value) => Arc::from(number_to_string(*value)),
+        JsValue::String(text) => Arc::clone(text),
+        JsValue::Object(object) => heap::object_to_string(object)?,
+    })
+}
+
+pub(crate) fn to_boolean(value: &JsValue) -> bool {
+    match value {
+        JsValue::Undefined | JsValue::Null => false,
+        JsValue::Boolean(value) => *value,
+        JsValue::Number(value) => !(*value == 0.0 || value.is_nan()),
+        JsValue::String(text) => !text.is_empty(),
+        JsValue::Object(_) => true,
+    }
+}
+
+pub(crate) fn type_of(value: &JsValue) -> &'static str {
     value.kind().type_of()
 }
 
-pub(crate) fn strict_equals(a: &Value, b: &Value) -> bool {
+/// `===`: objects are equal only to themselves.
+pub(crate) fn strict_equals(a: &JsValue, b: &JsValue) -> bool {
     match (a, b) {
-        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-        (Value::Boolean(a), Value::Boolean(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a == b,
-        (Value::String(a), Value::String(b)) => a == b,
+        (JsValue::Undefined, JsValue::Undefined) | (JsValue::Null, JsValue::Null) => true,
+        (JsValue::Boolean(a), JsValue::Boolean(b)) => a == b,
+        (JsValue::Number(a), JsValue::Number(b)) => a == b,
+        (JsValue::String(a), JsValue::String(b)) => a == b,
+        (JsValue::Object(a), JsValue::Object(b)) => a.ptr_eq(b),
         _ => false,
     }
 }
 
-pub(crate) fn concat(a: &str, b: &str) -> Arc<str> {
+/// Concatenates two strings, up to [`heap::MAX_STRING_LENGTH`] bytes.
+pub(crate) fn concat(a: &str, b: &str) -> Result<Arc<str>, Error> {
+    if a.len() + b.len() > heap::MAX_STRING_LENGTH {
+        return Err(heap::string_too_long());
+    }
     let mut text = String::with_capacity(a.len() + b.len());
     text.push_str(a);
     text.push_str(b);
-    Arc::from(text)
+    Ok(Arc::from(text))
 }
 
-/// The `+` operator on primitives.
-pub(crate) fn add(a: &Value, b: &Value) -> Value {
-    if matches!(a, Value::String(_)) || matches!(b, Value::String(_)) {
-        Value::String(concat(&to_js_string(a), &to_js_string(b)))
+/// The `+` operator.
+pub(crate) fn add(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    let a = to_primitive(a)?;
+    let b = to_primitive(b)?;
+    if matches!(a, JsValue::String(_)) || matches!(b, JsValue::String(_)) {
+        Ok(JsValue::String(concat(
+            &to_js_string(&a)?,
+            &to_js_string(&b)?,
+        )?))
     } else {
-        Value::Number(to_number(a) + to_number(b))
+        Ok(JsValue::Number(to_number(&a)? + to_number(&b)?))
+    }
+}
+
+/// `+`, `-`, `*`, `/` and `%` on any values.
+pub(crate) fn binary_arith(op: ArithOp, a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    match op {
+        ArithOp::Add => add(a, b),
+        op => Ok(JsValue::Number(arithmetic(
+            op,
+            to_number(a)?,
+            to_number(b)?,
+        ))),
     }
 }
 
@@ -136,13 +245,15 @@ pub(crate) fn arithmetic(op: ArithOp, a: f64, b: f64) -> f64 {
     }
 }
 
-/// `<`, `>`, `<=` and `>=` on primitives: strings compare as strings only
-/// when both operands are strings.
-pub(crate) fn compare(op: CompareOp, a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::String(a), Value::String(b)) => compare_strings(op, a, b),
-        _ => compare_numbers(op, to_number(a), to_number(b)),
-    }
+/// `<`, `>`, `<=` and `>=`: operands become primitives, and compare as
+/// strings only when both are strings.
+pub(crate) fn compare(op: CompareOp, a: &JsValue, b: &JsValue) -> Result<bool, Error> {
+    let a = to_primitive(a)?;
+    let b = to_primitive(b)?;
+    Ok(match (&a, &b) {
+        (JsValue::String(a), JsValue::String(b)) => compare_strings(op, a, b),
+        _ => compare_numbers(op, to_number(&a)?, to_number(&b)?),
+    })
 }
 
 /// Any comparison with NaN is false.
