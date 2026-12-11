@@ -30,6 +30,7 @@
 //! [`heap::set_prototype`]), so that `Symbol.toStringTag`, which scripts
 //! cannot read yet, is always the one of the class.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -285,24 +286,42 @@ fn keys(object: &ObjectRef, width: usize) -> Result<Vec<JsValue>, Error> {
     })
 }
 
-/// The kind and the entries of a map or a set, in order, a key and a value
-/// each for a map, a key each for a set; `None` for any other object.
-pub(super) fn contents(object: &ObjectRef) -> Option<(Internal, Vec<JsValue>)> {
+thread_local! {
+    /// Slots `console.log` went through in maps and sets, which it charges
+    /// once the line is made.
+    static SHOWN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The kind, the size and the first `most` entries of a map or a set, in
+/// order, a key and a value each for a map, a key each for a set; `None`
+/// for any other object.
+pub(super) fn contents(object: &ObjectRef, most: usize) -> Option<(Internal, usize, Vec<JsValue>)> {
     let kind = heap::internal_kind(object)?;
     if !matches!(kind, Internal::Map | Internal::Set) {
         return None;
     }
     let width = width(kind);
-    heap::with_keyed(object, |elements, index| {
-        index
-            .live
-            .iter()
-            .enumerate()
-            .filter(|(_, live)| **live)
-            .flat_map(|(slot, _)| elements[slot * width..(slot + 1) * width].iter().cloned())
-            .collect()
-    })
-    .map(|entries| (kind, entries))
+    let (size, entries, scanned) = heap::with_keyed(object, |elements, index| {
+        let mut entries = Vec::new();
+        let mut scanned = 0;
+        for (slot, live) in index.live.iter().enumerate() {
+            if entries.len() >= most * width {
+                break;
+            }
+            scanned += 1;
+            if *live {
+                entries.extend(elements[slot * width..(slot + 1) * width].iter().cloned());
+            }
+        }
+        (index.slots.len(), entries, scanned)
+    })?;
+    SHOWN.with(|shown| shown.set(shown.get().saturating_add(scanned)));
+    Some((kind, size, entries))
+}
+
+/// The slots [`contents`] went through since the last call.
+pub(super) fn take_shown() -> usize {
+    SHOWN.with(|shown| shown.replace(0))
 }
 
 /// `Map` or `Set` for `Map.prototype` and `Set.prototype`, whose
@@ -425,11 +444,27 @@ impl Source {
                     });
                 }
                 // Their iterators exist, but reject them as receivers.
-                Err(match heap::namespace_of(object) {
-                    Some(Global::MapPrototype) => incompatible("Map.prototype.entries", iterable),
-                    Some(Global::SetPrototype) => incompatible("Set.prototype.values", iterable),
-                    _ => not_iterable(iterable),
-                })
+                match heap::namespace_of(object) {
+                    Some(Global::MapPrototype) => {
+                        return Err(incompatible("Map.prototype.entries", iterable));
+                    }
+                    Some(Global::SetPrototype) => {
+                        return Err(incompatible("Set.prototype.values", iterable));
+                    }
+                    // A function in V8.
+                    Some(Global::FunctionPrototype) => {
+                        return Err(type_error(
+                            "function is not iterable (cannot read property Symbol(Symbol.iterator))",
+                        ));
+                    }
+                    _ => {}
+                }
+                if inherits_iterator(iterable)? {
+                    return Err(unsupported(
+                        "iterating an object that inherits the iterator of an array or a string is not supported yet",
+                    ));
+                }
+                Err(not_iterable(iterable))
             }
             other => Err(not_iterable(other)),
         }
@@ -465,6 +500,28 @@ impl Source {
             }),
         }
     }
+}
+
+/// Whether an object that is no array inherits `Symbol.iterator` from an
+/// array, `Array.prototype` or `String.prototype` (itself included), which
+/// JavaScript would call.
+fn inherits_iterator(value: &JsValue) -> Result<bool, Error> {
+    let mut current = value.clone();
+    for _ in 0..10_000 {
+        let Some(object) = current.as_object() else {
+            return Ok(false);
+        };
+        if heap::is_array(&current)
+            || matches!(
+                heap::namespace_of(object),
+                Some(Global::ArrayPrototype | Global::StringPrototype)
+            )
+        {
+            return Ok(true);
+        }
+        current = heap::prototype_of(&current)?;
+    }
+    Ok(false)
 }
 
 /// V8's error for a value that has no iterator.

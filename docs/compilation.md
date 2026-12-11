@@ -1215,19 +1215,22 @@ Refusé plutôt qu'approché :
 - ce qui demande des itérateurs, prévus pour une étape suivante : `keys()`,
   `values()` et `entries()` (ce sont des fonctions, comme dans V8, mais
   leur appel est refusé), `for…of` et l'étalement (déjà refusés par le
-  parseur), `Array.from` d'une map ou d'un set (qui donnait jusqu'ici un
-  tableau vide, en lisant `length`), et les méthodes des ensembles avec un
-  objet « set-like » qui n'est ni une map ni un set, ou dont `has` et
-  `keys` ne sont pas les siens : il faudrait appeler son itérateur `keys` ;
+  parseur), `Array.from` d'une map ou d'un set (qui, lisant `length`,
+  aurait donné un tableau vide), un objet qui hérite de l'itérateur d'un
+  tableau ou d'une chaîne (`new Set(Object.create([1, 2]))`,
+  `new Set(Array.prototype)`), et les méthodes des ensembles avec un objet
+  « set-like » qui n'est ni une map ni un set, ou dont `has` et `keys` ne
+  sont pas les siens : il faudrait appeler son itérateur `keys` ;
 - changer le prototype d'une map ou d'un set, ou faire hériter un autre
   objet de `Map.prototype`, `Set.prototype` ou d'une map
   (`Object.create(Map.prototype)`, `F.prototype = Set.prototype`) : le tag
   de `Object.prototype.toString` vient de `Symbol.toStringTag`, que le
   moteur n'a pas encore, et serait faux. Les classes qui héritent de `Map`
   tombent aussi sous ce refus tant que leur construction n'est pas écrite ;
-- `console.log('%s', map)` et `'%j'` : Node inspecte avec une profondeur
-  nulle pour `%s` et passe par JSON pour `%j`, ce que le formateur ne fait
-  pas encore, pour aucun objet ;
+- `console.log('%s', map)`, `'%j'` et `'%o'` : Node inspecte avec une
+  profondeur nulle pour `%s`, passe par JSON pour `%j` et montre les
+  propriétés cachées sur quatre niveaux pour `%o`, ce que le formateur ne
+  fait pas encore, pour aucun objet ;
 - `WeakMap`, `WeakSet` et `WeakRef` restent des globales refusées.
 
 Où vivent les entrées et l'index :
@@ -1278,7 +1281,9 @@ d'un tableau (`ErrorKind::Limit` : V8 en accepte davantage) ; un
 constructeur, `forEach`, `Map.groupBy`, les méthodes des ensembles et
 `clear` comptent leurs entrées dans la limite de pas (un pas pour 64, en
 plus des appels du rappel), par lots, puisqu'une entrée comptée seule
-serait arrondie à zéro pas.
+serait arrondie à zéro pas. `console.log` ne copie que les cent entrées
+qu'il montre, et compte les places qu'il parcourt pour les trouver,
+pierres tombales comprises.
 
 Vérification :
 

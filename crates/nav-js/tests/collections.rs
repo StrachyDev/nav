@@ -141,6 +141,13 @@ fn what_needs_iterators_is_unsupported() {
         "({__proto__: Map.prototype})",
         "console.log('%s', new Map([[1, {a: 1}]]))",
         "console.log('%j', new Set())",
+        "console.log('%o', new Map([[1, [1, 2]]]))",
+        // Objects that inherit the iterator of an array or a string.
+        "new Set(Array.prototype)",
+        "new Set(Object.create([1, 2]))",
+        "new Map(Object.create([[1, 2]]))",
+        "new Set(String.prototype)",
+        "Map.groupBy(Object.create(['a']), (x) => x)",
         "new WeakMap()",
         "typeof WeakSet",
         "WeakRef",
@@ -201,6 +208,26 @@ fn collections_respect_the_step_limit() {
             "{endless}"
         );
     }
+}
+
+/// Showing a map goes through its tombstones, which `console.log` charges:
+/// with a thousand tombstones before the entries, the step limit stops the
+/// loop after far fewer lines than the steps of the loop alone allow.
+#[test]
+fn showing_a_map_is_charged() {
+    let limits = Limits {
+        max_steps: 20_000,
+        ..Limits::default()
+    };
+    let source = "let m = new Map(); for (let i = 0; i < 600; i++) m.set(i, i); for (let i = 0; i < 300; i++) m.delete(i); while (true) { console.log(m); }";
+    let result = three_ways_with(source, limits);
+    assert!(
+        result.ends_with("error\tLimit\tthe script ran for too many steps"),
+        "{}",
+        &result[result.len().saturating_sub(200)..]
+    );
+    let lines = result.matches("log\t").count();
+    assert!((100..2_500).contains(&lines), "{lines} lines");
 }
 
 /// One map holds at most as many entries as an array has elements. Slow

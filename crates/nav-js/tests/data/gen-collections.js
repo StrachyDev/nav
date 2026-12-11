@@ -28,7 +28,7 @@ const cases = [
   "Map()", "Set()", "Map.call({})", "Map.apply(null, [])", "Map.bind(null)()", "new (Map.bind(null))([[1, 2]]).get(1)", "new (Set.bind(null, [7]))().has(7)",
   "new Map(1)", "new Map(1.5)", "new Set(-0)", "new Set(NaN)", "new Map(true)", "new Set(false)", "new Map({})", "new Set({length: 2, 0: 'a'})", "new Map(() => 1)",
   "new Set(function f() {})", "new Map([1])", "new Map(['ab'])", "new Map([null])", "new Map([undefined])", "new Map([[1, 2], 'xy'])", "new Map([[1, 2], 3])", "new Map('ab')",
-  "new Map([true])", "let o = {}; new Map(o)", "let n = 5; new Set(n)", "new Map(Math)", "new Set(new Error('x'))", "new Set(Map.prototype)", "new Map(Set.prototype)",
+  "new Map([true])", "let o = {}; new Map(o)", "let n = 5; new Set(n)", "new Map(Math)", "new Set(new Error('x'))", "new Set(Map.prototype)", "new Map(Set.prototype)", "new Set(Function.prototype)", "new Set(Number.prototype)", "new Map(Object.create({}))", "Map.groupBy(Function.prototype, (x) => x)",
   "typeof Map", "typeof Set", "typeof new Map()", "Map.name", "Set.name", "Map.length", "Set.length", "Map.prototype.constructor === Map", "Set.prototype.constructor === Set",
   "new Map() instanceof Map", "new Set() instanceof Set", "new Map() instanceof Set", "new Map() instanceof Object", "Object.getPrototypeOf(new Map()) === Map.prototype",
   "Object.getPrototypeOf(Map.prototype) === Object.prototype", "Object.getPrototypeOf(Map) === Function.prototype", "new Map().constructor === Map", "new Set().constructor.name",

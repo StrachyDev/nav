@@ -27,14 +27,17 @@ const DEPTH: usize = 2;
 /// Elements shown before `... more items`.
 const MAX_ARRAY_LENGTH: usize = 100;
 
-pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
+pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
     match builtin {
         Builtin::ConsoleLog
         | Builtin::ConsoleInfo
         | Builtin::ConsoleWarn
         | Builtin::ConsoleError
         | Builtin::ConsoleDebug => {
+            collection::take_shown();
             let line = format_arguments(&cx.args)?;
+            // Showing a map goes through its tombstones too.
+            cx.charge(collection::take_shown())?;
             heap::print(line)?;
             Ok(JsValue::Undefined)
         }
@@ -77,8 +80,9 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
             };
             chars.next();
             rest = remaining;
-            // `%s` inspects with a depth of 0, `%j` gives JSON.
-            if matches!(spec, 's' | 'j') && collection::is_keyed(arg) {
+            // `%s` inspects with a depth of 0, `%j` gives JSON, `%o` shows
+            // hidden properties four levels deep.
+            if matches!(spec, 's' | 'j' | 'o') && collection::is_keyed(arg) {
                 return Err(unsupported(format!(
                     "`%{spec}` of a Map or a Set is not supported yet"
                 )));
@@ -577,13 +581,13 @@ impl Inspector {
         id: usize,
     ) -> Result<Option<String>, Error> {
         let (tag, size, entries, width) =
-            if let Some((kind, entries)) = collection::contents(object) {
+            if let Some((kind, size, entries)) = collection::contents(object, MAX_ARRAY_LENGTH) {
                 let (tag, width) = if kind == Internal::Map {
                     ("Map", 2)
                 } else {
                     ("Set", 1)
                 };
-                (tag, Some(entries.len() / width), entries, width)
+                (tag, Some(size), entries, width)
             } else if let Some(tag) = collection::prototype_tag(object) {
                 (tag, None, Vec::new(), 1)
             } else {
