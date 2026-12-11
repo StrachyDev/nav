@@ -270,14 +270,14 @@ n'est plus reparsé pour un autre viewport : seules les conditions `@media` sont
 réévaluées. La sonde relève le RSS après `load`, après layout, puis après un
 restyle à 400 px, et chronomètre chaque étape.
 
-| Étape | M0b | M1a | M1b | M1c | M1d | M1e |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `chatprime`, après `load` | 88-95 Mo | 93-94 Mo | 89 Mo | 88-89 Mo | 87 Mo | 73 Mo |
-| `chatprime`, après layout | 105-112 Mo | 111 Mo | 106 Mo | 106 Mo | 104-105 Mo | 91 Mo |
-| `chatprime`, restyle 400 px | 147 Mo en 4,56 s | 127-128 Mo en 3,6-3,8 s | 123 Mo en 3,43 s | 122-123 Mo en 3,35-3,36 s | 120 Mo en 3,20-3,22 s | 91 Mo en 3,38 s |
-| `youtube`, après `load` | 129-131 Mo | 133 Mo | 126 Mo | 127-128 Mo | 126-127 Mo | 117-118 Mo |
-| `youtube`, après layout | 140-142 Mo | 144 Mo | 137 Mo | 135-136 Mo | 135-136 Mo | 128 Mo |
-| `youtube`, restyle 400 px | 185 Mo en 408 ms | 154 Mo en 220-233 ms | 147 Mo en 235-238 ms | 144-145 Mo en 236-237 ms | 144-145 Mo en 210 ms | 128 Mo en 233-234 ms |
+| Étape | M0b | M1a | M1b | M1c | M1d | M1e | M1f |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `chatprime`, après `load` | 88-95 Mo | 93-94 Mo | 89 Mo | 88-89 Mo | 87 Mo | 73 Mo | 73 Mo |
+| `chatprime`, après layout | 105-112 Mo | 111 Mo | 106 Mo | 106 Mo | 104-105 Mo | 91 Mo | 76 Mo |
+| `chatprime`, restyle 400 px | 147 Mo en 4,56 s | 127-128 Mo en 3,6-3,8 s | 123 Mo en 3,43 s | 122-123 Mo en 3,35-3,36 s | 120 Mo en 3,20-3,22 s | 91 Mo en 3,38 s | 77 Mo en 3,31 s |
+| `youtube`, après `load` | 129-131 Mo | 133 Mo | 126 Mo | 127-128 Mo | 126-127 Mo | 117-118 Mo | 117-118 Mo |
+| `youtube`, après layout | 140-142 Mo | 144 Mo | 137 Mo | 135-136 Mo | 135-136 Mo | 128 Mo | 117-118 Mo |
+| `youtube`, restyle 400 px | 185 Mo en 408 ms | 154 Mo en 220-233 ms | 147 Mo en 235-238 ms | 144-145 Mo en 236-237 ms | 144-145 Mo en 210 ms | 128 Mo en 233-234 ms | 118-119 Mo en 230 ms |
 
 Le RSS au chargement de M1a est égal ou légèrement supérieur à M0b : M0b ne
 gardait que la source brute, M1a garde en plus l'IR compilé. Le gain est
@@ -321,15 +321,23 @@ Les propriétés personnalisées portent un hash incrémental et une comparaison
 rapide par pointeur ; sans cela, comparer les longues chaînes héritées faisait
 passer la cascade de 3,2 à 5,5 s. Le rendu reste identique.
 
+M1f fait suivre ce partage jusqu'au layout. Les styles uniques de `StyleTree`
+sont des `Arc<ComputedStyle>` et chaque `LayoutBox` en garde un clone au lieu
+de recopier 808 octets. Un `LayoutBox` passe de 936 à 136 octets. Le RSS après
+layout baisse de 91 à 76 Mo sur `chatprime` et de 128 à 117 Mo sur `youtube` ;
+après restyle, il passe de 91 à 77 Mo et de 128 à 118 Mo. Le pic de la CLI
+descend d'environ 118 à 100 Mo pour `chatprime` et de 144 à 134 Mo pour
+`youtube`. Le temps de restyle reste dans le bruit (3,31 s et 230 ms au
+meilleur de trois passes) et le rendu est identique.
+
 Avec `MALLOC_TRIM_THRESHOLD_=0`, M1a donne ~91/108/125 Mo pour `chatprime` et
 ~108/116/126 Mo pour `youtube` après `load`/layout/restyle. Sur la CLI complète
-(`--out`), le pic M1e est ~118 Mo pour `chatprime` et ~144 Mo pour `youtube`,
-quasi inchangé par rapport à M1d : il est atteint pendant le parsing et le
-layout, avant que les styles dédupliqués ne dominent la mémoire retenue. Contre
-~132/153 Mo avant M0, le programme reste bien en dessous de l'AST qu'il
-remplace.
+(`--out`), le pic M1f est ~100 Mo pour `chatprime` et ~134 Mo pour `youtube`,
+contre ~118/144 Mo en M1e et ~132/153 Mo avant M0. Le programme reste donc bien
+en dessous de l'AST qu'il remplace, et les styles comme les boîtes ne sont plus
+dupliqués.
 
-M1f devra réduire ce coût résiduel : arène d'opérations de sélecteurs, spans
+M1g devra réduire ce coût résiduel : arène d'opérations de sélecteurs, spans
 source et éventuel internement des classes. Tant que la source brute est
 conservée, l'IR s'ajoute à elle ; la cible réaliste est de rendre cet ajout
 petit et prévisible, pas de faire disparaître la source.

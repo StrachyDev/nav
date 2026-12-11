@@ -719,12 +719,14 @@ pub struct ComputedStyle {
 Le style est une couche séparée. Cette séparation permet de recalculer ou
 d'invalider le style sans modifier la structure du DOM. Le `StyleTree` est
 calculé une fois par `Page::load` et stocké sous forme de deux `Vec` denses
-indexés par l'emplacement du nœud dans l'arène : les styles distincts, puis un
-identifiant `u32` par nœud, y compris les nœuds texte. La déduplication divise
-la mémoire par plus de vingt sur les pages mesurées (794 styles pour 18 633
-nœuds sur `chatprime`). Le `Vec` évite les seaux et le hachage d'une
-`HashMap`. L'arbre est immuable pour l'instant ; une future mutation devra
-copier le style partagé avant de le modifier.
+indexés par l'emplacement du nœud dans l'arène : les styles distincts en
+`Arc<ComputedStyle>`, puis un identifiant `u32` par nœud, y compris les nœuds
+texte. La déduplication divise la mémoire par plus de vingt sur les pages
+mesurées (794 styles pour 18 633 nœuds sur `chatprime`). Le `Vec` évite les
+seaux et le hachage d'une `HashMap`, et le comptage de références permet au
+layout de partager le style sans le recopier. L'arbre est immuable pour
+l'instant ; une future mutation devra copier le style partagé avant de le
+modifier.
 
 ### Programmation CSS (implémenté dans `nav-css`)
 
@@ -811,7 +813,8 @@ pub struct LayoutTree {
 pub struct LayoutBox {
     node: Option<NodeId>,
     kind: BoxKind,
-    style: ComputedStyle,
+    // Partage le style unique calculé au lieu de le recopier.
+    style: Arc<ComputedStyle>,
     content: Rect,
     padding: Edges,
     border: Edges,
@@ -823,9 +826,11 @@ pub struct LayoutBox {
 `BoxKind` distingue bloc, bloc anonyme, inline, texte, saut de ligne explicite,
 conteneur flex et image remplacée. Les rectangles de contenu, de bordure et de
 marge sont exposés par des accesseurs ; la disposition utilise des pixels
-logiques en `f32`. Le facteur d'échelle sera appliqué au rendu. La disposition
-incrémentale et les invalidations fines viendront après une première
-implémentation correcte.
+logiques en `f32`. Le facteur d'échelle sera appliqué au rendu. Un `LayoutBox`
+fait 136 octets : son style est un `Arc<ComputedStyle>` partagé, stocké une
+seule fois par valeur distincte dans le `StyleTree`. La disposition incrémentale
+et les invalidations fines viendront après une première implémentation
+correcte.
 
 ### Display list (implémentée dans `nav-paint`)
 
