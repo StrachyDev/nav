@@ -139,6 +139,20 @@ fn classes_are_freed() {
             "let keep = []; while (true) { keep.push(class { m() { return keep; } }); }",
             false,
         ),
+        // Destructuring and spread through cycles, then a failure.
+        (
+            "let o = {a: {}}; o.a.o = o; let {a, ...r} = o; let [x, ...y] = [o, o]; let c = {...o, s: [...y]}; c.s.push(c); 1;",
+            true,
+        ),
+        (
+            "let o = {}; o.o = o; for (const [k, v] of [[o, o]]) { k.v = v; } for (const k in o) {} 1;",
+            true,
+        ),
+        ("let o = {}; o.o = o; let {a: {b}} = {a: null, o};", false),
+        (
+            "let o = {}; o.o = o; function f({o: {o: p}} = o, ...rest) { rest.push(p); throw rest; } try { f(undefined, o); } catch (e) {} 1;",
+            true,
+        ),
         // Rest parameters holding a cycle.
         (
             "function f(...r) { r.push(r); return r.length; } f(1, 2);",
