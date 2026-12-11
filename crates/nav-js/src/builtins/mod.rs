@@ -79,6 +79,8 @@ builtins! {
     EvalErrorConstructor => "EvalError", 1, error;
     UriErrorConstructor => "URIError", 1, error;
     ErrorToString => "toString", 0, error;
+    ErrorStackGet => "", 0, error;
+    ErrorStackSet => "", 1, error;
     Call => "call", 1, function;
     Apply => "apply", 2, function;
     Bind => "bind", 1, function;
@@ -333,6 +335,19 @@ impl Global {
         }
     }
 
+    /// The constructor whose `prototype` this namespace is.
+    pub(crate) fn constructor(self) -> Option<Builtin> {
+        Some(match self {
+            Self::ObjectPrototype => Builtin::ObjectConstructor,
+            Self::ArrayPrototype => Builtin::ArrayConstructor,
+            Self::StringPrototype => Builtin::StringConstructor,
+            Self::NumberPrototype => Builtin::NumberConstructor,
+            Self::BooleanPrototype => Builtin::BooleanConstructor,
+            Self::FunctionPrototype => Builtin::FunctionConstructor,
+            other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
+        })
+    }
+
     /// The prototype of a built-in constructor.
     pub(crate) fn prototype_of(builtin: Builtin) -> Option<Self> {
         Some(match builtin {
@@ -415,6 +430,11 @@ pub(crate) enum Member {
 
 /// The members of `Math`, `JSON` and `console`.
 pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
+    if name == "constructor"
+        && let Some(constructor) = global.constructor()
+    {
+        return Some(Member::Function(constructor));
+    }
     match global {
         Global::Math => math::member(name),
         Global::Json => Some(Member::Function(match name {

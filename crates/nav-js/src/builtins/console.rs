@@ -12,6 +12,7 @@
 //! levels shortened, cycles marked.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use super::{Args, Builtin};
 use crate::heap::{self, ObjectRef, PropertyKey};
@@ -249,7 +250,19 @@ impl Inspector {
         }
         let is_array = heap::is_array(value);
         let function = matches!(value, JsValue::Function(_));
-        let keys = heap::own_keys(object)?;
+        let mut keys = heap::own_keys(object)?;
+        // An error shows its stack, then what its stack does not say.
+        let mut hidden_cause = false;
+        let error_base = if heap::is_error(object) {
+            let (base, cause) = self.error(object, &mut keys)?;
+            hidden_cause = cause;
+            if keys.is_empty() {
+                return Ok(base);
+            }
+            Some(base)
+        } else {
+            None
+        };
         let named_keys: Vec<_> = if is_array {
             keys.into_iter()
                 .filter(|key| !matches!(PropertyKey::from_name(key.clone()), PropertyKey::Index(_)))
@@ -257,7 +270,9 @@ impl Inspector {
         } else {
             keys
         };
-        let base = if function {
+        let base = if let Some(base) = error_base {
+            base
+        } else if function {
             heap::function_label(object)
         } else {
             heap::inspect_prefix(object).unwrap_or_default()
@@ -309,7 +324,12 @@ impl Inspector {
                         self.value(&element, depth + 1)?
                     }
                 };
-                output.push(format!("{}: {shown}", key_text(key)));
+                let label = if hidden_cause && &**key == "cause" {
+                    "[cause]".to_owned()
+                } else {
+                    key_text(key)
+                };
+                output.push(format!("{label}: {shown}"));
             }
             Ok(())
         })();
@@ -339,6 +359,73 @@ impl Inspector {
             text = format!("<ref *{number}> {text}");
         }
         Ok(text)
+    }
+
+    /// `formatError`: the stack, named after the constructor when it is not,
+    /// in brackets when it has no frames, indented like its container.
+    /// Removes from `keys` what the stack shows, and adds `cause`: whether
+    /// that one is not enumerable comes back.
+    fn error(&self, object: &ObjectRef, keys: &mut Vec<Arc<str>>) -> Result<(String, bool), Error> {
+        let value = JsValue::Object(object.clone());
+        let read = |name: &str| -> Result<JsValue, Error> {
+            match heap::lookup(&value, &PropertyKey::Name(Arc::from(name)))? {
+                heap::Found::Value(found) => Ok(found),
+                heap::Found::Getter(_) if name == "stack" => heap::error_stack(object),
+                heap::Found::Getter(_) => Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "showing an error whose name or message is a getter is not supported yet",
+                )),
+            }
+        };
+        let stack = match read("stack")? {
+            JsValue::Undefined | JsValue::Null => JsValue::Undefined,
+            other if !value::to_boolean(&other) => JsValue::Undefined,
+            other => other,
+        };
+        let mut stack = match stack {
+            JsValue::Undefined => heap::error_to_string(object)?.to_string(),
+            other => value::to_js_string(&other)?.to_string(),
+        };
+        let name = match read("name")? {
+            JsValue::Undefined | JsValue::Null => "Error".to_owned(),
+            other => value::to_js_string(&other)?.to_string(),
+        };
+        // `removeDuplicateErrorKeys`, against the stack as it is.
+        for duplicate in ["name", "message", "stack"] {
+            if let Some(index) = keys.iter().position(|key| &**key == duplicate) {
+                let shown = value::to_js_string(&read(duplicate)?)?;
+                if stack.contains(&*shown) {
+                    keys.remove(index);
+                }
+            }
+        }
+        let mut hidden_cause = false;
+        if heap::has_in(&JsValue::string("cause"), &value)?
+            && !keys.iter().any(|key| &**key == "cause")
+        {
+            hidden_cause = heap::own_property_names(object)?
+                .iter()
+                .any(|key| &**key == "cause");
+            keys.push(Arc::from("cause"));
+        }
+        let constructor = heap::constructor_name(object)?;
+        stack = improve_stack(stack, constructor.as_deref(), &name);
+        // Brackets around a stack without frames, after the message.
+        let message = read("message")?;
+        let mut position = None;
+        if value::to_boolean(&message) {
+            let message = value::to_js_string(&message)?;
+            if let Some(found) = stack.find(&*message).filter(|found| *found > 0) {
+                position = Some(found + message.len());
+            }
+        }
+        if !stack[position.unwrap_or(0)..].contains("\n    at") {
+            stack = format!("[{stack}]");
+        }
+        if self.indentation > 0 {
+            stack = stack.replace('\n', &format!("\n{}", " ".repeat(self.indentation)));
+        }
+        Ok((stack, hidden_cause))
     }
 
     /// `reduceToSingleString`: one line when it fits, else one entry per
@@ -375,7 +462,7 @@ impl Inspector {
                     total <= BREAK_LENGTH
                 });
             let joined = output.join(", ");
-            if fits && !joined.contains('\n') {
+            if fits && !base.contains('\n') && !joined.contains('\n') {
                 return Ok(format!("{prefix}{open} {joined} {close}"));
             }
         }
@@ -469,6 +556,69 @@ impl Inspector {
 }
 
 /// Pads `text` to `width` characters, at the start for numbers.
+/// `improveStack`: an error whose constructor is not what its stack starts
+/// with shows the constructor, and its own name in brackets.
+fn improve_stack(stack: String, constructor: Option<&str>, name: &str) -> String {
+    let mut length = name.len();
+    let regular = name.ends_with("Error")
+        && stack.starts_with(name)
+        && matches!(stack.as_bytes().get(length), None | Some(b':' | b'\n'));
+    if constructor.is_some() && !regular {
+        return stack;
+    }
+    let prefix = match constructor {
+        Some(constructor) => constructor.to_owned(),
+        None => {
+            let fallback = stack_name(&stack);
+            length = fallback.len();
+            let fallback = if fallback.is_empty() { "Error" } else { fallback };
+            format!("[{fallback}: null prototype]")
+        }
+    };
+    if name == prefix {
+        return stack;
+    }
+    if prefix.contains(name) {
+        if length == 0 {
+            format!("{prefix}: {stack}")
+        } else {
+            format!("{prefix}{}", &stack[length.min(stack.len())..])
+        }
+    } else {
+        format!("{prefix} [{name}]{}", &stack[length.min(stack.len())..])
+    }
+}
+
+/// The name a stack starts with, as Node.js finds it for an error without
+/// a constructor.
+fn stack_name(stack: &str) -> &str {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "_ []()-".contains(c);
+    let mut chars = stack.char_indices();
+    if let Some((_, first)) = chars.next()
+        && first.is_ascii_uppercase()
+    {
+        let end = chars
+            .find(|(_, c)| !allowed(*c))
+            .map_or(stack.len(), |(index, _)| index);
+        let rest = &stack[end..];
+        let frames = rest.strip_prefix('\n').is_some_and(|after| {
+            let trimmed = after.trim_start();
+            trimmed.len() < after.len() && trimmed.starts_with("at")
+        });
+        if end > 1 && (rest.starts_with(':') || frames) {
+            return &stack[..end];
+        }
+    }
+    let whole = stack
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if whole && stack.ends_with("Error") {
+        stack
+    } else {
+        ""
+    }
+}
+
 fn pad(text: &str, width: usize, start: bool) -> String {
     let fill = " ".repeat(width.saturating_sub(text.chars().count()));
     if start {

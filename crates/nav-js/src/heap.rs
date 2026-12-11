@@ -999,6 +999,73 @@ pub(crate) fn new_error_object(proto: &ObjectRef) -> Result<ObjectRef, Error> {
     })
 }
 
+/// The `stack` of an error object, made from its `name` and `message` when
+/// first read, as V8 does; the engine knows no frames but the script's.
+pub(crate) fn error_stack(object: &ObjectRef) -> Result<JsValue, Error> {
+    if object.class() != Class::Error {
+        return Ok(JsValue::Undefined);
+    }
+    if let Some(stack) = object.0.borrow().elements.first() {
+        return Ok(stack.clone());
+    }
+    let first_line = error_to_string(object)?;
+    let stack = JsValue::String(Arc::from(format!("{first_line}\n    at <anonymous>")));
+    object.0.borrow_mut().elements.push(stack.clone());
+    Ok(stack)
+}
+
+/// Assigning the `stack` of an error object.
+pub(crate) fn set_error_stack(object: &ObjectRef, value: JsValue) {
+    if object.class() != Class::Error {
+        return;
+    }
+    let mut inner = object.0.borrow_mut();
+    inner.elements.clear();
+    inner.elements.push(value);
+}
+
+/// Whether `object` was made by an error constructor.
+pub(crate) fn is_error(object: &ObjectRef) -> bool {
+    object.class() == Class::Error
+}
+
+/// The name of the constructor `util.inspect` shows for `object`: the
+/// first function on its chain, from the object itself, whose `prototype`
+/// the object inherits from; `None` when the chain ends at `null` first.
+pub(crate) fn constructor_name(object: &ObjectRef) -> Result<Option<Arc<str>>, Error> {
+    let value = JsValue::Object(object.clone());
+    let mut current = value.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        let (JsValue::Object(holder) | JsValue::Function(holder)) = &current else {
+            return Ok(None);
+        };
+        let stored = holder
+            .0
+            .borrow()
+            .properties
+            .iter()
+            .find(|property| &*property.key == "constructor")
+            .map(|property| property.slot.clone());
+        let candidate = match (stored, holder.class()) {
+            (Some(Slot::Data(function @ JsValue::Function(_))), _) => Some(function),
+            (Some(_), _) => None,
+            (None, Class::Namespace(global)) => match global.constructor() {
+                Some(builtin) => Some(builtin_function(builtin)?),
+                None => None,
+            },
+            (None, _) => None,
+        };
+        if let Some(JsValue::Function(function)) = &candidate {
+            let name = function_name(function.callable().as_ref());
+            if !name.is_empty() && instance_of(&value, &JsValue::Function(function.clone()))? {
+                return Ok(Some(name));
+            }
+        }
+        current = prototype_of(&current)?;
+    }
+    Err(chain_too_long())
+}
+
 /// The object `new` gives a function of the script as `this`, inheriting
 /// from its `prototype`.
 pub(crate) fn new_instance(
@@ -1584,12 +1651,14 @@ pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Err
             key,
             builtins::number_method,
             &[NUMBER_INHERITED, OBJECT_INHERITED],
+            Builtin::NumberConstructor,
         )
         .map(Found::Value),
         JsValue::Boolean(_) => inherited_property(
             key,
             builtins::boolean_method,
             &[BOOLEAN_INHERITED, OBJECT_INHERITED],
+            Builtin::BooleanConstructor,
         )
         .map(Found::Value),
         JsValue::Object(object) | JsValue::Function(object) => object_lookup(object, key),
@@ -1766,11 +1835,13 @@ fn builtin_inherited(
             key,
             builtins::array_method,
             &[ARRAY_INHERITED, OBJECT_INHERITED],
+            Builtin::ArrayConstructor,
         ),
         Class::Function => inherited_property(
             key,
             function_method,
             &[FUNCTION_INHERITED, OBJECT_INHERITED],
+            Builtin::FunctionConstructor,
         ),
         // A namespace's members are its own; what is left is inherited.
         Class::Namespace(global) => {
@@ -1782,11 +1853,14 @@ fn builtin_inherited(
                 Global::FunctionPrototype => &[FUNCTION_INHERITED, OBJECT_INHERITED],
                 _ => &[OBJECT_INHERITED],
             };
-            inherited_property(key, |_| None, lists)
+            inherited_property(key, |_| None, lists, Builtin::ObjectConstructor)
         }
-        Class::Object | Class::Error | Class::Cell => {
-            inherited_property(key, |_| None, &[OBJECT_INHERITED])
-        }
+        Class::Object | Class::Error | Class::Cell => inherited_property(
+            key,
+            |_| None,
+            &[OBJECT_INHERITED],
+            Builtin::ObjectConstructor,
+        ),
     }
 }
 
@@ -1808,11 +1882,15 @@ fn inherited_property(
     key: &PropertyKey,
     methods: fn(&str) -> Option<Builtin>,
     lists: &[&[&str]],
+    constructor: Builtin,
 ) -> Result<JsValue, Error> {
-    if let PropertyKey::Name(name) = key
-        && let Some(builtin) = methods(name).or_else(|| builtins::object_method(name))
-    {
-        return builtin_function(builtin);
+    if let PropertyKey::Name(name) = key {
+        if &**name == "constructor" {
+            return builtin_function(constructor);
+        }
+        if let Some(builtin) = methods(name).or_else(|| builtins::object_method(name)) {
+            return builtin_function(builtin);
+        }
     }
     if inherited(lists, key) {
         Err(unsupported_inherited(key))
@@ -1842,6 +1920,7 @@ fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
             key,
             builtins::string_method,
             &[STRING_INHERITED, OBJECT_INHERITED],
+            Builtin::StringConstructor,
         ),
     }
 }
@@ -2286,32 +2365,13 @@ impl Definition {
 /// default: `[Object: null prototype]`, or the name of the constructor
 /// found up the chain.
 pub(crate) fn inspect_prefix(object: &ObjectRef) -> Option<String> {
-    let proto = object.0.borrow().proto.clone();
-    match proto {
-        JsValue::Null => return Some("[Object: null prototype]".to_owned()),
-        JsValue::Undefined => return None,
-        _ => {}
+    match constructor_name(object) {
+        Ok(None) => Some("[Object: null prototype]".to_owned()),
+        Ok(Some(name)) if &*name == "Object" => None,
+        Ok(Some(name)) if &*name == "Array" && object.class() == Class::Array => None,
+        Ok(Some(name)) => Some(name.to_string()),
+        Err(_) => None,
     }
-    let mut current = proto;
-    for _ in 0..MAX_PROTO_CHAIN {
-        let next = match &current {
-            JsValue::Object(next) | JsValue::Function(next) => next.clone(),
-            _ => return None,
-        };
-        let constructor = next
-            .0
-            .borrow()
-            .properties
-            .iter()
-            .find(|property| &*property.key == "constructor")
-            .map(|property| property.slot.clone());
-        if let Some(Slot::Data(JsValue::Function(function))) = constructor {
-            let name = function_name(function.callable().as_ref());
-            return (!name.is_empty() && &*name != "Object").then(|| name.to_string());
-        }
-        current = next.0.borrow().proto.clone();
-    }
-    None
 }
 
 /// The getter and setter of an own accessor property, for rendering.
@@ -2390,7 +2450,7 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
 
 /// `Error.prototype.toString` on `object`, whose `name` and `message` must
 /// not be getters.
-fn error_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
+pub(crate) fn error_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
     let value = JsValue::Object(object.clone());
     let mut parts = Vec::with_capacity(2);
     for name in ["name", "message"] {

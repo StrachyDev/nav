@@ -8,7 +8,9 @@
 // the error constructors, `new` and `instanceof`, run by Node.js in a fresh
 // realm each. Columns as in tests/data/library.tsv; an uncaught error object
 // is shown as `Error.prototype.toString` shows it, another value as its
-// string, and only the kind of a syntax error is compared.
+// string, and only the kind of a syntax error is compared. The frames of a
+// logged stack, which name Node.js's own functions, become one
+// `at <anonymous>` line, the one the engine writes.
 const util = require("util");
 const vm = require("vm");
 
@@ -57,6 +59,19 @@ const cases = [
   "function MyError(m) { this.message = m; } MyError.prototype = Object.create(Error.prototype); MyError.prototype.name = 'MyError'; let e = new MyError('mine'); [String(e), e instanceof Error, e instanceof MyError].join()",
   "function MyError(m) { this.message = m; } MyError.prototype = Object.create(Error.prototype); MyError.prototype.name = 'MyError'; throw new MyError('thrown')",
   "let e = new Error('x'); e.toString = () => 'own'; [e.toString()].join()",
+  // Logging errors.
+  "console.log(new Error('x'))", "try { null.x; } catch (e) { console.log(e); }", "let e = new Error('x'); e.code = 5; console.log(e)", "console.log({e: new Error('in')})",
+  "console.log([new TypeError('t')])", "let e = new Error('x'); e.name = 'Custom'; console.log(e)", "console.log(new Error())", "let e = new Error('x'); e.stack = 'custom stack'; console.log(e)",
+  "let e = Object.create(Error.prototype); console.log(e)", "let e = new Error('m', {cause: 'c'}); console.log(e)", "console.log({a: 1, err: new RangeError('r'), b: [1]})",
+  "let e = new Error('x'); delete e.stack; console.log(e)", "console.log(new Error('multi\nline'))", "let e = new Error('x'); e.message = 'other'; console.log(e)",
+  "let e = new TypeError('x'); Object.setPrototypeOf(e, null); console.log(e)", "let e = new Error('x'); e.name = 'MyError'; console.log(e)", "let e = new Error('x'); e.name = 'NotAnError'; console.log(e)",
+  "function MyError(m) { this.message = m; } MyError.prototype = Object.create(Error.prototype); MyError.prototype.constructor = MyError; console.log(new MyError('mine'))",
+  "let e = new Error('x'); e.cause = {deep: [1, 2]}; console.log(e)", "console.log('%s!', new Error('fmt'))", "console.log('pre', new Error('two'), 'post')", "console.log(Error.prototype)",
+  "let e = new Error('y'); e.name = 'Late'; e.message = 'changed'; e.stack.split('\n')[0]", "let g = new Error('z'); g.stack; g.name = 'After'; g.stack.split('\n')[0]",
+  "let h = new Error('w'); h.stack = 5; h.stack", "Object.getOwnPropertyNames(new Error('x')).join()", "Object.keys(new Error('x')).join()", "JSON.stringify(new Error('x'))",
+  "[].constructor === Array", "({}).constructor === Object", "(5).constructor === Number", "'s'.constructor === String", "(() => 1).constructor === Function", "true.constructor.name",
+  "Object.prototype.constructor === Object", "Array.prototype.constructor === Array", "function P() {} console.log(new P())", "let o = Object.create({constructor: function Foo() {}}); console.log(o)",
+  "function P() {} let o = Object.create(P.prototype); console.log(o)", "console.log(Object.create(Array.prototype))",
   // finally.
   "let log = []; try { log.push('t'); } finally { log.push('f'); } log.join()", "let log = []; try { try { throw 1; } finally { log.push('f'); } } catch (e) { log.push('c' + e); } log.join()",
   "let log = []; function f() { try { return 'r'; } finally { log.push('f'); } } f() + log.join()", "function f() { try { return 1; } finally { return 2; } } f()",
@@ -124,7 +139,7 @@ const show = v => typeof v === "string" ? JSON.stringify(v) : typeof v === "func
 const lines = [];
 for (const source of cases) {
   const logged = [];
-  const log = (...args) => { logged.push("log\t" + util.format(...args)); };
+  const log = (...args) => { logged.push("log\t" + util.format(...args).replace(/(\n( *)at (?:[^\n()]* \([^\n()]*\)|[^\n ]*:\d+:\d+))+/g, (_, frame, indent) => "\n" + indent + "at <anonymous>")); };
   const context = vm.createContext({ console: { log } });
   const RealmError = vm.runInContext("Error", context);
   let result;

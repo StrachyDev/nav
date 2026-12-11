@@ -105,7 +105,6 @@ fn the_global_object_and_wrappers_are_unsupported() {
         "let o = {toString() { return 'x'; }}; '' + o;",
         "let o = {}; o.valueOf = () => 1; o + 1;",
         "let p = {toString: () => 'p'}; let o = Object.create(p); `${o}`;",
-        "let f = () => 1; f.constructor;",
         "Object.prototype.x = 1;",
         "Array.prototype.last = function () { return 1; };",
     ];

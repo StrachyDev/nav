@@ -1132,6 +1132,19 @@ d'un coup les littéraux simples ; à reprendre à l'étape 7.
   levées à l'exécution, au moment exact où JavaScript les lève : affecter
   une constante (`TypeError`), lire ou écrire une variable avant sa
   déclaration (`ReferenceError`).
+- `stack` est, comme dans V8, un accesseur propre à l'erreur dont le texte
+  est fait à la première lecture, avec le `name` et le `message` de ce
+  moment : `this.name = 'MonErreur'` après `super()` se retrouve dans la
+  pile. Le moteur n'en connaît pas les cadres ; la pile s'arrête à une ligne
+  `at <anonymous>`.
+- `console.log` d'une erreur suit `util.inspect` : la pile, le nom du
+  constructeur quand il diffère (`MyErr [Error]: m`), les propriétés que la
+  pile ne montre pas, `[cause]`, la pile entre crochets quand elle n'a pas
+  de cadres, l'indentation dans un objet. L'oracle ramène les cadres de
+  Node.js, qui nomment ses propres fonctions, à cette même ligne.
+- `constructor` hérité des prototypes intégrés (`[].constructor === Array`),
+  et le nom de constructeur de `console.log` cherché comme Node.js : la
+  première fonction de la chaîne dont l'objet hérite du `prototype`.
 - L'erreur Rust est mise en boîte : un niveau d'imbrication coûtait 38 Ko
   de pile en compilation de débogage, et le test de récursion profonde
   débordait.
@@ -1140,7 +1153,7 @@ Refusé : `new` sur `String`, `Number`, `Boolean` (objets enveloppes),
 `new.target`, la déstructuration du paramètre de `catch`, et afficher une
 valeur non attrapée qui définit son propre `toString`.
 
-Vérification : 252 cas calculés par Node.js
+Vérification : 292 cas calculés par Node.js
 (`tests/data/gen-exceptions.js`) ; 250 programmes aléatoires qui lancent,
 attrapent et sortent des blocs par tous les sauts
 (`gen-exception-programs.js`), et 3 000 de plus hors du dépôt, tous
@@ -1182,7 +1195,8 @@ tenus par `finally` ou remplacés. Les bancs ne bougent pas.
 | 2026-12-11 | `fcef341` | M6f | Opérateurs (`==`, `**`, bit à bit, `??`, `?.`), gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` | 207 cas et 1 999 programmes aléatoires sur 2 000 identiques à Node.js (le dernier : limite de pas contre longueur de chaîne) ; concaténations longues facturées aux pas |
 | 2026-12-11 | `e791d60` | M6g (4b) | Accès aux propriétés par une seule fonction qui reçoit l'interprète | aucun changement de comportement, cinq comparaisons à Node.js identiques |
 | 2026-12-11 | `6ce256a` | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
-| 2026-12-11 | — | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
+| 2026-12-11 | `1d43c58` | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
+| 2026-12-11 | — | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 

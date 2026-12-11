@@ -98,7 +98,6 @@ pub(super) fn prototype_member(kind: ErrorType, name: &str) -> Option<Member> {
         "name" => Member::String(kind.name()),
         "message" => Member::String(""),
         "toString" if kind == ErrorType::Error => Member::Function(Builtin::ErrorToString),
-        "constructor" => Member::Function(kind.constructor()),
         _ => return None,
     })
 }
@@ -127,19 +126,17 @@ fn create(kind: ErrorType, message: Option<Arc<str>>) -> Result<ObjectRef, Error
         ));
     };
     let object = heap::new_error_object(prototype)?;
-    let shown = message.clone().unwrap_or_else(|| Arc::from(""));
-    // V8's stack lists the frames; the engine has only the first line.
-    let first_line = if shown.is_empty() {
-        kind.name().to_owned()
-    } else {
-        format!("{}: {shown}", kind.name())
-    };
+    // As in V8, `stack` is an own accessor whose text is made when first
+    // read, from the `name` and `message` of that moment.
     heap::define_own(
         &object,
         &PropertyKey::Name(Arc::from("stack")),
-        hidden(JsValue::String(Arc::from(format!(
-            "{first_line}\n    at <anonymous>"
-        )))),
+        Definition::Accessor {
+            get: Some(heap::builtin_function(Builtin::ErrorStackGet)?),
+            set: Some(heap::builtin_function(Builtin::ErrorStackSet)?),
+            enumerable: false,
+            configurable: true,
+        },
     )?;
     if let Some(message) = message {
         heap::define_own(
@@ -202,6 +199,17 @@ pub(crate) fn join(name: &JsValue, message: &JsValue) -> Result<Arc<str>, Error>
 }
 
 pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
+    match (builtin, cx.this.as_object()) {
+        (Builtin::ErrorStackGet, Some(object)) => return heap::error_stack(object),
+        (Builtin::ErrorStackSet, Some(object)) => {
+            heap::set_error_stack(object, cx.arg(0));
+            return Ok(JsValue::Undefined);
+        }
+        (Builtin::ErrorStackGet | Builtin::ErrorStackSet, None) => {
+            return Ok(JsValue::Undefined);
+        }
+        _ => {}
+    }
     if builtin == Builtin::ErrorToString {
         if cx.this.as_object().is_none() {
             return Err(type_error(format!(
