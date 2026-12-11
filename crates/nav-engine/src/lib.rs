@@ -18,9 +18,9 @@ mod subresources;
 
 pub use loader::{LoadError, PageLoader};
 pub use nav_css::{
-    BorderRadius, BorderStyle, Color, ComputedStyle, Dimension, Display, Edges, FontStyle,
-    FontWeight, LineHeight, MarginValue, Margins, Padding, ScrollSnapAlign, ScrollSnapType,
-    StyleSheet, StyleTree, TextDecoration, TextTransform,
+    BorderRadius, BorderStyle, Color, ComputedStyle, DEFAULT_VIEWPORT_WIDTH, Dimension, Display,
+    Edges, FontStyle, FontWeight, LineHeight, MarginValue, Margins, Padding, ScrollSnapAlign,
+    ScrollSnapType, StyleSheet, StyleTree, TextDecoration, TextTransform,
 };
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};

@@ -484,7 +484,7 @@ Responsabilité actuelle :
 
 Limites volontaires : scroll snap limité à l'axe horizontal, enfants directs,
 alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
-vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas de `srcset` ni
+vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas
 d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
 couches, pas de SVG, pas de style de bordure autre que `solid`,
 `scroll`/`auto` découpent le contenu et affichent une barre superposée. Le

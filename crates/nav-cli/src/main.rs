@@ -10,7 +10,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use nav_engine::{
-    Canvas, Color, LayoutTree, NodeData, NodeId, Page, PageLoader, ScrollSnapType, StyleTree, Url,
+    Canvas, Color, DEFAULT_VIEWPORT_WIDTH, LayoutTree, NodeData, NodeId, Page, PageLoader,
+    ScrollSnapType, StyleTree, Url,
 };
 
 mod layout;
@@ -99,14 +100,22 @@ fn main() -> ExitCode {
             print!("{}", styles::dump(page.document(), page.styles()));
 
             let layout_start = Instant::now();
-            let styles = StyleTree::compute_with_viewport(
-                page.document(),
-                page.stylesheets(),
-                viewport_width,
-            );
+            // `Page` already computed the cascade for the default viewport.
+            // Only pay for a second style tree when `--width` changes it.
+            let viewport_styles;
+            let styles = if viewport_width == DEFAULT_VIEWPORT_WIDTH {
+                page.styles()
+            } else {
+                viewport_styles = StyleTree::compute_with_viewport(
+                    page.document(),
+                    page.stylesheets(),
+                    viewport_width,
+                );
+                &viewport_styles
+            };
             let layout = LayoutTree::build_with_viewport_and_images_and_text(
                 page.document(),
-                &styles,
+                styles,
                 viewport_width,
                 viewport_height,
                 page.images(),

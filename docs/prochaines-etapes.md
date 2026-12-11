@@ -2,7 +2,7 @@
 
 Document de reprise pour continuer le projet sur une autre machine.
 
-## État actuel (branche `main` locale)
+## État actuel (branche `navigable`)
 
 Derniers commits : voir `git log --oneline -10` (l’historique évolue vite).
 
@@ -351,7 +351,7 @@ Fait :
 - `.gitattributes` force LF : sous Windows avec `core.autocrlf=true`, les
   snapshots golden échouaient à cause des fins de ligne CRLF.
 
-Vérifié (Windows uniquement, Linux non construit) : `scripts/check.sh` complet ;
+Vérifié sous Windows et Linux : `scripts/check.sh` complet ;
 pages réelles chargées et rendues par la CLI (example.com, Wikipédia, page
 historique du CERN en `http`, résultats DuckDuckGo HTML) ; certificats expirés
 et auto-signés refusés ; fenêtres réelles lancées sans argument, sur une URL, un
@@ -416,7 +416,7 @@ Reste à faire, par ordre d'utilité :
   sont étirés sans repositionner leur contenu interne.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.
-- Pas de `srcset`, d'images de fond via `url()`, de dégradés radiaux ou répétés, de SVG, ni de chargement d’images distantes ; les sources locales JPEG/PNG/GIF/WebP sont décodées. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels, évalués à 800 px par `Page` (le viewer ne recalcule pas les styles lors d’un redimensionnement) ; pas de feuilles distantes ; `@import` et les URL distantes sont ignorés ; styles de bordure limités à `solid` ; les fonctions mathématiques ne gèrent pas les unités autres que `px`, pourcentage et `rem` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size`, `line-height` et `calc()` des propriétés dimensionnées (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
+- `srcset` n'est utilisé que comme repli quand `src` est absent (premier candidat). Pas d'images de fond via `url()`, de dégradés radiaux ou répétés, ni de SVG. Les images JPEG/PNG/GIF/WebP/ICO, locales, distantes ou `data:`, sont décodées ; les feuilles `<link rel="stylesheet">` et les images distantes sont chargées par `PageLoader`, tandis qu'`@import` reste ignoré. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels, évalués à 800 px par `Page` (le viewer ne recalcule pas les styles lors d’un redimensionnement) ; styles de bordure limités à `solid` ; les fonctions mathématiques ne gèrent pas les unités autres que `px`, pourcentage et `rem` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size`, `line-height` et `calc()` des propriétés dimensionnées (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 

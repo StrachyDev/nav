@@ -24,15 +24,19 @@ mesure reproductible et d'une fixture connue.
 | Capture d'une zone défilante | ajouter `--scroll-x .scroll_x=400` |
 | Temps mural et mémoire | `/usr/bin/time -v target/release/nav examples/youtube.html --out /tmp/youtube.ppm` |
 | Compteurs CPU | `perf stat -d target/release/nav examples/demo.html > /dev/null` |
-| Profil d'appels | `perf record -g target/release/nav examples/demo.html > /dev/null` puis `perf report` |
+| Profil plat | `perf record -e cycles:u -F 999 -o /tmp/nav.data -- target/release/nav examples/demo.html > /dev/null` puis `perf report -i /tmp/nav.data --stdio --no-children --sort=symbol` |
+| Profil avec piles d'appels | `perf record -e cycles:u -g --user-callchains target/release/nav examples/demo.html > /dev/null` |
 | Flamegraph | `cargo flamegraph -p nav-cli -- examples/demo.html` |
 
-`perf record` peut échouer avec
-`Access to performance monitoring and observability operations is limited`
-quand `kernel.perf_event_paranoid` vaut `2`. Utiliser temporairement
+Avec `kernel.perf_event_paranoid=2`, `perf record` sans filtre tente de profiler
+le noyau et échoue avec
+`Access to performance monitoring and observability operations is limited`.
+Restreindre l'échantillonnage à l'espace utilisateur fonctionne sans réglage :
+`-e cycles:u` pour un profil plat, et `-g --user-callchains` pour les piles
+d'appels. Sinon, utiliser temporairement
 `sudo sysctl kernel.perf_event_paranoid=1`, ou lancer l'outil avec les
-capabilities `CAP_PERFMON`/`CAP_SYS_ADMIN`. `perf stat` reste souvent utilisable
-sans ce réglage.
+capabilities `CAP_PERFMON`/`CAP_SYS_ADMIN`. `perf stat` reste utilisable sans
+réglage.
 
 Le viewer réutilise le `LayoutTree` courant pour repérer la zone sous le
 pointeur pendant le défilement horizontal. Le snap `mandatory` avance vers le
@@ -88,11 +92,15 @@ feuilles de style, du décodage d'images ou de l'initialisation de la police.
 La CLI avec `--timings` affiche trois durées :
 
 ```text
-timings: load 28.500 ms, layout 0.040 ms, render 2.100 ms
+timings: load 68.000 ms, layout 0.100 ms, render 3.400 ms
 ```
 
 - `load` correspond à `Page::load` ;
-- `layout` correspond au layout affiché par la CLI ;
+- `layout` correspond au layout affiché par la CLI. Au viewport par défaut de
+  800 px, la CLI réutilise les styles déjà calculés par `Page` et ne paie que la
+  disposition. Avec un `--width` différent, elle doit d'abord recalculer un
+  `StyleTree` pour ce viewport : la durée `layout` inclut alors cette seconde
+  cascade, qui peut dominer sur une page extrême ;
 - `render` correspond à la peinture du layout déjà calculé
   (`render_layout_with_scroll_offsets`) : la CLI et le viewer ne reconstruisent
   plus un second layout avant de peindre. `Page::render` reste disponible pour
@@ -154,42 +162,101 @@ le premier chargement de police dans `load`.
 ## Page extrême et mémoire
 
 `examples/chatprime.html` sert de smoke test extrême : environ 1,2 Mo de HTML,
-23 feuilles CSS pour ~2,9 Mo, 13 559 éléments stylés et ~18 000 boîtes de
-layout. Une sonde par étape montre que le pic est atteint dans `Page::load` et,
-plus précisément, dans `StyleTree::compute` : lecture de la source ~4 Mo,
-parsing HTML ~10 Mo, parsing CSS ~30 Mo, puis calcul des styles.
+23 feuilles CSS pour ~2,9 Mo, 13 559 éléments et 18 633 nœuds stylés au total,
+pour ~18 000 boîtes de layout. Une sonde locale (RSS après chaque étape, non
+commitée) donne, en release et au viewport 800x600 :
 
-Le CSS de cette page s'appuie massivement sur `:is()` et `:where()`. Tant que
-ces pseudo-classes n'étaient pas évaluées, leurs règles ne matchaient jamais :
-la page restait claire et une grande partie du travail de cascade était
+| Étape | `chatprime` | `youtube` |
+| --- | --- | --- |
+| Démarrage (moteur de texte, quatre polices) | ~40 Mo | ~43 Mo |
+| Parsing HTML | +5 Mo | +7 Mo |
+| Feuilles de style et images | +31 Mo | +70 Mo |
+| `StyleTree::compute` | +28 Mo | +19 Mo |
+| Layout | +24 Mo | +8 Mo |
+
+Le pic est atteint à la fin du layout (~128 Mo pour `chatprime`, ~147 Mo pour
+`youtube`). Le plus gros bloc est toutefois constitué pendant `Page::load`, par
+les styles calculés ; le layout ajoute ensuite ses boîtes. Une page vide coûte
+déjà ~39 Mo après `Page::load`, contre ~23 Mo avant l'embarquement des quatre
+faces Noto Sans : c'est le plancher du processus.
+
+Le CSS de `chatprime` s'appuie massivement sur `:is()`, `:where()` et `:has()` :
+on compte 1 755 occurrences de `:is(`, 4 230 de `:where(` et 583 de `:has(`
+dans ses feuilles. Tant que les listes permissives n'étaient pas évaluées,
+leurs règles ne matchaient jamais et une grande partie de la cascade était
 évitée. Elles sont maintenant prises en charge, ce qui applique le vrai thème
 sombre et augmente le nombre de déclarations retenues par élément.
 
-Les propriétés personnalisées sont stockées en deltas chaînés : chaque style
+Les propriétés personnalisées restent stockées en deltas chaînés : chaque style
 partage le parent et n'ajoute qu'une petite couche locale. Une première version
 recopiait la table héritée entière dès qu'un élément surchargeait une seule
 variable (`Arc::make_mut` aplatissait le delta). Avec des milliers de variables
 `--tw-*` héritées, cela faisait gonfler `StyleTree::compute` jusqu'à ~400 Mo.
 La surcharge crée désormais une nouvelle couche au lieu de copier la table
-parente, ce qui ramène le pic autour de ~90 Mo. Le rendu réutilise par ailleurs
-le layout déjà calculé.
+parente.
 
-Mesures release sur la machine de développement, CLI avec layout réutilisé :
+Mesures release sur la machine de développement (11 décembre 2026), CLI avec
+layout réutilisé au viewport par défaut :
 
 | Page | `load` | `layout` | `render` | Pic RSS | Mur |
 | --- | --- | --- | --- | --- | --- |
-| `examples/chatprime.html` | ~3,9 s | ~0,41 s | ~0,06 s | ~89 Mo | ~4,5 s |
-| `examples/youtube.html` | ~0,56 s | ~0,04 s | ~0,02 s | ~95 Mo | ~0,70 s |
+| `examples/demo.html` | ~68 ms | ~0,10 ms | ~3,4 ms | ~44 Mo | ~0,07 s |
+| `examples/youtube.html` | ~0,54 s | ~0,09 s | ~0,03 s | ~153 Mo | ~0,75 s |
+| `examples/chatprime.html` | ~4,3 s | ~1,17 s | ~0,06 s | ~132 Mo | ~5,7 s |
 
-Le temps de `load` de la page extrême est aujourd'hui dominé par le matching
-des sélecteurs et la cascade sur 23 feuilles CSS. La mémoire, elle, n'est plus
-le facteur limitant.
+L'ancienne table (~3,9 s / ~0,41 s / ~89 Mo) avait été relevée au commit
+`51373bc`, avant la police Noto embarquée et plusieurs extensions CSS/layout
+(grille, `-webkit-line-clamp`, bordures par côté, pseudo-éléments, etc.).
+Reconstruite sur la même machine, cette révision donne ~5,7-6,5 s de `load`,
+~0,73 s de layout et ~89 Mo de pic RSS pour `chatprime` : le chiffre mémoire est
+reproductible, l'écart de temps vient de la charge et de la fréquence de la
+machine.
+
+L'augmentation de mémoire s'explique par trois facteurs mesurables : ~16 Mo de
+plus au démarrage pour les quatre faces Noto Sans (page vide : 23 Mo → 39 Mo) ;
+`ComputedStyle` qui passe de 544 à 808 octets, soit ~5 Mo pour 18 633 styles,
+avant les valeurs allouées (pistes de grille, dégradés) ; et davantage de
+déclarations retenues maintenant que le parseur CSS couvre plus de propriétés.
+Ce n'est pas une fuite : après libération des arbres, le RSS redescend.
+
+La CLI recalculait auparavant un second `StyleTree` à 800 px avant le layout,
+alors que `Page` venait déjà de calculer les styles pour ce viewport. Les deux
+arbres coexistaient : `chatprime` atteignait ~176 Mo et la durée `layout`
+incluait la seconde cascade (8,7-10,2 s). La CLI réutilise désormais
+`page.styles()` quand `--width` vaut 800 (le défaut) ; un second arbre n'est
+payé que pour un autre viewport. Après correction : ~132 Mo et ~1,17 s.
+
+Le temps de `load` de la page extrême reste dominé par le matching des
+sélecteurs et la cascade sur 23 feuilles CSS.
 
 Pour refaire l'analyse, isoler les étapes de `Page::load` avec une sonde locale
 (lecture de la source, parsing HTML, parsing CSS, `StyleTree::compute`,
 initialisation du texte) et relever le RSS après chacune. La sonde elle-même
-n'est pas commitée : elle dépend de `/proc/self/statm` et ne fait pas partie du
+n'est pas commitée : elle dépend de `/proc/self/status` et ne fait pas partie du
 chemin de production.
+
+## Profil CPU de la cascade
+
+Sur `chatprime`, `perf record -e cycles:u -F 999` puis
+`perf report --no-children --sort=symbol` donne le profil plat suivant :
+
+| Symbole | Part |
+| --- | --- |
+| `CompoundSelector::matches` | ~39 % |
+| `compute_style` | ~10 % |
+| hachage des `HashMap` (styles, propriétés personnalisées) | ~12 % |
+| `Selector::matches_from` | ~4,4 % |
+| `CustomProperties::get` | ~4,4 % |
+| `Dimension::resolve` | ~2,1 % |
+| layout (`is_collapsible_space`, `max_content_width`, `translate_subtree_by`) | ~5,5 % |
+
+Soit ~72 % du temps dans `nav-css`, dont l'essentiel dans le matching. La cause
+principale est l'index par sélecteur le plus à droite : un sélecteur dont le
+compound final se termine par `:is()`, `:where()` ou `:has()` n'a ni id, ni
+classe, ni balise à indexer et tombe dans le seau universel, évalué pour chaque
+élément. Les prochaines optimisations doivent partir de là (indexer les listes
+permissives, éviter de redécouper l'attribut `class` à chaque comparaison,
+accélérer le hachage des `NodeId`) plutôt que du layout ou du rendu.
 
 ## Outils mémoire
 
