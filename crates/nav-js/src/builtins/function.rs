@@ -4,7 +4,7 @@
 
 //! `Function.prototype`: `call`, `apply`, `bind` and `toString`.
 
-use super::{Args, Builtin, index_key, length_of, type_error};
+use super::{Args, Builtin, index_key, type_error};
 use crate::heap::{self, Callable};
 use crate::value::JsValue;
 use crate::{Error, ErrorKind};
@@ -28,7 +28,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let this_arg = cx.arg(0);
             let list = match cx.arg(1) {
                 JsValue::Undefined | JsValue::Null => Vec::new(),
-                list => list_from_array_like(&list)?,
+                list => list_from_array_like(&mut cx, &list)?,
             };
             let this = cx.this.clone();
             cx.invoke.invoke(&this, this_arg, list, cx.text)
@@ -63,14 +63,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
 }
 
 /// `CreateListFromArrayLike`: the elements `0` to `length - 1` of an object.
-fn list_from_array_like(list: &JsValue) -> Result<Vec<JsValue>, Error> {
+fn list_from_array_like(cx: &mut Args<'_>, list: &JsValue) -> Result<Vec<JsValue>, Error> {
     if list.as_object().is_none() {
         return Err(type_error("CreateListFromArrayLike called on non-object"));
     }
-    let length = length_of(list)?;
+    let length = cx.length_of(list)?;
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
-        values.push(heap::get(list, &index_key(index))?);
+        values.push(cx.get(list, &index_key(index))?);
     }
     Ok(values)
 }

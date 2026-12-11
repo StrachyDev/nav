@@ -17,7 +17,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use super::{
-    Args, Builtin, Member, callback, index_key, length_of, range_error, relative_index, to_integer,
+    Args, Builtin, Member, callback, index_key, range_error, relative_index, to_integer,
     type_error, unsupported,
 };
 use crate::heap::{self, MAX_ARRAY_LENGTH, ObjectRef};
@@ -103,8 +103,8 @@ fn this_array(cx: &Args<'_>, builtin: Builtin, holes_matter: bool) -> Result<Obj
 }
 
 /// Element `index` of `this`, read when the method reaches it.
-fn element(this: &JsValue, index: usize) -> Result<JsValue, Error> {
-    heap::get(this, &index_key(index))
+fn element(cx: &mut Args<'_>, this: &JsValue, index: usize) -> Result<JsValue, Error> {
+    cx.get(this, &index_key(index))
 }
 
 pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
@@ -148,7 +148,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             if index < 0.0 || index >= length as f64 {
                 JsValue::Undefined
             } else {
-                element(&this, index as usize)?
+                element(&mut cx, &this, index as usize)?
             }
         }
         Builtin::ArraySlice => {
@@ -329,10 +329,10 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
         JsValue::Object(object) if heap::is_array(&items) => heap::array_values(object),
         JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
         object => {
-            let length = length_of(object)?;
+            let length = cx.length_of(object)?;
             let mut values = Vec::with_capacity(length);
             for index in 0..length {
-                values.push(element(object, index)?);
+                values.push(element(cx, object, index)?);
             }
             values
         }
@@ -445,7 +445,7 @@ fn iterate(
             }
             continue;
         }
-        let value = element(this, index)?;
+        let value = element(cx, this, index)?;
         let args = vec![value.clone(), JsValue::Number(index as f64), this.clone()];
         let result = cx.call(&function, this_arg.clone(), args)?;
         let truthy = value::to_boolean(&result);
@@ -517,7 +517,7 @@ fn reduce(
         cx.arg(1)
     } else {
         match steps.next() {
-            Some(step) => element(this, index_at(step))?,
+            Some(step) => element(cx, this, index_at(step))?,
             None => return Err(type_error("Reduce of empty array with no initial value")),
         }
     };
@@ -526,7 +526,7 @@ fn reduce(
         if index >= heap::array_length(object) {
             continue;
         }
-        let value = element(this, index)?;
+        let value = element(cx, this, index)?;
         let args = vec![
             accumulator,
             value,

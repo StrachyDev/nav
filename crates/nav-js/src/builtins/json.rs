@@ -395,7 +395,7 @@ fn internalize_inner(
     key: PropertyKey,
     depth: usize,
 ) -> Result<JsValue, Error> {
-    let value = heap::get(holder, &key)?;
+    let value = cx.get(holder, &key)?;
     if let JsValue::Object(object) = &value {
         let keys: Vec<PropertyKey> = if heap::is_array(&value) {
             (0..heap::array_length(object)).map(index_key).collect()
@@ -490,9 +490,11 @@ impl Stringifier<'_, '_> {
     /// `SerializeJSONProperty`; appends the text and returns whether there
     /// was one.
     fn property(&mut self, holder: &JsValue, key: PropertyKey) -> Result<bool, Error> {
-        let mut value = heap::get(holder, &key)?;
+        let mut value = self.cx.get(holder, &key)?;
         if value.as_object().is_some() {
-            let to_json = heap::get(&value, &PropertyKey::Name(Arc::from("toJSON")))?;
+            let to_json = self
+                .cx
+                .get(&value, &PropertyKey::Name(Arc::from("toJSON")))?;
             if matches!(to_json, JsValue::Function(_)) {
                 let name = JsValue::String(Arc::from(key.to_string()));
                 value = self.cx.call(&to_json, value.clone(), vec![name])?;

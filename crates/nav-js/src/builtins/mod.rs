@@ -482,6 +482,26 @@ impl Args<'_> {
         self.invoke.invoke(callee, this, args, "callback")
     }
 
+    /// `receiver[key]`.
+    pub(crate) fn get(&mut self, receiver: &JsValue, key: &PropertyKey) -> Result<JsValue, Error> {
+        get(self.invoke, receiver, key)
+    }
+
+    /// `receiver[key] = value`, strict.
+    pub(crate) fn set(
+        &mut self,
+        receiver: &JsValue,
+        key: &PropertyKey,
+        value: JsValue,
+    ) -> Result<(), Error> {
+        set(self.invoke, receiver, key, value, true)
+    }
+
+    /// `ToLength` of `object.length`.
+    pub(crate) fn length_of(&mut self, object: &JsValue) -> Result<usize, Error> {
+        length_of(self.invoke, object)
+    }
+
     pub(crate) fn charge(&mut self, work: usize) -> Result<(), Error> {
         self.invoke.charge(work)
     }
@@ -566,9 +586,37 @@ pub(crate) fn relative_index(
     Ok(index as usize)
 }
 
+/// `receiver[key]`: every property read of the engine goes through here,
+/// so that it can call into the script.
+pub(crate) fn get(
+    invoke: &mut dyn Invoke,
+    receiver: &JsValue,
+    key: &PropertyKey,
+) -> Result<JsValue, Error> {
+    let _ = invoke;
+    heap::get(receiver, key)
+}
+
+/// `receiver[key] = value`: every property write of the engine goes
+/// through here, so that it can call into the script.
+pub(crate) fn set(
+    invoke: &mut dyn Invoke,
+    receiver: &JsValue,
+    key: &PropertyKey,
+    value: JsValue,
+    strict: bool,
+) -> Result<(), Error> {
+    let _ = invoke;
+    heap::set(receiver, key, value, strict)
+}
+
 /// `ToLength` of the `length` of an object, capped at the longest array.
-pub(crate) fn length_of(object: &JsValue) -> Result<usize, Error> {
-    let length = value::to_number(&heap::get(object, &PropertyKey::Name(Arc::from("length")))?)?;
+pub(crate) fn length_of(invoke: &mut dyn Invoke, object: &JsValue) -> Result<usize, Error> {
+    let length = value::to_number(&get(
+        invoke,
+        object,
+        &PropertyKey::Name(Arc::from("length")),
+    )?)?;
     if length.is_nan() || length <= 0.0 {
         Ok(0)
     } else if length >= MAX_ARRAY_LENGTH as f64 {

@@ -78,7 +78,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let keys = own_keys(&object)?;
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
-                let value = heap::get(&object, &PropertyKey::from_name(Arc::clone(&key)))?;
+                let value = cx.get(&object, &PropertyKey::from_name(Arc::clone(&key)))?;
                 out.push(if builtin == Builtin::ObjectValues {
                     value
                 } else {
@@ -98,14 +98,15 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 }
                 _ => {}
             }
-            for source in cx.args.iter().skip(1) {
+            let sources: Vec<JsValue> = cx.args.iter().skip(1).cloned().collect();
+            for source in &sources {
                 if matches!(source, JsValue::Undefined | JsValue::Null) {
                     continue;
                 }
                 for key in own_keys(source)? {
                     let key = PropertyKey::from_name(key);
-                    let value = heap::get(source, &key)?;
-                    heap::set(&target, &key, value, true)?;
+                    let value = cx.get(source, &key)?;
+                    cx.set(&target, &key, value)?;
                 }
             }
             target
@@ -136,9 +137,9 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                         value::to_js_string(&entry)?
                     )));
                 }
-                let key = heap::get(&entry, &index_key(0))?;
-                let value = heap::get(&entry, &index_key(1))?;
-                heap::set(&result, &heap::property_key(&key)?, value, true)?;
+                let key = cx.get(&entry, &index_key(0))?;
+                let value = cx.get(&entry, &index_key(1))?;
+                cx.set(&result, &heap::property_key(&key)?, value)?;
             }
             result
         }

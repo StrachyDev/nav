@@ -639,7 +639,7 @@ impl<'a> Machine<'a> {
                 let receiver = self.eval(object, frame)?;
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
-                heap::get(&receiver, &key)?
+                builtins::get(self, &receiver, &key)?
             }
             ExprKind::SetProp {
                 object,
@@ -655,7 +655,8 @@ impl<'a> Machine<'a> {
                     // The right-hand side runs before the receiver is checked.
                     None => {
                         let result = self.eval(operand, frame)?;
-                        heap::set(
+                        builtins::set(
+                            self,
                             &receiver,
                             &heap::property_key(&key)?,
                             result.clone(),
@@ -667,11 +668,12 @@ impl<'a> Machine<'a> {
                     // The key converts once to read and again to write, after
                     // the right-hand side, which may have changed it.
                     Some(op) => {
-                        let old = heap::get(&receiver, &heap::property_key(&key)?)?;
+                        let old = builtins::get(self, &receiver, &heap::property_key(&key)?)?;
                         let right = self.eval(operand, frame)?;
                         let result = value::binary_arith(*op, &old, &right)?;
                         self.charge_string(&result)?;
-                        heap::set(
+                        builtins::set(
+                            self,
                             &receiver,
                             &heap::property_key(&key)?,
                             result.clone(),
@@ -691,9 +693,9 @@ impl<'a> Machine<'a> {
                 let receiver = self.eval(object, frame)?;
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
-                let old = value::to_number(&heap::get(&receiver, &key)?)?;
+                let old = value::to_number(&builtins::get(self, &receiver, &key)?)?;
                 let new = old + delta;
-                heap::set(&receiver, &key, JsValue::Number(new), *strict)?;
+                builtins::set(self, &receiver, &key, JsValue::Number(new), *strict)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
         };
@@ -859,7 +861,7 @@ impl<'a> Machine<'a> {
                 };
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
-                Ok(Some(heap::get(&receiver, &key)?))
+                Ok(Some(builtins::get(self, &receiver, &key)?))
             }
             ExprKind::CallMethod {
                 object,
@@ -872,7 +874,7 @@ impl<'a> Machine<'a> {
                     return Ok(None);
                 };
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
-                let callee = heap::get(&receiver, &key)?;
+                let callee = builtins::get(self, &receiver, &key)?;
                 if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
                     return Ok(None);
                 }
@@ -927,7 +929,7 @@ impl<'a> Machine<'a> {
             } => {
                 let receiver = self.eval(object, frame)?;
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
-                (heap::get(&receiver, &key)?, receiver, args, text)
+                (builtins::get(self, &receiver, &key)?, receiver, args, text)
             }
             _ => return Err(internal("not a call")),
         };
