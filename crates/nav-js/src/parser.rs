@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     ArithOp, BinaryOp, CLASS_BINDING, Cases, Class, ClassMember, CompareOp, Expr, FIELDS_BINDING,
-    FuncId, Function, FunctionKind, Home, Ident, Key, LogicalOp, NEW_TARGET, PropDef, PropKind,
-    SCRIPT, Script, Stmt, UnaryOp,
+    FuncId, Function, FunctionKind, Home, Ident, Intrinsic, IterKind, Key, LogicalOp, NEW_TARGET,
+    PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::lexer::{Lexed, Token, tokenize};
 use crate::number::number_to_string;
@@ -214,6 +214,7 @@ pub(crate) fn parse(source: &str) -> Result<Script, Error> {
         context: Context::new(false, false),
         depth: 0,
         no_in: false,
+        hidden: 0,
     };
     parser.script()
 }
@@ -239,8 +240,6 @@ fn matching_parens(tokens: &[Lexed]) -> Vec<Option<usize>> {
 
 /// Parameter names with their offsets.
 type Params = Vec<(Arc<str>, usize)>;
-/// Parameters, and whether the last one is `...rest`.
-type ParamList = (Params, bool);
 
 /// How the key of a literal's property was written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +269,9 @@ struct Context {
     nested: usize,
     in_function: bool,
     strict: bool,
+    /// The hidden variables destructuring and spread need, declared with
+    /// `var` at the start of the function.
+    temps: Vec<Arc<str>>,
 }
 
 impl Context {
@@ -281,7 +283,55 @@ impl Context {
             nested: 0,
             in_function,
             strict,
+            temps: Vec::new(),
         }
+    }
+}
+
+/// The `var` that declares the hidden variables of a function, first in it.
+fn declare_temps(temps: Vec<Arc<str>>, body: &mut Vec<Stmt>) {
+    if !temps.is_empty() {
+        let declared = temps
+            .into_iter()
+            .map(|name| (Ident::new(name, 0), None))
+            .collect();
+        body.insert(0, Stmt::Var(declared));
+    }
+}
+
+fn name_at(name: &Arc<str>, offset: usize) -> Expr {
+    Expr::Name(Ident::new(Arc::clone(name), offset))
+}
+
+/// `name === undefined ? default : name`.
+fn or_default(name: &Arc<str>, default: Expr, offset: usize) -> Expr {
+    Expr::Conditional {
+        condition: Box::new(binary(
+            BinaryOp::StrictEq,
+            name_at(name, offset),
+            Expr::Literal(Value::Undefined),
+        )),
+        then: Box::new(default),
+        otherwise: Box::new(name_at(name, offset)),
+    }
+}
+
+/// Assigning `value` to a name or a property.
+fn assign_to(target: Expr, value: Expr, strict: bool) -> Expr {
+    match target {
+        Expr::Member { object, key } => Expr::AssignMember {
+            object,
+            key,
+            op: None,
+            value: Box::new(value),
+            strict,
+        },
+        Expr::Name(target) => Expr::Assign {
+            target,
+            op: None,
+            value: Box::new(value),
+        },
+        other => other,
     }
 }
 
@@ -296,6 +346,194 @@ struct Parser<'a> {
     /// Set while parsing the initialiser of a `for` loop, where `in` would
     /// start a `for...in` loop rather than be an operator.
     no_in: bool,
+    /// Numbers the hidden names the parser makes.
+    hidden: usize,
+}
+
+/// A destructuring pattern as written, before the parser turns it into
+/// plain reads and bindings.
+enum Pattern {
+    /// A name the pattern declares.
+    Name(Arc<str>, usize),
+    /// What an assignment pattern assigns: a name or a property.
+    Target(Expr),
+    Array {
+        elements: Vec<Option<(Pattern, Option<Expr>)>>,
+        rest: Option<Box<Pattern>>,
+    },
+    Object {
+        properties: Vec<(Key, Pattern, Option<Expr>)>,
+        rest: Option<Box<Pattern>>,
+    },
+}
+
+impl Pattern {
+    /// The names the pattern declares.
+    fn names(&self, out: &mut Vec<Arc<str>>) {
+        match self {
+            Self::Name(name, _) => out.push(Arc::clone(name)),
+            Self::Target(_) => {}
+            Self::Array { elements, rest } => {
+                for (pattern, _) in elements.iter().flatten() {
+                    pattern.names(out);
+                }
+                if let Some(rest) = rest {
+                    rest.names(out);
+                }
+            }
+            Self::Object { properties, rest } => {
+                for (_, pattern, _) in properties {
+                    pattern.names(out);
+                }
+                if let Some(rest) = rest {
+                    rest.names(out);
+                }
+            }
+        }
+    }
+}
+
+/// How the names of a pattern are bound.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    Let,
+    Const,
+    Var,
+    Assign,
+}
+
+/// One step of a destructuring, in the order it runs: a hidden variable
+/// that holds a value, or a name or target that gets one.
+enum Step {
+    Hidden(Arc<str>, Expr),
+    Bind(Pattern, Expr),
+}
+
+/// What a destructuring says when its value cannot be destructured.
+#[derive(Clone)]
+struct Source {
+    /// The source text of the value, at the outermost pattern.
+    text: Option<Arc<str>>,
+    nested: bool,
+    iterate: IterKind,
+    /// The text V8 shows for the outermost value of the destructuring.
+    outer: Arc<str>,
+}
+
+impl Source {
+    /// The source of a destructuring whose value is `value`: an array
+    /// pattern names it when V8 can print it, else shows the value.
+    fn of(value: &Expr) -> Self {
+        let printed = iteration_text(value);
+        Self {
+            text: Some(
+                printed
+                    .clone()
+                    .unwrap_or_else(|| Arc::from(callee_text(value))),
+            ),
+            nested: false,
+            iterate: if printed.is_some() {
+                IterKind::Text
+            } else {
+                IterKind::Value
+            },
+            outer: printed.unwrap_or_else(|| Arc::from(callee_text(value))),
+        }
+    }
+
+    /// A source with no text of its own, such as a parameter.
+    fn unnamed(outer: &str, text: Option<&str>, iterate: IterKind) -> Self {
+        Self {
+            text: text.map(Arc::from),
+            nested: false,
+            iterate,
+            outer: Arc::from(outer),
+        }
+    }
+}
+
+/// How V8 prints an expression in an iteration error, when it does:
+/// names, literals, and object literals as `{(intermediate value)...}`.
+fn iteration_text(expr: &Expr) -> Option<Arc<str>> {
+    Some(Arc::from(match expr {
+        Expr::Name(ident) => ident.name.to_string(),
+        Expr::Literal(Value::Number(number)) => number_to_string(*number),
+        Expr::Literal(Value::Null) => "null".to_owned(),
+        Expr::Literal(Value::Undefined) => "undefined".to_owned(),
+        Expr::Literal(Value::Boolean(value)) => value.to_string(),
+        Expr::Object(properties) => {
+            format!("{{{}}}", "(intermediate value)".repeat(properties.len()))
+        }
+        Expr::Array(elements) => {
+            let parts: Option<Vec<Arc<str>>> = elements.iter().map(iteration_text).collect();
+            format!("[{}]", parts?.join(","))
+        }
+        _ => return None,
+    }))
+}
+
+/// A parameter as written: its pattern, its default, whether it is the
+/// rest one, and its tokens.
+struct Parameter {
+    pattern: Pattern,
+    default: Option<Expr>,
+    rest: bool,
+    tokens: std::ops::Range<usize>,
+}
+
+/// Parameters after the parser turned patterns and defaults into code.
+struct Parameters {
+    names: Params,
+    rest: bool,
+    /// Code that runs first in the body: defaults and destructuring.
+    prologue: Vec<Stmt>,
+    length: Option<usize>,
+    /// Whether every parameter is a plain name.
+    simple: bool,
+    checks: Vec<ParamCheck>,
+}
+
+/// What the parser checks of a parameter once the body is known.
+struct ParamCheck {
+    /// The tokens of what it reads: its default, or its whole pattern.
+    tokens: std::ops::Range<usize>,
+    names: Vec<Arc<str>>,
+    plain: bool,
+    has_default: bool,
+}
+
+/// Whether arguments or elements spread an iterable.
+fn has_spread(args: &[Expr]) -> bool {
+    args.iter().any(|arg| matches!(arg, Expr::Spread(_)))
+}
+
+/// The array of `args`, those written `...x` spread.
+fn spread_list(args: Vec<Expr>, kind: IterKind) -> Expr {
+    let mask: Box<[bool]> = args
+        .iter()
+        .map(|arg| matches!(arg, Expr::Spread(_)))
+        .collect();
+    let args = args
+        .into_iter()
+        .map(|arg| match arg {
+            Expr::Spread(inner) => {
+                let text = Arc::from(callee_text(&inner));
+                Expr::Intrinsic {
+                    op: Intrinsic::Iterate {
+                        live: false,
+                        kind,
+                        text,
+                    },
+                    args: vec![*inner],
+                }
+            }
+            other => other,
+        })
+        .collect();
+    Expr::Intrinsic {
+        op: Intrinsic::Spread(mask),
+        args,
+    }
 }
 
 fn assignment_operator(punct: &str) -> Option<Option<ArithOp>> {
@@ -462,6 +700,7 @@ fn new_function(
         rest: false,
         home: None,
         new_target_local: None,
+        length: None,
     }
 }
 
@@ -653,6 +892,7 @@ impl Parser<'_> {
         while !self.at_eof() {
             body.push(self.statement()?);
         }
+        declare_temps(std::mem::take(&mut self.context.temps), &mut body);
         let source: Arc<str> = Arc::from(self.source);
         self.functions[SCRIPT] = Some(Function {
             name: "<script>".into(),
@@ -673,6 +913,7 @@ impl Parser<'_> {
             rest: false,
             home: None,
             new_target_local: None,
+            length: None,
         });
         let functions = self
             .functions
@@ -746,16 +987,19 @@ impl Parser<'_> {
         let strict = self.context.strict;
         let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
         let result = self.function_parts();
+        let temps = std::mem::take(&mut self.context.temps);
         self.context = outer;
-        let ((param_names, rest), body, strict) = result?;
+        let (mut parameters, body, strict) = result?;
+        let body = self.function_body_with(&mut parameters, body, temps)?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
-        let mut function = new_function(name, kind, param_names, body, strict, source);
-        function.rest = rest;
+        let mut function = new_function(name, kind, parameters.names, body, strict, source);
+        function.rest = parameters.rest;
+        function.length = parameters.length;
         self.functions[id] = Some(function);
         Ok(id)
     }
 
-    fn function_parts(&mut self) -> Result<(ParamList, Vec<Stmt>, bool), Error> {
+    fn function_parts(&mut self) -> Result<(Parameters, Vec<Stmt>, bool), Error> {
         let params = self.parameters()?;
         self.expect_punct("{")?;
         self.context.strict = self.directives();
@@ -763,65 +1007,963 @@ impl Parser<'_> {
         Ok((params, body, self.context.strict))
     }
 
-    /// The parameters after `(`, through `)`, and whether the last one is
-    /// `...rest`.
-    fn parameters(&mut self) -> Result<ParamList, Error> {
-        let mut params: Params = Vec::new();
+    /// The body of a function with what its parameters need first: their
+    /// defaults and destructuring, after the hidden variables.
+    fn function_body_with(
+        &self,
+        parameters: &mut Parameters,
+        body: Vec<Stmt>,
+        temps: Vec<Arc<str>>,
+    ) -> Result<Vec<Stmt>, Error> {
+        self.check_parameters(parameters, &body)?;
+        let mut all = std::mem::take(&mut parameters.prologue);
+        all.extend(body);
+        declare_temps(temps, &mut all);
+        Ok(all)
+    }
+
+    /// The parameters after `(`, through `)`.
+    fn parameters(&mut self) -> Result<Parameters, Error> {
+        let mut written = Vec::new();
         while !self.eat_punct(")") {
-            if self.eat_punct("...") {
-                if self.is_punct("[") || self.is_punct("{") {
-                    return Err(self.unsupported("destructuring parameters are not supported"));
-                }
-                let (name, offset) = self.binding_name()?;
+            let start = self.pos;
+            let rest = self.eat_punct("...");
+            let pattern = self.binding_pattern()?;
+            let default_start = self.pos + 1;
+            let default = if rest {
                 if self.is_punct("=") {
                     return Err(self.syntax("Rest parameter may not have a default initializer"));
                 }
-                if !self.is_punct(")") {
+                None
+            } else {
+                self.pattern_default(&pattern)?
+            };
+            // A plain name's own token is not part of what it reads.
+            let tokens = if matches!(pattern, Pattern::Name(..)) {
+                default_start.min(self.pos)..self.pos
+            } else {
+                start..self.pos
+            };
+            written.push(Parameter {
+                pattern,
+                default,
+                rest,
+                tokens,
+            });
+            if rest {
+                if !self.eat_punct(")") {
                     return Err(self.syntax("Rest parameter must be last formal parameter"));
                 }
-                self.advance();
-                if params.iter().any(|(other, _)| *other == name) {
-                    return Err(self.error_at(
-                        ErrorKind::Unsupported,
-                        format!("parameter `{name}` is declared twice"),
-                        offset,
-                    ));
-                }
-                params.push((name, offset));
-                return Ok((params, true));
+                break;
             }
-            if self.is_punct("[") || self.is_punct("{") {
-                return Err(self.unsupported("destructuring parameters are not supported"));
-            }
-            let (name, offset) = self.binding_name()?;
-            if self.is_punct("=") {
-                return Err(self.unsupported("default parameter values are not supported"));
-            }
-            if params.iter().any(|(other, _)| *other == name) {
-                return Err(self.error_at(
-                    ErrorKind::Unsupported,
-                    format!("parameter `{name}` is declared twice"),
-                    offset,
-                ));
-            }
-            params.push((name, offset));
             if !self.eat_punct(",") {
                 self.expect_punct(")")?;
                 break;
             }
         }
-        Ok((params, false))
+        self.lower_parameters(written)
+    }
+
+    /// Plain names stay parameters; a default becomes an assignment and a
+    /// pattern a hidden parameter destructured first in the body.
+    fn lower_parameters(&mut self, written: Vec<Parameter>) -> Result<Parameters, Error> {
+        let simple = written.iter().all(|parameter| {
+            matches!(parameter.pattern, Pattern::Name(..)) && parameter.default.is_none()
+        });
+        let mut bound = Vec::new();
+        for parameter in &written {
+            parameter.pattern.names(&mut bound);
+        }
+        for (index, name) in bound.iter().enumerate() {
+            if bound[..index].contains(name) {
+                return Err(if simple {
+                    self.unsupported(format!("parameter `{name}` is declared twice"))
+                } else {
+                    self.syntax("Duplicate parameter name not allowed in this context")
+                });
+            }
+        }
+        let rest = written.last().is_some_and(|parameter| parameter.rest);
+        let length = written
+            .iter()
+            .position(|parameter| parameter.default.is_some() || parameter.rest);
+        let mut names: Params = Vec::new();
+        let mut prologue = Vec::new();
+        let mut checks = Vec::new();
+        for parameter in written {
+            let mut own = Vec::new();
+            parameter.pattern.names(&mut own);
+            checks.push(ParamCheck {
+                tokens: parameter.tokens,
+                names: own,
+                plain: matches!(parameter.pattern, Pattern::Name(..)),
+                has_default: parameter.default.is_some(),
+            });
+            match (parameter.pattern, parameter.default) {
+                (Pattern::Name(name, offset), None) => names.push((name, offset)),
+                (Pattern::Name(name, offset), Some(default)) => {
+                    prologue.push(Stmt::Expr(Expr::Assign {
+                        target: Ident::new(Arc::clone(&name), offset),
+                        op: None,
+                        value: Box::new(or_default(&name, default, offset)),
+                    }));
+                    names.push((name, offset));
+                }
+                (pattern, default) => {
+                    let hidden = self.hidden_name("p");
+                    names.push((Arc::clone(&hidden), 0));
+                    let value = match default {
+                        Some(default) => or_default(&hidden, default, 0),
+                        None => name_at(&hidden, 0),
+                    };
+                    let source = Source::unnamed("undefined", None, IterKind::Value);
+                    let mut steps = Vec::new();
+                    self.destructure(pattern, value, &source, 0, &mut steps)?;
+                    prologue.extend(self.bind_statements(steps, Binding::Let));
+                }
+            }
+        }
+        Ok(Parameters {
+            names,
+            rest,
+            prologue,
+            length: if simple { None } else { length },
+            simple,
+            checks,
+        })
+    }
+
+    /// Refuses what the engine's parameters would do differently from
+    /// JavaScript's separate parameter scope: a default that reads a later
+    /// parameter, its own parameter or a variable of the body, and a body
+    /// that declares a parameter again with `var` or `function`.
+    fn check_parameters(&self, parameters: &Parameters, body: &[Stmt]) -> Result<(), Error> {
+        if parameters.simple {
+            return Ok(());
+        }
+        let refuse = || {
+            Err(self.unsupported(
+                "a default parameter value that reads a later parameter or the body's variables is not supported yet",
+            ))
+        };
+        let mut declared = Vec::new();
+        self.body_names(body, true, &mut declared);
+        let bound: Vec<&Arc<str>> = parameters
+            .checks
+            .iter()
+            .flat_map(|check| &check.names)
+            .collect();
+        if declared
+            .iter()
+            .any(|(name, lexical)| !lexical && bound.contains(&name))
+        {
+            return refuse();
+        }
+        for (index, check) in parameters.checks.iter().enumerate() {
+            let mentioned = self.identifiers(check.tokens.clone());
+            let mut later: Vec<&Arc<str>> = parameters.checks[index + 1..]
+                .iter()
+                .filter(|later| later.plain)
+                .flat_map(|later| &later.names)
+                .collect();
+            if check.plain && check.has_default {
+                later.extend(&check.names);
+            }
+            let reads_later = mentioned.iter().any(|name| later.contains(&name));
+            let reads_body = mentioned.iter().any(|name| {
+                !check.names.contains(name) && declared.iter().any(|(declared, _)| declared == name)
+            });
+            if reads_later || reads_body {
+                return refuse();
+            }
+        }
+        Ok(())
+    }
+
+    /// The names a function body declares: `var` and function declarations
+    /// anywhere, lexical declarations (marked) at its top.
+    fn body_names(&self, stmts: &[Stmt], top: bool, out: &mut Vec<(Arc<str>, bool)>) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Var(declared) => {
+                    out.extend(
+                        declared
+                            .iter()
+                            .map(|(ident, _)| (Arc::clone(&ident.name), false)),
+                    );
+                }
+                Stmt::Declare { target, .. } if top => {
+                    out.push((Arc::clone(&target.name), true));
+                }
+                Stmt::FunctionDecl { func, .. } => {
+                    if let Some(Some(function)) = self.functions.get(*func) {
+                        out.push((Arc::clone(&function.name), false));
+                    }
+                }
+                Stmt::Sequence(inner) => self.body_names(inner, top, out),
+                Stmt::Block(inner)
+                | Stmt::Labeled { body: inner, .. }
+                | Stmt::While { body: inner, .. } => self.body_names(inner, false, out),
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.body_names(then, false, out);
+                    self.body_names(otherwise, false, out);
+                }
+                Stmt::For { init, body, .. } => {
+                    self.body_names(init, false, out);
+                    self.body_names(body, false, out);
+                }
+                Stmt::Switch { cases, .. } => {
+                    for (_, body) in cases {
+                        self.body_names(body, false, out);
+                    }
+                }
+                Stmt::Try {
+                    body,
+                    handler,
+                    finalizer,
+                    ..
+                } => {
+                    self.body_names(body, false, out);
+                    for part in [handler, finalizer].into_iter().flatten() {
+                        self.body_names(part, false, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The names read in tokens `range`: not those after `.`, nor the keys
+    /// of object literals.
+    fn identifiers(&self, range: std::ops::Range<usize>) -> Vec<Arc<str>> {
+        let punct = |index: usize| match self.tokens.get(index).map(|lexed| &lexed.token) {
+            Some(Token::Punct(punct)) => Some(*punct),
+            _ => None,
+        };
+        range
+            .filter_map(|index| {
+                let Token::Ident(name) = &self.tokens.get(index)?.token else {
+                    return None;
+                };
+                let before = index.checked_sub(1).and_then(punct);
+                let member = matches!(before, Some("." | "?."));
+                let key = matches!(before, Some("{" | ",")) && punct(index + 1) == Some(":");
+                (!member && !key).then(|| Arc::from(&**name))
+            })
+            .collect()
+    }
+
+    /// The index of the bracket that closes the one at `open`.
+    fn closing(&self, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (index, lexed) in self.tokens.iter().enumerate().skip(open) {
+            match lexed.token {
+                Token::Punct("[" | "{" | "(") => depth += 1,
+                Token::Punct("]" | "}" | ")") => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// A hidden variable of the function, for destructuring and spread.
+    fn temp(&mut self) -> Arc<str> {
+        let name = self.hidden_name("t");
+        self.context.temps.push(Arc::clone(&name));
+        name
+    }
+
+    /// A hidden name that the caller declares itself.
+    fn hidden_name(&mut self, prefix: &str) -> Arc<str> {
+        self.hidden += 1;
+        Arc::from(format!("%{prefix}{}", self.hidden))
+    }
+
+    /// A name, or an array or object pattern, where a binding goes.
+    fn binding_pattern(&mut self) -> Result<Pattern, Error> {
+        if self.is_punct("[") {
+            return self.array_pattern();
+        }
+        if self.is_punct("{") {
+            return self.object_pattern();
+        }
+        let (name, offset) = self.binding_name()?;
+        Ok(Pattern::Name(name, offset))
+    }
+
+    /// `= value` after an element of a pattern.
+    fn pattern_default(&mut self, pattern: &Pattern) -> Result<Option<Expr>, Error> {
+        if !self.eat_punct("=") {
+            return Ok(None);
+        }
+        let no_in = std::mem::replace(&mut self.no_in, false);
+        let value = self.assignment();
+        self.no_in = no_in;
+        let value = value?;
+        if let Pattern::Name(name, _) = pattern {
+            self.name_function(&value, name);
+        }
+        Ok(Some(value))
+    }
+
+    fn array_pattern(&mut self) -> Result<Pattern, Error> {
+        self.advance();
+        let mut elements = Vec::new();
+        let mut rest = None;
+        loop {
+            if self.eat_punct("]") {
+                break;
+            }
+            if self.eat_punct(",") {
+                elements.push(None);
+                continue;
+            }
+            if self.eat_punct("...") {
+                rest = Some(Box::new(self.binding_pattern()?));
+                if !self.eat_punct("]") {
+                    return Err(self.syntax("Rest element must be last element"));
+                }
+                break;
+            }
+            let element = self.binding_pattern()?;
+            let default = self.pattern_default(&element)?;
+            elements.push(Some((element, default)));
+            if !self.eat_punct(",") {
+                self.expect_punct("]")?;
+                break;
+            }
+        }
+        Ok(Pattern::Array { elements, rest })
+    }
+
+    fn object_pattern(&mut self) -> Result<Pattern, Error> {
+        self.advance();
+        let mut properties = Vec::new();
+        let mut rest = None;
+        while !self.eat_punct("}") {
+            if self.eat_punct("...") {
+                let (name, offset) = self.binding_name()?;
+                rest = Some(Box::new(Pattern::Name(name, offset)));
+                if !self.eat_punct("}") {
+                    return Err(self.syntax("Rest element must be last element"));
+                }
+                break;
+            }
+            let offset = self.offset();
+            let (key, kind) = self.property_name()?;
+            let pattern = if self.eat_punct(":") {
+                self.binding_pattern()?
+            } else {
+                match (&kind, &key) {
+                    (PropertyNameKind::Identifier, Key::Static(name))
+                        if !RESERVED.contains(&&**name) =>
+                    {
+                        Pattern::Name(Arc::clone(name), offset)
+                    }
+                    _ => {
+                        return Err(self.syntax(format!("Unexpected token {}", self.describe())));
+                    }
+                }
+            };
+            let default = self.pattern_default(&pattern)?;
+            properties.push((key, pattern, default));
+            if !self.eat_punct(",") {
+                self.expect_punct("}")?;
+                break;
+            }
+        }
+        Ok(Pattern::Object { properties, rest })
+    }
+
+    /// The steps that destructure `value` into `pattern`, in the order
+    /// JavaScript runs them.
+    fn destructure(
+        &mut self,
+        pattern: Pattern,
+        value: Expr,
+        source: &Source,
+        offset: usize,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Error> {
+        let inner = Source {
+            text: None,
+            nested: true,
+            iterate: IterKind::Value,
+            outer: Arc::clone(&source.outer),
+        };
+        // An array pattern right under a property names the outer value.
+        let property = Source {
+            text: Some(Arc::clone(&source.outer)),
+            nested: true,
+            iterate: IterKind::Property,
+            outer: Arc::clone(&source.outer),
+        };
+        match pattern {
+            Pattern::Name(..) | Pattern::Target(_) => steps.push(Step::Bind(pattern, value)),
+            Pattern::Object { properties, rest } => {
+                let holder = self.temp();
+                let key = properties.first().and_then(|(key, _, _)| match key {
+                    Key::Static(name) => Some(Arc::clone(name)),
+                    Key::Computed(_) => None,
+                });
+                steps.push(Step::Hidden(
+                    Arc::clone(&holder),
+                    Expr::Intrinsic {
+                        op: Intrinsic::RequireObject {
+                            key,
+                            text: source.text.clone(),
+                            nested: source.nested,
+                        },
+                        args: vec![value],
+                    },
+                ));
+                let mut excluded = Vec::new();
+                for (key, pattern, default) in properties {
+                    let key = match key {
+                        Key::Static(name) => {
+                            excluded.push(Expr::Literal(Value::String(Arc::clone(&name))));
+                            // An index reads an element of an array.
+                            if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()) {
+                                Key::Computed(Box::new(Expr::Literal(Value::String(name))))
+                            } else {
+                                Key::Static(name)
+                            }
+                        }
+                        Key::Computed(expr) => {
+                            let name = self.temp();
+                            steps.push(Step::Hidden(Arc::clone(&name), *expr));
+                            excluded.push(name_at(&name, offset));
+                            Key::Computed(Box::new(name_at(&name, offset)))
+                        }
+                    };
+                    let read = Expr::Member {
+                        object: Box::new(name_at(&holder, offset)),
+                        key,
+                    };
+                    let shown = if default.is_none() && matches!(pattern, Pattern::Array { .. }) {
+                        &property
+                    } else {
+                        &inner
+                    };
+                    let value = self.read_or_default(read, default, offset, steps);
+                    self.destructure(pattern, value, shown, offset, steps)?;
+                }
+                if let Some(rest) = rest {
+                    let mut args = vec![name_at(&holder, offset)];
+                    args.extend(excluded);
+                    let value = Expr::Intrinsic {
+                        op: Intrinsic::ObjectRest,
+                        args,
+                    };
+                    self.destructure(*rest, value, &inner, offset, steps)?;
+                }
+            }
+            Pattern::Array { elements, rest } => {
+                let holder = self.temp();
+                let text = source
+                    .text
+                    .clone()
+                    .unwrap_or_else(|| Arc::from("(intermediate value)"));
+                steps.push(Step::Hidden(
+                    Arc::clone(&holder),
+                    Expr::Intrinsic {
+                        op: Intrinsic::Iterate {
+                            live: true,
+                            kind: source.iterate,
+                            text,
+                        },
+                        args: vec![value],
+                    },
+                ));
+                let count = elements.len();
+                for (index, element) in elements.into_iter().enumerate() {
+                    let Some((pattern, default)) = element else {
+                        continue;
+                    };
+                    let read = Expr::Member {
+                        object: Box::new(name_at(&holder, offset)),
+                        key: Key::Computed(Box::new(Expr::Literal(Value::Number(index as f64)))),
+                    };
+                    let value = self.read_or_default(read, default, offset, steps);
+                    self.destructure(pattern, value, &inner, offset, steps)?;
+                }
+                if let Some(rest) = rest {
+                    let value = Expr::Intrinsic {
+                        op: Intrinsic::ArrayRest(count),
+                        args: vec![name_at(&holder, offset)],
+                    };
+                    self.destructure(*rest, value, &inner, offset, steps)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `read`, or `default` when it reads `undefined`; `read` runs once.
+    fn read_or_default(
+        &mut self,
+        read: Expr,
+        default: Option<Expr>,
+        offset: usize,
+        steps: &mut Vec<Step>,
+    ) -> Expr {
+        match default {
+            None => read,
+            Some(default) => {
+                let name = self.temp();
+                steps.push(Step::Hidden(Arc::clone(&name), read));
+                or_default(&name, default, offset)
+            }
+        }
+    }
+
+    /// The steps of a destructuring as statements that bind its names.
+    fn bind_statements(&self, steps: Vec<Step>, binding: Binding) -> Vec<Stmt> {
+        let strict = self.context.strict;
+        steps
+            .into_iter()
+            .map(|step| match step {
+                Step::Hidden(name, value) => Stmt::Var(vec![(Ident::new(name, 0), Some(value))]),
+                Step::Bind(Pattern::Name(name, offset), value) => match binding {
+                    Binding::Let | Binding::Const => Stmt::Declare {
+                        target: Ident::new(name, offset),
+                        constant: binding == Binding::Const,
+                        init: Some(value),
+                    },
+                    Binding::Var => Stmt::Var(vec![(Ident::new(name, offset), Some(value))]),
+                    Binding::Assign => Stmt::Expr(assign_to(
+                        Expr::Name(Ident::new(name, offset)),
+                        value,
+                        strict,
+                    )),
+                },
+                Step::Bind(Pattern::Target(target), value) => {
+                    Stmt::Expr(assign_to(target, value, strict))
+                }
+                Step::Bind(_, value) => Stmt::Expr(value),
+            })
+            .collect()
+    }
+
+    /// The steps of a destructuring assignment as expressions.
+    fn bind_expressions(&self, steps: Vec<Step>) -> Vec<Expr> {
+        let strict = self.context.strict;
+        steps
+            .into_iter()
+            .map(|step| match step {
+                Step::Hidden(name, value) => Expr::Assign {
+                    target: Ident::new(name, 0),
+                    op: None,
+                    value: Box::new(value),
+                },
+                Step::Bind(Pattern::Name(name, offset), value) => {
+                    assign_to(Expr::Name(Ident::new(name, offset)), value, strict)
+                }
+                Step::Bind(Pattern::Target(target), value) => assign_to(target, value, strict),
+                Step::Bind(_, value) => value,
+            })
+            .collect()
+    }
+
+    /// An array or object literal written where an assignment pattern goes,
+    /// as `[a, b] = [b, a]`, read as that pattern.
+    fn literal_pattern(&self, expr: Expr) -> Result<Pattern, Error> {
+        let invalid = || Err(self.syntax("Invalid destructuring assignment target"));
+        match expr {
+            Expr::Name(ident) => {
+                if PROTECTED.contains(&&*ident.name) {
+                    return Err(self.unsupported(format!("cannot assign to `{}`", ident.name)));
+                }
+                Ok(Pattern::Target(Expr::Name(ident)))
+            }
+            Expr::Member { .. } => Ok(Pattern::Target(expr)),
+            Expr::Array(elements) => {
+                let mut patterns = Vec::new();
+                for element in elements {
+                    patterns.push(Some(self.element_pattern(element)?));
+                }
+                Ok(Pattern::Array {
+                    elements: patterns,
+                    rest: None,
+                })
+            }
+            Expr::Intrinsic {
+                op: Intrinsic::Spread(mask),
+                args,
+            } => {
+                let count = args.len();
+                let mut patterns = Vec::new();
+                let mut rest = None;
+                for (index, (arg, spread)) in args.into_iter().zip(mask.iter()).enumerate() {
+                    if *spread {
+                        let Expr::Intrinsic { mut args, .. } = arg else {
+                            return invalid();
+                        };
+                        if index + 1 != count {
+                            return Err(self.syntax("Rest element must be last element"));
+                        }
+                        let Some(inner) = args.pop() else {
+                            return invalid();
+                        };
+                        rest = Some(Box::new(self.literal_pattern(inner)?));
+                    } else {
+                        patterns.push(Some(self.element_pattern(arg)?));
+                    }
+                }
+                Ok(Pattern::Array {
+                    elements: patterns,
+                    rest,
+                })
+            }
+            Expr::Object(properties) => {
+                let count = properties.len();
+                let mut patterns = Vec::new();
+                let mut rest = None;
+                for (index, property) in properties.into_iter().enumerate() {
+                    match property.kind {
+                        PropKind::Data | PropKind::Proto => {
+                            let (pattern, default) = self.element_pattern(property.value)?;
+                            patterns.push((property.key, pattern, default));
+                        }
+                        PropKind::CoverInit => {
+                            let Key::Static(name) = &property.key else {
+                                return invalid();
+                            };
+                            let target =
+                                Pattern::Target(Expr::Name(Ident::new(Arc::clone(name), 0)));
+                            patterns.push((property.key, target, Some(property.value)));
+                        }
+                        PropKind::Spread => {
+                            if index + 1 != count {
+                                return Err(self.syntax("Rest element must be last element"));
+                            }
+                            rest = Some(Box::new(self.literal_pattern(property.value)?));
+                        }
+                        PropKind::Getter | PropKind::Setter => return invalid(),
+                    }
+                }
+                Ok(Pattern::Object {
+                    properties: patterns,
+                    rest,
+                })
+            }
+            Expr::Sequence(_) => Err(self.unsupported(
+                "a nested destructuring with a default in an assignment is not supported yet",
+            )),
+            _ => invalid(),
+        }
+    }
+
+    /// An element of a literal read as a pattern: `target = default` too.
+    fn element_pattern(&self, element: Expr) -> Result<(Pattern, Option<Expr>), Error> {
+        match element {
+            Expr::Assign {
+                target,
+                op: None,
+                value,
+            } => Ok((self.literal_pattern(Expr::Name(target))?, Some(*value))),
+            Expr::AssignMember {
+                object,
+                key,
+                op: None,
+                value,
+                ..
+            } => Ok((Pattern::Target(Expr::Member { object, key }), Some(*value))),
+            other => Ok((self.literal_pattern(other)?, None)),
+        }
+    }
+
+    /// `[a, b] = value` and `({a, b} = value)`: assigns the pattern's
+    /// targets, and gives `value`.
+    fn destructuring_assignment(&mut self, literal: Expr) -> Result<Expr, Error> {
+        let pattern = self.literal_pattern(literal)?;
+        self.advance();
+        let value = self.assignment()?;
+        let mut source = Source::of(&value);
+        source.iterate = IterKind::Value;
+        let holder = self.temp();
+        let mut steps = Vec::new();
+        self.destructure(pattern, name_at(&holder, 0), &source, 0, &mut steps)?;
+        let mut exprs = vec![Expr::Assign {
+            target: Ident::new(Arc::clone(&holder), 0),
+            op: None,
+            value: Box::new(value),
+        }];
+        exprs.extend(self.bind_expressions(steps));
+        exprs.push(name_at(&holder, 0));
+        Ok(Expr::Sequence(exprs))
+    }
+
+    /// Declarations whose names may be patterns: `let {a, b} = o, c = 1`.
+    fn pattern_declarations(&mut self, binding: Binding) -> Result<Stmt, Error> {
+        let mut out = Vec::new();
+        loop {
+            let offset = self.offset();
+            let pattern = self.binding_pattern()?;
+            if let Pattern::Name(name, offset) = pattern {
+                let init = if self.eat_punct("=") {
+                    let value = self.assignment()?;
+                    self.name_function(&value, &name);
+                    Some(value)
+                } else {
+                    if binding == Binding::Const && !self.is_word("of") && !self.is_word("in") {
+                        return Err(self.syntax(format!("`const {name}` needs an initializer")));
+                    }
+                    None
+                };
+                out.push(match binding {
+                    Binding::Var => Stmt::Var(vec![(Ident::new(name, offset), init)]),
+                    _ => Stmt::Declare {
+                        target: Ident::new(name, offset),
+                        constant: binding == Binding::Const,
+                        init,
+                    },
+                });
+            } else {
+                if !self.eat_punct("=") {
+                    return Err(self.syntax("Missing initializer in destructuring declaration"));
+                }
+                let value = self.assignment()?;
+                let source = Source::of(&value);
+                let mut steps = Vec::new();
+                self.destructure(pattern, value, &source, offset, &mut steps)?;
+                out.extend(self.bind_statements(steps, binding));
+            }
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        Ok(Stmt::Sequence(out))
+    }
+
+    /// The binding of a `for` head that declares its variable for `of` or
+    /// `in`.
+    fn for_in_of_declaration(&self) -> Option<Binding> {
+        let binding = match self.token() {
+            Token::Ident(word) if &**word == "let" => Binding::Let,
+            Token::Ident(word) if &**word == "const" => Binding::Const,
+            Token::Ident(word) if &**word == "var" => Binding::Var,
+            _ => return None,
+        };
+        let after = match self.tokens.get(self.pos + 1).map(|lexed| &lexed.token) {
+            Some(Token::Punct("[" | "{")) => self.closing(self.pos + 1)? + 1,
+            Some(Token::Ident(_)) => self.pos + 2,
+            _ => return None,
+        };
+        matches!(
+            self.tokens.get(after).map(|lexed| &lexed.token),
+            Some(Token::Ident(word)) if matches!(&**word, "of" | "in")
+        )
+        .then_some(binding)
+    }
+
+    /// `for (... of ...)` and `for (... in ...)`, written as a plain `for`
+    /// over the values or the keys, the head's binding first in the body.
+    fn for_in_of(
+        &mut self,
+        binding: Binding,
+        pattern: Pattern,
+        labels: Vec<Arc<str>>,
+    ) -> Result<Stmt, Error> {
+        let of = self.is_word("of");
+        if !of && !self.is_word("in") {
+            return Err(self.syntax(format!("Unexpected token {}", self.describe())));
+        }
+        self.advance();
+        let mut names = Vec::new();
+        pattern.names(&mut names);
+        let start = self.pos;
+        let no_in = std::mem::replace(&mut self.no_in, false);
+        let source = if of {
+            self.assignment()
+        } else {
+            self.expression()
+        };
+        self.no_in = no_in;
+        let source = source?;
+        if matches!(binding, Binding::Let | Binding::Const)
+            && self
+                .identifiers(start..self.pos)
+                .iter()
+                .any(|name| names.contains(name))
+        {
+            return Err(self.unsupported(
+                "a `for` head whose value reads the loop's own variable is not supported yet",
+            ));
+        }
+        self.expect_punct(")")?;
+        let body = self.loop_body()?;
+        let list = self.hidden_name("list");
+        let index = self.hidden_name("i");
+        let declare = |name: &Arc<str>, init: Expr| Stmt::Declare {
+            target: Ident::new(Arc::clone(name), 0),
+            constant: false,
+            init: Some(init),
+        };
+        let mut init = Vec::new();
+        let mut holder = None;
+        if of {
+            let text = Arc::from(callee_text(&source));
+            init.push(declare(
+                &list,
+                Expr::Intrinsic {
+                    op: Intrinsic::Iterate {
+                        live: true,
+                        kind: IterKind::Text,
+                        text,
+                    },
+                    args: vec![source],
+                },
+            ));
+        } else {
+            let object = self.hidden_name("o");
+            init.push(declare(&object, source));
+            init.push(declare(
+                &list,
+                Expr::Intrinsic {
+                    op: Intrinsic::ForInKeys,
+                    args: vec![name_at(&object, 0)],
+                },
+            ));
+            holder = Some(object);
+        }
+        init.push(declare(&index, Expr::Literal(Value::Number(0.0))));
+        let element = || Expr::Member {
+            object: Box::new(name_at(&list, 0)),
+            key: Key::Computed(Box::new(name_at(&index, 0))),
+        };
+        let mut prologue = Vec::new();
+        if let Some(object) = &holder {
+            // A key deleted before its turn is skipped.
+            prologue.push(Stmt::If {
+                condition: Expr::Unary {
+                    op: UnaryOp::Not,
+                    operand: Box::new(Expr::Intrinsic {
+                        op: Intrinsic::ForInHas,
+                        args: vec![name_at(object, 0), element()],
+                    }),
+                },
+                then: vec![Stmt::Continue(None)],
+                otherwise: Vec::new(),
+            });
+        }
+        // V8 names the value `.for` in its errors.
+        let source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        let mut steps = Vec::new();
+        self.destructure(pattern, element(), &source, 0, &mut steps)?;
+        prologue.extend(self.bind_statements(steps, binding));
+        prologue.push(Stmt::Block(body));
+        Ok(Stmt::For {
+            init,
+            condition: Some(binary(
+                BinaryOp::Compare(CompareOp::Lt),
+                name_at(&index, 0),
+                Expr::Member {
+                    object: Box::new(name_at(&list, 0)),
+                    key: Key::Static(Arc::from("length")),
+                },
+            )),
+            update: Some(Expr::Update {
+                target: Ident::new(index, 0),
+                increment: true,
+                prefix: false,
+            }),
+            body: prologue,
+            per_iteration: Vec::new(),
+            labels,
+        })
+    }
+
+    /// A call or `new` whose arguments spread an iterable becomes an
+    /// intrinsic that takes them as one array.
+    fn spread_call(&mut self, call: Expr) -> Result<Expr, Error> {
+        match call {
+            Expr::CallValue {
+                callee,
+                args,
+                text,
+                optional,
+            } if has_spread(&args) => {
+                if optional {
+                    return Err(self.unsupported(
+                        "spread arguments in an optional call are not supported yet",
+                    ));
+                }
+                Ok(Expr::Intrinsic {
+                    op: Intrinsic::Apply(text),
+                    args: vec![
+                        *callee,
+                        Expr::Literal(Value::Undefined),
+                        spread_list(args, IterKind::Call),
+                    ],
+                })
+            }
+            Expr::CallMethod {
+                object,
+                key,
+                args,
+                text,
+                optional,
+            } if has_spread(&args) => {
+                if optional {
+                    return Err(self.unsupported(
+                        "spread arguments in an optional call are not supported yet",
+                    ));
+                }
+                let holder = self.temp();
+                Ok(Expr::Sequence(vec![
+                    Expr::Assign {
+                        target: Ident::new(Arc::clone(&holder), 0),
+                        op: None,
+                        value: object,
+                    },
+                    Expr::Intrinsic {
+                        op: Intrinsic::Apply(text),
+                        args: vec![
+                            Expr::Member {
+                                object: Box::new(name_at(&holder, 0)),
+                                key,
+                            },
+                            name_at(&holder, 0),
+                            spread_list(args, IterKind::Call),
+                        ],
+                    },
+                ]))
+            }
+            Expr::New { callee, args, text } if has_spread(&args) => Ok(Expr::Intrinsic {
+                op: Intrinsic::Construct(text),
+                args: vec![*callee, spread_list(args, IterKind::Call)],
+            }),
+            other => Ok(other),
+        }
     }
 
     /// `(a, b) => body` or `a => body`, from its first token.
     fn arrow_function(&mut self) -> Result<Expr, Error> {
         let start = self.offset();
-        let (params, rest) = if self.eat_punct("(") {
-            self.parameters()?
+        // The parameters' hidden variables belong to the arrow function.
+        let outer_temps = std::mem::take(&mut self.context.temps);
+        let parameters = if self.eat_punct("(") {
+            self.parameters()
         } else {
-            let param = self.binding_name()?;
-            (vec![param], false)
+            self.binding_name().map(|param| Parameters {
+                names: vec![param],
+                rest: false,
+                prologue: Vec::new(),
+                length: None,
+                simple: true,
+                checks: Vec::new(),
+            })
         };
+        let mut temps = std::mem::replace(&mut self.context.temps, outer_temps);
+        let mut parameters = parameters?;
         if self.newline_before() {
             return Err(self.syntax("a line break cannot come before `=>`"));
         }
@@ -831,18 +1973,21 @@ impl Parser<'_> {
         let strict = self.context.strict;
         let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
         let result = self.arrow_body();
+        temps.append(&mut self.context.temps);
         self.context = outer;
         let (body, strict) = result?;
+        let body = self.function_body_with(&mut parameters, body, temps)?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
         let mut function = new_function(
             Arc::from(""),
             FunctionKind::Arrow,
-            params,
+            parameters.names,
             body,
             strict,
             source,
         );
-        function.rest = rest;
+        function.rest = parameters.rest;
+        function.length = parameters.length;
         self.functions[id] = Some(function);
         Ok(Expr::Function(id))
     }
@@ -989,13 +2134,23 @@ impl Parser<'_> {
         let constant = self.is_word("const");
         let var = self.is_word("var");
         self.advance();
+        if self.is_punct("[") || self.is_punct("{") {
+            let binding = if var {
+                Binding::Var
+            } else if constant {
+                Binding::Const
+            } else {
+                Binding::Let
+            };
+            return self.pattern_declarations(binding);
+        }
         if var {
             let mut declared = Vec::new();
             loop {
                 if self.is_punct("[") || self.is_punct("{") {
-                    return Err(
-                        self.unsupported("destructuring declarations are not supported yet")
-                    );
+                    return self.pattern_declarations(Binding::Var).map(|rest| {
+                        Stmt::Sequence(vec![Stmt::Var(std::mem::take(&mut declared)), rest])
+                    });
                 }
                 let (name, offset) = self.binding_name()?;
                 let init = if self.eat_punct("=") {
@@ -1015,7 +2170,14 @@ impl Parser<'_> {
         let mut declared = Vec::new();
         loop {
             if self.is_punct("[") || self.is_punct("{") {
-                return Err(self.unsupported("destructuring declarations are not supported yet"));
+                let binding = if constant {
+                    Binding::Const
+                } else {
+                    Binding::Let
+                };
+                let rest = self.pattern_declarations(binding)?;
+                declared.push(rest);
+                return Ok(Stmt::Sequence(declared));
             }
             let (name, offset) = self.binding_name()?;
             let init = if self.eat_punct("=") {
@@ -1221,6 +2383,11 @@ impl Parser<'_> {
     }
 
     fn for_rest(&mut self, labels: Vec<Arc<str>>) -> Result<Stmt, Error> {
+        if let Some(binding) = self.for_in_of_declaration() {
+            self.advance();
+            let pattern = self.binding_pattern()?;
+            return self.for_in_of(binding, pattern, labels);
+        }
         let init = if self.eat_punct(";") {
             Vec::new()
         } else {
@@ -1232,11 +2399,13 @@ impl Parser<'_> {
                     .map(|expression| vec![Stmt::Expr(expression)])
             };
             self.no_in = false;
-            let init = init?;
+            let mut init = init?;
             if self.is_word("of") || self.is_word("in") {
-                return Err(
-                    self.unsupported("`for...in` and `for...of` loops are not supported yet")
-                );
+                let (Some(Stmt::Expr(target)), None) = (init.pop(), init.pop()) else {
+                    return Err(self.syntax("Invalid left-hand side in for-loop"));
+                };
+                let pattern = self.literal_pattern(target)?;
+                return self.for_in_of(Binding::Assign, pattern, labels);
             }
             self.expect_punct(";")?;
             init
@@ -1315,6 +2484,8 @@ impl Parser<'_> {
         let mut members = Vec::new();
         let mut fields = Vec::new();
         let mut static_fields = Vec::new();
+        let mut field_temps = Vec::new();
+        let mut static_temps = Vec::new();
         while !self.eat_punct("}") {
             if self.eat_punct(";") {
                 continue;
@@ -1382,9 +2553,16 @@ impl Parser<'_> {
                     ));
                 }
                 let value = if self.eat_punct("=") {
+                    let outer_temps = std::mem::take(&mut self.context.temps);
                     let no_in = std::mem::replace(&mut self.no_in, false);
                     let value = self.assignment();
                     self.no_in = no_in;
+                    let temps = std::mem::replace(&mut self.context.temps, outer_temps);
+                    if is_static {
+                        static_temps.extend(temps);
+                    } else {
+                        field_temps.extend(temps);
+                    }
                     let value = value?;
                     self.name_function(&value, &key);
                     Some(value)
@@ -1517,24 +2695,27 @@ impl Parser<'_> {
                 );
             }
         }
-        let mut field_function = |fields: Vec<(Arc<str>, Option<Expr>, usize)>, home: Home| {
-            if fields.is_empty() {
-                return None;
-            }
-            let mut function = new_function(
-                Arc::from(""),
-                FunctionKind::Method,
-                Vec::new(),
-                field_body(fields),
-                true,
-                Arc::from(""),
-            );
-            function.home = Some(home);
-            self.functions.push(Some(function));
-            Some(self.functions.len() - 1)
-        };
-        let fields = field_function(fields, Home::Instance);
-        let static_fields = field_function(static_fields, Home::Static);
+        let mut field_function =
+            |fields: Vec<(Arc<str>, Option<Expr>, usize)>, temps: Vec<Arc<str>>, home: Home| {
+                if fields.is_empty() {
+                    return None;
+                }
+                let mut body = field_body(fields);
+                declare_temps(temps, &mut body);
+                let mut function = new_function(
+                    Arc::from(""),
+                    FunctionKind::Method,
+                    Vec::new(),
+                    body,
+                    true,
+                    Arc::from(""),
+                );
+                function.home = Some(home);
+                self.functions.push(Some(function));
+                Some(self.functions.len() - 1)
+            };
+        let fields = field_function(fields, field_temps, Home::Instance);
+        let static_fields = field_function(static_fields, static_temps, Home::Static);
         Ok(Expr::Class(Box::new(Class {
             name,
             extends,
@@ -1565,17 +2746,34 @@ impl Parser<'_> {
         let mut handler = None;
         if self.is_word("catch") {
             self.advance();
+            let mut prologue = Vec::new();
             if self.eat_punct("(") {
                 if self.is_punct("[") || self.is_punct("{") {
-                    return Err(
-                        self.unsupported("destructuring a caught value is not supported yet")
-                    );
+                    let offset = self.offset();
+                    let pattern = self.binding_pattern()?;
+                    let hidden = self.hidden_name("e");
+                    param = Some(Ident::new(Arc::clone(&hidden), offset));
+                    // V8 names the value `.catch` when it cannot read its
+                    // properties, and shows it when it cannot iterate it.
+                    let source = Source::unnamed(".catch", Some(".catch"), IterKind::Value);
+                    let mut steps = Vec::new();
+                    self.destructure(
+                        pattern,
+                        name_at(&hidden, offset),
+                        &source,
+                        offset,
+                        &mut steps,
+                    )?;
+                    prologue = self.bind_statements(steps, Binding::Let);
+                } else {
+                    let (name, offset) = self.binding_name()?;
+                    param = Some(Ident::new(name, offset));
                 }
-                let (name, offset) = self.binding_name()?;
-                param = Some(Ident::new(name, offset));
                 self.expect_punct(")")?;
             }
-            handler = Some(self.block_body()?);
+            let mut body = self.block_body()?;
+            body.splice(0..0, prologue);
+            handler = Some(body);
         }
         let finalizer = if self.is_word("finally") {
             self.advance();
@@ -1730,6 +2928,19 @@ impl Parser<'_> {
             return Ok(expression);
         };
         let punct = *punct;
+        if punct == "="
+            && matches!(
+                expression,
+                Expr::Array(_)
+                    | Expr::Object(_)
+                    | Expr::Intrinsic {
+                        op: Intrinsic::Spread(_),
+                        ..
+                    }
+            )
+        {
+            return self.destructuring_assignment(expression);
+        }
         if matches!(expression, Expr::SuperMember { .. })
             && (assignment_operator(punct).is_some() || logical_assignment(punct).is_some())
         {
@@ -2120,7 +3331,7 @@ impl Parser<'_> {
                 Vec::new()
             };
             let text = Arc::from(callee_text(&callee));
-            Ok(Expr::New {
+            self.spread_call(Expr::New {
                 callee: Box::new(callee),
                 args,
                 text,
@@ -2250,6 +3461,15 @@ impl Parser<'_> {
                         optional: chained,
                     },
                 };
+                let call = std::mem::replace(expression, Expr::Literal(Value::Undefined));
+                if *optional
+                    && matches!(&call, Expr::CallValue { args, .. } | Expr::CallMethod { args, .. } if has_spread(args))
+                {
+                    return Err(self.unsupported(
+                        "spread arguments in an optional chain are not supported yet",
+                    ));
+                }
+                *expression = self.spread_call(call)?;
                 continue;
             } else if matches!(self.token(), Token::Template { head: true, .. }) {
                 if *optional {
@@ -2280,10 +3500,11 @@ impl Parser<'_> {
     fn arguments(&mut self) -> Result<Vec<Expr>, Error> {
         let mut args = Vec::new();
         while !self.eat_punct(")") {
-            if self.is_punct("...") {
-                return Err(self.unsupported("spread arguments are not supported yet"));
+            if self.eat_punct("...") {
+                args.push(Expr::Spread(Box::new(self.assignment()?)));
+            } else {
+                args.push(self.assignment()?);
             }
-            args.push(self.assignment()?);
             if !self.eat_punct(",") {
                 self.expect_punct(")")?;
                 break;
@@ -2336,14 +3557,18 @@ impl Parser<'_> {
             if self.is_punct(",") {
                 return Err(self.unsupported("holes in array literals are not supported"));
             }
-            if self.is_punct("...") {
-                return Err(self.unsupported("spread elements are not supported yet"));
+            if self.eat_punct("...") {
+                elements.push(Expr::Spread(Box::new(self.assignment()?)));
+            } else {
+                elements.push(self.assignment()?);
             }
-            elements.push(self.assignment()?);
             if !self.eat_punct(",") {
                 self.expect_punct("]")?;
                 break;
             }
+        }
+        if has_spread(&elements) {
+            return Ok(spread_list(elements, IterKind::Text));
         }
         Ok(Expr::Array(elements))
     }
@@ -2354,8 +3579,18 @@ impl Parser<'_> {
         let mut has_proto = false;
         while !self.eat_punct("}") {
             let offset = self.offset();
-            if self.is_punct("...") {
-                return Err(self.unsupported("spread properties are not supported yet"));
+            if self.eat_punct("...") {
+                let value = self.assignment()?;
+                properties.push(PropDef {
+                    key: Key::Static(Arc::from("")),
+                    kind: PropKind::Spread,
+                    value,
+                });
+                if !self.eat_punct(",") {
+                    self.expect_punct("}")?;
+                    break;
+                }
+                continue;
             }
             if self.is_punct("*") {
                 return Err(self.unsupported("generator methods are not supported"));
@@ -2468,13 +3703,24 @@ impl Parser<'_> {
                 if RESERVED.contains(&&**name) {
                     return Err(self.syntax(format!("Unexpected token '{}'", self.describe_raw())));
                 }
-                // Shorthand `{name}` reads the variable `name`.
-                let value = self.identifier_expression(name, offset);
-                properties.push(PropDef {
-                    key,
-                    kind: PropKind::Data,
-                    value,
-                });
+                if self.eat_punct("=") {
+                    // `{name = value}` is only valid as a pattern.
+                    let value = self.assignment()?;
+                    self.name_function(&value, name);
+                    properties.push(PropDef {
+                        key,
+                        kind: PropKind::CoverInit,
+                        value,
+                    });
+                } else {
+                    // Shorthand `{name}` reads the variable `name`.
+                    let value = self.identifier_expression(name, offset);
+                    properties.push(PropDef {
+                        key,
+                        kind: PropKind::Data,
+                        value,
+                    });
+                }
             } else {
                 return Err(self.syntax(format!("expected `:`, found {}", self.describe())));
             }
@@ -2638,10 +3884,17 @@ impl Parser<'_> {
     fn super_expression(&mut self, offset: usize) -> Result<Expr, Error> {
         self.advance();
         if self.eat_punct("(") {
-            let args = self.arguments()?;
+            let mut args = self.arguments()?;
+            let mut spread = None;
+            if has_spread(&args) {
+                spread = Some(Box::new(spread_list(
+                    std::mem::take(&mut args),
+                    IterKind::Call,
+                )));
+            }
             return Ok(Expr::SuperCall {
                 args,
-                spread: None,
+                spread,
                 this: Box::new(this_at(offset)),
                 new_target: Ident::new(Arc::from(NEW_TARGET), offset),
                 fields: Box::new(Expr::Name(Ident::new(Arc::from(FIELDS_BINDING), offset))),
@@ -2674,7 +3927,13 @@ impl Parser<'_> {
             ));
         };
         let call = if self.eat_punct("(") {
-            Some((self.arguments()?, Arc::from(text)))
+            let args = self.arguments()?;
+            if has_spread(&args) {
+                return Err(
+                    self.unsupported("spread arguments in a `super` call are not supported yet")
+                );
+            }
+            Some((args, Arc::from(text)))
         } else {
             None
         };

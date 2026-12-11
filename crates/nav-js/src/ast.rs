@@ -119,6 +119,9 @@ pub(crate) struct Function {
     pub(crate) home: Option<Home>,
     /// For a derived constructor, the slot that receives `new.target`.
     pub(crate) new_target_local: Option<LocalId>,
+    /// `length`, when parameters with defaults or the rest one make it
+    /// shorter than the parameters.
+    pub(crate) length: Option<usize>,
 }
 
 /// A class: its constructor, its methods and accessors, and the functions
@@ -310,6 +313,13 @@ pub(crate) enum Expr {
         text: Arc<str>,
     },
     Class(Box<Class>),
+    Intrinsic {
+        op: Intrinsic,
+        args: Vec<Expr>,
+    },
+    /// `...value` among arguments or elements, until the parser rewrites
+    /// the call or the literal.
+    Spread(Box<Expr>),
     /// `super(args)`, in a derived constructor; `spread` is an array whose
     /// elements follow `args`. Binds `this`, then runs the instance fields.
     SuperCall {
@@ -458,6 +468,65 @@ pub(crate) enum PropKind {
     Setter,
     /// `__proto__: value` sets the prototype.
     Proto,
+    /// `...value`: copies the own enumerable properties of `value`.
+    Spread,
+    /// `name = value` in a literal that is a destructuring pattern; an
+    /// error anywhere else.
+    CoverInit,
+}
+
+/// How a failed iteration is reported: V8 words it after where it fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IterKind {
+    /// `for...of`, `[...x]`, an array pattern of a declaration: the
+    /// source text of the value.
+    Text,
+    /// `f(...x)` and `new F(...x)`.
+    Call,
+    /// An array pattern of a parameter or an assignment: the value.
+    Value,
+    /// An array pattern under a property of an object pattern: the text of
+    /// the outermost value.
+    Property,
+}
+
+/// An operation the parser writes when it turns destructuring, spread and
+/// `for...of` into simpler code; its operands are the expression's `args`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Intrinsic {
+    /// The values an iterable gives, as an array: an array itself when
+    /// `live` (a loop sees it change), else a copy; the code points of a
+    /// string.
+    Iterate {
+        live: bool,
+        kind: IterKind,
+        text: Arc<str>,
+    },
+    /// Its operand, unless `null` or `undefined`, which an object pattern
+    /// cannot destructure: `key` is the pattern's first written key, `text`
+    /// the source of the value, `nested` for a pattern inside another.
+    RequireObject {
+        key: Option<Arc<str>>,
+        text: Option<Arc<str>>,
+        nested: bool,
+    },
+    /// A new object with the own enumerable properties of the first
+    /// operand, except the keys the others give.
+    ObjectRest,
+    /// The elements of an array from this index on.
+    ArrayRest(usize),
+    /// The keys `for...in` visits.
+    ForInKeys,
+    /// Whether a key `for...in` is about to visit is still there.
+    ForInHas,
+    /// An array of the operands, the marked ones being arrays whose
+    /// elements are spread.
+    Spread(Box<[bool]>),
+    /// Calls the first operand with the second as `this` and the elements
+    /// of the third as arguments.
+    Apply(Arc<str>),
+    /// `new` on the first operand with the elements of the second.
+    Construct(Arc<str>),
 }
 
 /// The key of a property access.

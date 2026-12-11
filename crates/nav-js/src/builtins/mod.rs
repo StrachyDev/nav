@@ -21,6 +21,7 @@ mod array;
 mod console;
 mod error;
 mod function;
+pub(crate) mod intrinsic;
 mod json;
 mod math;
 mod number;
@@ -587,6 +588,15 @@ pub(crate) trait Invoke {
 
     /// Leaves a level entered with [`Invoke::nest`].
     fn unnest(&mut self);
+
+    /// `new callee(...args)`; `text` names it in the error thrown when it
+    /// is not a constructor.
+    fn construct(
+        &mut self,
+        callee: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error>;
 }
 
 /// Bytes or elements of work for one step of the limit.

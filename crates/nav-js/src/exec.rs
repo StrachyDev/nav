@@ -172,6 +172,15 @@ impl Invoke for Machine<'_> {
     fn unnest(&mut self) {
         self.nesting -= 1;
     }
+
+    fn construct(
+        &mut self,
+        callee: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        Machine::construct(self, callee.clone(), args, callee, text)
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -630,6 +639,7 @@ impl<'a> Machine<'a> {
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
             ExprKind::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
+            ExprKind::Intrinsic { op, args } => self.intrinsic(op, args, frame)?,
             ExprKind::Class(_)
             | ExprKind::SuperCall { .. }
             | ExprKind::SuperMember { .. }
@@ -660,6 +670,11 @@ impl<'a> Machine<'a> {
                 }
                 let object = heap::new_object(Vec::new())?;
                 for ((key, kind), operand) in keys.iter().zip(kinds).zip(values) {
+                    if *kind == PropKind::Spread {
+                        let source = self.eval(operand, frame)?;
+                        builtins::intrinsic::copy_properties(self, &object, &source, &[])?;
+                        continue;
+                    }
                     let key = heap::property_key(&self.key_value(key, frame)?)?;
                     let value = self.eval(operand, frame)?;
                     heap::define_literal(&object, &key, *kind, value)?;
@@ -1168,6 +1183,21 @@ impl<'a> Machine<'a> {
         }
         self.counters.dynamic += 1;
         self.construct(callee.clone(), values, callee, text)
+    }
+
+    #[inline(never)]
+    fn intrinsic(
+        &mut self,
+        op: &crate::ast::Intrinsic,
+        args: &[Expr],
+        frame: &mut Frame<'a>,
+    ) -> Result<JsValue, Error> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        builtins::intrinsic::run(op, self, values)
     }
 
     /// Classes and what their bodies use, kept out of

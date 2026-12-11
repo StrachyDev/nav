@@ -788,6 +788,16 @@ impl Resolver<'_> {
                 self.expr(this)?;
                 self.expr(class)
             }
+            Expr::Intrinsic { args, .. } => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
+            Expr::Spread(_) => Err(Error::new(
+                ErrorKind::Internal,
+                "a spread was not rewritten",
+            )),
             Expr::InitFields { fields, this } => {
                 self.expr(fields)?;
                 self.expr(this)
@@ -885,6 +895,12 @@ impl Resolver<'_> {
             }
             Expr::Object(properties) => {
                 for property in properties {
+                    if property.kind == crate::ast::PropKind::CoverInit {
+                        return Err(Error::new(
+                            ErrorKind::Syntax,
+                            "Invalid shorthand property initializer",
+                        ));
+                    }
                     self.key(&mut property.key)?;
                     self.expr(&mut property.value)?;
                 }

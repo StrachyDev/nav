@@ -883,6 +883,57 @@ pub(crate) fn class_own_names(function: &ObjectRef) -> Option<Vec<Arc<str>>> {
     Some(names)
 }
 
+/// The keys `for...in` visits: the enumerable string keys of `value` and
+/// of its prototypes, each once; an own property hides those of the
+/// prototypes even when it is not enumerable.
+pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
+    let mut current = match value {
+        JsValue::Undefined | JsValue::Null | JsValue::Number(_) | JsValue::Boolean(_) => {
+            return Ok(Vec::new());
+        }
+        JsValue::String(text) => {
+            return Ok((0..text.encode_utf16().count())
+                .map(|index| Arc::from(index.to_string()))
+                .collect());
+        }
+        JsValue::Object(_) | JsValue::Function(_) => value.clone(),
+    };
+    let mut keys = Vec::new();
+    let mut seen: std::collections::HashSet<Arc<str>> = std::collections::HashSet::new();
+    for _ in 0..MAX_PROTO_CHAIN {
+        let object = match &current {
+            JsValue::Object(object) | JsValue::Function(object) => object.clone(),
+            _ => return Ok(keys),
+        };
+        {
+            let inner = object.0.borrow();
+            if inner.class == Class::Array {
+                if inner.holey {
+                    return Err(holes_unsupported());
+                }
+                for index in 0..inner.elements.len() {
+                    let key: Arc<str> = Arc::from(index.to_string());
+                    if seen.insert(Arc::clone(&key)) {
+                        keys.push(key);
+                    }
+                }
+            }
+            if inner.class == Class::Function {
+                for name in ["length", "name", "prototype"] {
+                    seen.insert(Arc::from(name));
+                }
+            }
+            for property in &inner.properties {
+                if seen.insert(Arc::clone(&property.key)) && property.enumerable {
+                    keys.push(Arc::clone(&property.key));
+                }
+            }
+        }
+        current = prototype_of(&current)?;
+    }
+    Err(chain_too_long())
+}
+
 /// Whether an object has an own property `key`.
 pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Error> {
     let name = key.name();
@@ -1288,6 +1339,12 @@ pub(crate) fn define_method(
     use crate::ast::PropKind;
     let key = PropertyKey::from_name(Arc::from(key));
     let definition = match kind {
+        PropKind::Spread | PropKind::CoverInit => {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "a spread among class members",
+            ));
+        }
         PropKind::Getter => Definition::Accessor {
             get: Some(function),
             set: None,
@@ -2616,6 +2673,10 @@ pub(crate) fn define_literal(
             }
             Ok(())
         }
+        PropKind::Spread | PropKind::CoverInit => Err(Error::new(
+            ErrorKind::Internal,
+            "a spread defined as a property",
+        )),
     }
 }
 

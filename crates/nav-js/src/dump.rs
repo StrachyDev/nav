@@ -407,6 +407,8 @@ impl Printer<'_> {
                             crate::ast::PropKind::Getter => "get ",
                             crate::ast::PropKind::Setter => "set ",
                             crate::ast::PropKind::Proto => "proto ",
+                            crate::ast::PropKind::Spread => "...",
+                            crate::ast::PropKind::CoverInit => "cover ",
                         };
                         format!("{prefix}{}: {}", self.key(key), self.expr(value))
                     })
@@ -516,6 +518,10 @@ impl Printer<'_> {
                     }
                     None => member,
                 }
+            }
+            ExprKind::Intrinsic { op, args } => {
+                let args: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
+                format!("intrinsic {op:?}({})", args.join(", "))
             }
             ExprKind::InitFields { fields, this } => {
                 format!("init fields({}, {})", self.expr(fields), self.expr(this))

@@ -83,6 +83,7 @@ impl Spec {
                         | ExprKind::CallMethod { .. }
                         | ExprKind::New { .. }
                         | ExprKind::Class(_)
+                        | ExprKind::Intrinsic { .. }
                         | ExprKind::SuperCall { .. }
                         | ExprKind::SuperMember { .. }
                         | ExprKind::InitFields { .. }
@@ -441,6 +442,10 @@ pub(crate) enum ExprKind {
         text: Arc<str>,
     },
     Class(Box<ClassIr>),
+    Intrinsic {
+        op: ast::Intrinsic,
+        args: Vec<Expr>,
+    },
     /// `super(args)`: constructs the parent with `new.target`, binds the
     /// cell of `this` in slot `this`, then runs the instance fields.
     SuperCall {
@@ -604,6 +609,11 @@ impl Expr {
                     for arg in args {
                         f(arg);
                     }
+                }
+            }
+            ExprKind::Intrinsic { args, .. } => {
+                for arg in args {
+                    f(arg);
                 }
             }
             ExprKind::InitFields { fields, this } => {
@@ -775,6 +785,11 @@ impl Expr {
                     }
                 }
             }
+            ExprKind::Intrinsic { args, .. } => {
+                for arg in args {
+                    f(arg);
+                }
+            }
             ExprKind::InitFields { fields, this } => {
                 f(fields);
                 f(this);
@@ -868,6 +883,7 @@ impl Expr {
                 | ExprKind::Delete { .. }
                 | ExprKind::New { .. }
                 | ExprKind::Class(_)
+                | ExprKind::Intrinsic { .. }
                 | ExprKind::SuperCall { .. }
                 | ExprKind::SuperMember { .. }
                 | ExprKind::InitFields { .. }
@@ -1084,8 +1100,12 @@ pub(crate) fn function_metas(script: &Script) -> Vec<Arc<FunctionMeta>> {
         .map(|function| {
             Arc::new(FunctionMeta {
                 name: Arc::clone(&function.name),
-                length: u32::try_from(function.params - usize::from(function.rest))
-                    .unwrap_or(u32::MAX),
+                length: u32::try_from(
+                    function
+                        .length
+                        .unwrap_or(function.params - usize::from(function.rest)),
+                )
+                .unwrap_or(u32::MAX),
                 source: Arc::clone(&function.source),
                 kind: function.kind,
             })
@@ -1638,6 +1658,18 @@ impl Lowerer<'_> {
                 }
             }
             ast::Expr::Class(class) => self.class(class)?,
+            ast::Expr::Intrinsic { op, args } => {
+                let args = self.args(args)?;
+                let types: Vec<TypeSet> = args.iter().map(|arg| arg.ty).collect();
+                Expr {
+                    ty: types::reachable(&types, crate::infer::intrinsic_result(op)),
+                    kind: ExprKind::Intrinsic {
+                        op: op.clone(),
+                        args,
+                    },
+                }
+            }
+            ast::Expr::Spread(_) => return Err(internal("a spread was not rewritten")),
             ast::Expr::SuperCall {
                 args,
                 spread,

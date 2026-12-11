@@ -125,6 +125,15 @@ impl Invoke for Machine<'_> {
     fn unnest(&mut self) {
         self.nesting -= 1;
     }
+
+    fn construct(
+        &mut self,
+        callee: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        Machine::construct(self, callee.clone(), args, callee, text)
+    }
 }
 
 impl Machine<'_> {
@@ -498,6 +507,8 @@ impl Machine<'_> {
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
             Expr::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
+            Expr::Intrinsic { op, args } => self.intrinsic(op, args, frame)?,
+            Expr::Spread(_) => return Err(internal("a spread was not rewritten")),
             Expr::Class(_)
             | Expr::SuperCall { .. }
             | Expr::SuperMember { .. }
@@ -581,6 +592,11 @@ impl Machine<'_> {
                 }
                 let object = heap::new_object(Vec::new())?;
                 for property in properties {
+                    if property.kind == PropKind::Spread {
+                        let source = self.eval(&property.value, frame)?;
+                        builtins::intrinsic::copy_properties(self, &object, &source, &[])?;
+                        continue;
+                    }
                     let key = heap::property_key(&self.key_value(&property.key, frame)?)?;
                     let value = self.eval(&property.value, frame)?;
                     heap::define_literal(&object, &key, property.kind, value)?;
@@ -925,6 +941,21 @@ impl Machine<'_> {
         }
         self.counters.dynamic += 1;
         self.construct(callee.clone(), values, callee, text)
+    }
+
+    #[inline(never)]
+    fn intrinsic(
+        &mut self,
+        op: &crate::ast::Intrinsic,
+        args: &[Expr],
+        frame: &mut Frame,
+    ) -> Result<JsValue, Error> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        builtins::intrinsic::run(op, self, values)
     }
 
     /// Classes and what their bodies use, kept out of

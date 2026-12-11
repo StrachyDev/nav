@@ -27,7 +27,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::ast::{Expr, FuncId, FunctionKind, Key, SCRIPT, Script, Stmt, Var, completes};
+use crate::ast::{
+    Expr, FuncId, FunctionKind, Intrinsic, Key, SCRIPT, Script, Stmt, Var, completes,
+};
 use crate::types::{self, TypeSet};
 
 pub(crate) type SpecId = usize;
@@ -114,6 +116,21 @@ fn initial_locals(script: &Script, key: &SpecKey) -> Vec<TypeSet> {
         locals[local] = TypeSet::FUNCTION;
     }
     locals
+}
+
+/// The type of what an intrinsic gives.
+pub(crate) fn intrinsic_result(op: &Intrinsic) -> TypeSet {
+    match op {
+        Intrinsic::Iterate { .. }
+        | Intrinsic::ObjectRest
+        | Intrinsic::ArrayRest(_)
+        | Intrinsic::ForInKeys
+        | Intrinsic::Spread(_) => TypeSet::OBJECT,
+        Intrinsic::ForInHas => TypeSet::BOOLEAN,
+        Intrinsic::RequireObject { .. } => TypeSet::ANY,
+        Intrinsic::Apply(_) => TypeSet::ANY,
+        Intrinsic::Construct(_) => TypeSet::OBJECT.union(TypeSet::FUNCTION),
+    }
 }
 
 pub(crate) fn analyze(script: &Script) -> Analysis {
@@ -449,6 +466,11 @@ impl Typer<'_> {
                 }
                 types::reachable(&operands, TypeSet::ANY)
             }
+            Expr::Intrinsic { op, args } => {
+                let args: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+                types::reachable(&args, intrinsic_result(op))
+            }
+            Expr::Spread(_) => TypeSet::ANY,
             Expr::InitFields { fields, .. } => {
                 let fields = self.expr(fields);
                 types::reachable(&[fields], TypeSet::UNDEFINED)

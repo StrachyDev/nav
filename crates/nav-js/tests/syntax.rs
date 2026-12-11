@@ -281,3 +281,17 @@ fn classes_match_javascript() {
 fn random_class_programs_match_javascript() {
     check_table(include_str!("data/class-programs.tsv"), 200);
 }
+
+/// Destructuring, spread, rest, default parameters, `for...of` and
+/// `for...in`; `tests/data/gen-destructuring.js` generates the table.
+#[test]
+fn destructuring_matches_javascript() {
+    check_table(include_str!("data/destructuring.tsv"), 250);
+}
+
+/// Random destructuring, spread and loops over iterables;
+/// `tests/data/gen-destructuring-programs.js` generates the table.
+#[test]
+fn random_destructuring_programs_match_javascript() {
+    check_table(include_str!("data/destructuring-programs.tsv"), 200);
+}

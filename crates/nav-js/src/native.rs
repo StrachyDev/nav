@@ -497,6 +497,7 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Delete { .. }
         | ExprKind::New { .. }
         | ExprKind::Class(_)
+        | ExprKind::Intrinsic { .. }
         | ExprKind::SuperCall { .. }
         | ExprKind::SuperMember { .. }
         | ExprKind::InitFields { .. }

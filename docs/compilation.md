@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste ; reste : déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés), lever la limite des `toString` du script | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -1213,6 +1213,61 @@ Vérification : 231 cas calculés par Node.js (`tests/data/gen-classes.js`) ;
 Node.js ; tests de fuite (cycles entre classe et prototype, exceptions avant
 `super()` et dans un champ, erreurs de sous-classe non attrapées).
 
+### M6j — déstructuration, étalement, paramètres par défaut, `for…of` (étape 4f)
+
+L'analyseur réécrit ces constructions en code que le reste du compilateur
+connaît déjà, avec des variables cachées (`%t…`, déclarées par `var` en tête
+de la fonction) et une seule nouvelle sorte de nœud, `Intrinsic`, une
+opération du moteur partagée par les deux interprètes : itérer une valeur,
+refuser `null` dans un motif objet, copier les propriétés restantes, lister
+les clés de `for…in`, construire une liste d'arguments, appeler avec une
+liste. Le résolveur, l'inférence et les interprètes ne voient donc presque
+rien de neuf.
+
+- motifs de tableau et d'objet dans `let`, `const`, `var`, les paramètres,
+  `catch`, les têtes de `for…of` et `for…in`, et les affectations
+  (`[a, b] = [b, a]`, lues d'abord comme littéraux puis reprises comme
+  motifs) : trous, valeurs par défaut (évaluées une fois, seulement pour
+  `undefined`), éléments et propriétés de reste, clés calculées, motifs
+  imbriqués, dans l'ordre d'évaluation de JavaScript ;
+- un tableau s'itère par index tant que sa longueur le permet, comme son
+  itérateur : une boucle voit les éléments ajoutés pendant qu'elle tourne ;
+  une chaîne donne ses points de code ;
+- étalement dans les littéraux de tableau et d'objet, les appels, `new` et
+  `super(...)` ; les messages de V8, qui changent selon l'endroit
+  (« x is not iterable », « Spread syntax requires… », `.for`, `.catch`) ;
+- paramètres par défaut et paramètres en motif ; `length` comme en
+  JavaScript ;
+- `for…of` et `for…in` deviennent une boucle `for` sur une liste ; `for…in`
+  visite les clés énumérables de l'objet puis de ses prototypes, une seule
+  fois, masquées par une propriété propre même non énumérable, et saute une
+  clé supprimée avant son tour.
+
+Refusé plutôt qu'approché : JavaScript donne aux paramètres par défaut une
+portée à part ; le moteur les évalue au début du corps. Les seuls programmes
+où cela se voit sont refusés : une valeur par défaut qui lit un paramètre
+suivant, son propre paramètre ou une variable du corps, et un corps qui
+redéclare un paramètre par `var` ou `function`. Aussi refusés : une tête de
+`for` dont la valeur lit la variable de la boucle, l'étalement dans une
+chaîne optionnelle ou dans un appel `super.m(...)`, et, comme avant, les trous
+des littéraux de tableau et `arguments`. Itérer une `Map` ou un `Set` attend
+la fusion de leur travail.
+
+Vérification : 256 cas calculés par Node.js
+(`tests/data/gen-destructuring.js`) ; 200 programmes aléatoires dans le dépôt
+(`gen-destructuring-programs.js`) et 3 000 de plus hors du dépôt, identiques
+à Node.js ; tests de fuite (cycles à travers les restes, l'étalement et les
+boucles, échec au milieu d'une déstructuration).
+
+Écart connu, documenté plutôt que caché : quand une déstructuration
+imbriquée échoue, V8 rédige son message d'après la façon dont son
+« imprimeur d'appels » réécrit le code source, avec des heuristiques propres
+(`let [a] = 5` donne « 5 is not iterable », la même valeur par défaut dans un
+motif imbriqué « number 5 is not iterable (…) »). Le moteur reproduit les
+formes courantes, que le tableau vérifie mot pour mot ; pour les autres, le
+type de l'erreur est le même mais le texte peut différer. Les programmes
+aléatoires comparent donc le type des erreurs attrapées.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1250,7 +1305,8 @@ Node.js ; tests de fuite (cycles entre classe et prototype, exceptions avant
 | 2026-12-11 | `6ce256a` | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
 | 2026-12-11 | `1d43c58` | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
 | 2026-12-11 | `8c19387` | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
-| 2026-12-11 | — | M6i (4e) | Classes, `extends`, `super`, champs, membres statiques, paramètres de reste, `new.target` transmis | 231 cas et 3 200 hiérarchies aléatoires identiques à Node.js |
+| 2026-12-11 | `30579b6` | M6i (4e) | Classes, `extends`, `super`, champs, membres statiques, paramètres de reste, `new.target` transmis | 231 cas et 3 200 hiérarchies aléatoires identiques à Node.js |
+| 2026-12-12 | — | M6j (4f) | Déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` | 256 cas et 3 200 programmes aléatoires identiques à Node.js (types d'erreurs) |
 
 ## 8. Questions ouvertes
 
