@@ -103,15 +103,23 @@ nav/
 │   │   ├── src/styles.rs
 │   │   ├── src/tree.rs
 │   │   └── tests/cli.rs
-│   └── nav-viewer/
+│   ├── nav-viewer/
+│   │   ├── src/main.rs
+│   │   ├── src/app.rs
+│   │   ├── src/address_bar.rs
+│   │   ├── src/chrome.rs
+│   │   ├── src/frame.rs
+│   │   ├── src/history.rs
+│   │   ├── src/pages.rs
+│   │   └── src/snapshot.rs
+│   └── nav-js/
+│       ├── src/lib.rs
 │       ├── src/main.rs
-│       ├── src/app.rs
-│       ├── src/address_bar.rs
-│       ├── src/chrome.rs
-│       ├── src/frame.rs
-│       ├── src/history.rs
-│       ├── src/pages.rs
-│       └── src/snapshot.rs
+│       ├── src/{lexer,parser,ast}.rs
+│       ├── src/{types,infer,ir,reuse}.rs
+│       ├── src/{value,number,runtime,reference,exec}.rs
+│       ├── src/{dump,bench}.rs
+│       └── tests/{compile,conversions,differential}.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -275,6 +283,37 @@ compatibilité, nombre d'erreurs de parsing, nombre de feuilles de style auteur)
 l'arbre DOM indenté, les styles calculés de chaque élément, puis l'arbre de
 disposition (viewport fixe de 800 px). Les messages de parsing récupérables
 sont écrits sur la sortie d'erreur.
+
+### `nav-js`
+
+Compilateur JavaScript expérimental (étapes M6a et M6b de
+[`compilation.md`](compilation.md)), isolé du moteur : aucune crate ne dépend
+de lui et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
+JavaScript dans les pages.
+
+C'est la seule crate du workspace où du code `unsafe` est possible : elle
+remplace `unsafe_code = "forbid"` par `deny`, et seul `src/native.rs`
+l'autorise, pour exécuter le code machine généré par Cranelift.
+
+- `lexer`, `parser` : sous-ensemble volontairement restreint (valeurs
+  primitives, `let`/`const`, `if`, `while`, `for`, fonctions de premier niveau
+  et appels directs). Les noms sont résolus pendant le parsing ; tout ce qui
+  sort du sous-ensemble est refusé avec `ErrorKind::Unsupported`, jamais
+  approché ;
+- `infer` : inférence de types par signature d'appel, jusqu'à un point fixe ;
+  une spécialisation par combinaison de types d'arguments, au plus 8 par
+  fonction, puis une version générique ;
+- `ir` : IR typé, opérations typées et conversions implicites rendues
+  explicites, opérations dynamiques pour les unions ;
+- `reuse` : réutilisation des spécialisations chaîne décrite dans
+  [`dream.md`](dream.md) ;
+- `reference`, `exec` : interprète de référence non typé et interprète de
+  l'IR, qui vérifie chaque type promis par l'inférence ;
+- `native` : code machine Cranelift pour les spécialisations dont toutes les
+  valeurs sont des nombres, des booléens, `undefined` ou `null` ; les autres
+  restent interprétées ;
+- `bench`, binaire `nav-js` : `dump`, `run` et `bench`, qui compare
+  l'interprète de référence, l'interprète typé et le code natif.
 
 ### `nav-net`
 
@@ -511,11 +550,13 @@ nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
 nav-html ──▶ html5ever
 nav-engine ──▶ image
 nav-viewer ──▶ winit, softbuffer, arboard
+nav-js ──▶ cranelift-{codegen,frontend,jit,module,native} (isolé : aucune crate du moteur ne l'utilise)
 ```
 
 `html5ever`, `cssparser`, `image`, `fontdue`, `url`, `encoding_rs`, `ureq`,
 `rustls`, `winit`, `softbuffer` et `arboard` sont les dépendances externes
-directes de production. Le `Cargo.lock` est versionné, car
+directes de production. Les crates `cranelift-*` le sont aussi, mais seulement
+pour `nav-js`, que le moteur n'utilise pas. Le `Cargo.lock` est versionné, car
 le projet produit une application.
 
 ## Dépendances externes
@@ -533,6 +574,7 @@ le projet produit une application.
 | `winit` | Fenêtrage multiplateforme | Intégré dans `nav-viewer` |
 | `softbuffer` | Présentation logicielle dans une fenêtre | Intégré dans `nav-viewer` |
 | `arboard` | Presse-papiers texte | Intégré dans `nav-viewer`, sans la fonction image (`default-features = false`) |
+| `cranelift-*` | Génération de code machine à la volée | Intégré dans `nav-js` (M6b) ; préféré à LLVM pour sa vitesse de compilation et à WebAssembly/wasmtime pour éviter une cage et une dépendance plus lourdes |
 | `selectors` | Sélecteurs CSS | Non utilisé : les sélecteurs du sous-ensemble sont implémentés dans `nav-css` |
 | `wgpu` | Rendu GPU | Différé ; le rendu viendra après la disposition et la display list |
 | `markup5ever_rcdom` | DOM de test de html5ever | À éviter en production : structure explicitement non supportée |
@@ -874,7 +916,10 @@ base sont désormais partagées.
    transmises via `Arc` à la périphérie.
 6. Le moteur est mono-thread au départ. La parallélisation ne sera ajoutée
    qu'après mesure et sans `unsafe`.
-7. `unsafe_code = "forbid"` dans tous les crates du workspace.
+7. `unsafe_code = "forbid"` dans tous les crates du workspace, sauf `nav-js`
+   (compilateur JavaScript expérimental, isolé du moteur) : `deny` dans la
+   crate, et autorisé seulement dans `src/native.rs` pour exécuter le code
+   machine généré par Cranelift.
 8. Les chaînes de texte sont possédées par les nœuds dans un premier temps.
    Le partage de chaînes sera une optimisation mesurée, pas un choix par défaut.
 
@@ -1012,6 +1057,8 @@ cache prématuré.
 - toolchain stable décrite dans `rust-toolchain.toml` ;
 - `rustfmt.toml` avec l'édition 2024 ;
 - lints workspace : `unsafe_code = "forbid"`, Clippy `all` en avertissement ;
+  `nav-js` a sa propre table, identique avec `unsafe_code = "deny"` et
+  `clippy::undocumented_unsafe_blocks` ;
 - script `scripts/check.sh` : formatage, Clippy avec `-D warnings`, tests et
   build release sur Linux ;
 - `cargo bench -p nav-engine` pour la baseline de performance ;

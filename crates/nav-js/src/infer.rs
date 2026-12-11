@@ -1,0 +1,306 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Type inference by call signature.
+//!
+//! Every function is analysed once per combination of argument types it is
+//! called with: that combination is a specialisation. Analysing the top-level
+//! script discovers the first calls; analysing each specialisation discovers
+//! more. Types only grow, and there are finitely many, so a worklist reaches a
+//! fixed point:
+//!
+//! - inside a specialisation, the body is typed again until the types of its
+//!   variables stop changing, which covers a variable whose type changes in a
+//!   loop;
+//! - when the return type of a specialisation grows, the specialisations that
+//!   call it are typed again.
+//!
+//! Variables are typed flow-insensitively: a variable has one type, the union
+//! of everything assigned to it.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::ast::{Expr, FuncId, SCRIPT, Script, Stmt, completes};
+use crate::types::{self, TypeSet};
+
+pub(crate) type SpecId = usize;
+
+/// Most specialisations kept per function. Further argument combinations
+/// share one generic version whose parameters accept any type.
+const MAX_SPECIALIZATIONS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SpecKey {
+    pub(crate) func: FuncId,
+    pub(crate) params: Box<[TypeSet]>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SpecInfo {
+    pub(crate) key: SpecKey,
+    pub(crate) locals: Vec<TypeSet>,
+    pub(crate) ret: TypeSet,
+    callers: Vec<SpecId>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Analysis {
+    /// Specialisations in creation order; the script is the first.
+    pub(crate) specs: Vec<SpecInfo>,
+    /// The specialisation used for each call signature met, including the
+    /// signatures sent to a generic version.
+    routes: HashMap<SpecKey, SpecId>,
+    counts: Vec<usize>,
+    queue: VecDeque<SpecId>,
+    queued: Vec<bool>,
+}
+
+/// The signature of a call: missing arguments are `undefined` and extra
+/// arguments are not part of it.
+pub(crate) fn call_key(script: &Script, callee: FuncId, args: &[TypeSet]) -> SpecKey {
+    let params = (0..script.functions[callee].params)
+        .map(|index| args.get(index).copied().unwrap_or(TypeSet::UNDEFINED))
+        .collect();
+    SpecKey {
+        func: callee,
+        params,
+    }
+}
+
+pub(crate) fn analyze(script: &Script) -> Analysis {
+    let mut analysis = Analysis {
+        specs: Vec::new(),
+        routes: HashMap::new(),
+        counts: vec![0; script.functions.len()],
+        queue: VecDeque::new(),
+        queued: Vec::new(),
+    };
+    analysis.route(
+        script,
+        SpecKey {
+            func: SCRIPT,
+            params: Box::new([]),
+        },
+    );
+    while let Some(id) = analysis.queue.pop_front() {
+        analysis.queued[id] = false;
+        analysis.analyze_spec(script, id);
+    }
+    analysis
+}
+
+impl Analysis {
+    /// Returns the specialisation that calls with `key` use.
+    pub(crate) fn route_of(&self, key: &SpecKey) -> Option<SpecId> {
+        self.routes.get(key).copied()
+    }
+
+    fn route(&mut self, script: &Script, key: SpecKey) -> SpecId {
+        if let Some(&id) = self.routes.get(&key) {
+            return id;
+        }
+        let generic = key.params.iter().all(|param| *param == TypeSet::ANY);
+        if self.counts[key.func] >= MAX_SPECIALIZATIONS && !generic {
+            let generic_key = SpecKey {
+                func: key.func,
+                params: vec![TypeSet::ANY; key.params.len()].into(),
+            };
+            let id = self.route(script, generic_key);
+            self.routes.insert(key, id);
+            return id;
+        }
+
+        self.counts[key.func] += 1;
+        let mut locals = vec![TypeSet::EMPTY; script.functions[key.func].locals.len()];
+        locals[..key.params.len()].copy_from_slice(&key.params);
+        let id = self.specs.len();
+        self.specs.push(SpecInfo {
+            key: key.clone(),
+            locals,
+            ret: TypeSet::EMPTY,
+            callers: Vec::new(),
+        });
+        self.queued.push(false);
+        self.routes.insert(key, id);
+        self.enqueue(id);
+        id
+    }
+
+    fn enqueue(&mut self, id: SpecId) {
+        if !self.queued[id] {
+            self.queued[id] = true;
+            self.queue.push_back(id);
+        }
+    }
+
+    fn analyze_spec(&mut self, script: &Script, id: SpecId) {
+        let function = &script.functions[self.specs[id].key.func];
+        let mut locals = self.specs[id].locals.clone();
+        let mut ret = self.specs[id].ret;
+        loop {
+            let before = locals.clone();
+            let mut typer = Typer {
+                analysis: self,
+                script,
+                caller: id,
+                locals: &mut locals,
+                ret: &mut ret,
+            };
+            typer.block(&function.body);
+            if locals == before {
+                break;
+            }
+        }
+        if completes(&function.body) {
+            ret = ret.union(TypeSet::UNDEFINED);
+        }
+        self.specs[id].locals = locals;
+        if ret != self.specs[id].ret {
+            self.specs[id].ret = ret;
+            for caller in self.specs[id].callers.clone() {
+                self.enqueue(caller);
+            }
+        }
+    }
+}
+
+/// Types one pass over a specialisation's body. The rules themselves live in
+/// [`crate::types`], shared with lowering so both agree.
+struct Typer<'a> {
+    analysis: &'a mut Analysis,
+    script: &'a Script,
+    caller: SpecId,
+    locals: &'a mut [TypeSet],
+    ret: &'a mut TypeSet,
+}
+
+impl Typer<'_> {
+    fn block(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Expr(expr) => {
+                self.expr(expr);
+            }
+            Stmt::Declare { local, init } => {
+                let ty = match init {
+                    Some(init) => self.expr(init),
+                    None => TypeSet::UNDEFINED,
+                };
+                self.assign(*local, ty);
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expr(condition);
+                self.block(then);
+                self.block(otherwise);
+            }
+            Stmt::While { condition, body } => {
+                self.expr(condition);
+                self.block(body);
+            }
+            Stmt::For {
+                init,
+                condition,
+                update,
+                body,
+            } => {
+                self.block(init);
+                if let Some(condition) = condition {
+                    self.expr(condition);
+                }
+                if let Some(update) = update {
+                    self.expr(update);
+                }
+                self.block(body);
+            }
+            Stmt::Return(value) => {
+                let ty = match value {
+                    Some(value) => self.expr(value),
+                    None => TypeSet::UNDEFINED,
+                };
+                *self.ret = self.ret.union(ty);
+            }
+            Stmt::Break | Stmt::Continue => {}
+            Stmt::Block(body) => self.block(body),
+        }
+    }
+
+    fn assign(&mut self, local: usize, ty: TypeSet) {
+        self.locals[local] = self.locals[local].union(ty);
+    }
+
+    fn expr(&mut self, expr: &Expr) -> TypeSet {
+        match expr {
+            Expr::Literal(value) => TypeSet::of(value.kind()),
+            Expr::Local(local) => self.locals[*local],
+            Expr::Assign { local, op, value } => {
+                let value = self.expr(value);
+                let ty = match op {
+                    None => value,
+                    Some(op) => types::arith_result(*op, self.locals[*local], value),
+                };
+                self.assign(*local, ty);
+                ty
+            }
+            Expr::Update { local, .. } => {
+                let ty = types::number_result(&[self.locals[*local]]);
+                self.assign(*local, ty);
+                ty
+            }
+            Expr::Unary { op, operand } => {
+                let operand = self.expr(operand);
+                types::unary_result(*op, operand)
+            }
+            Expr::Binary { op, left, right } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                types::binary_result(*op, left, right)
+            }
+            Expr::Logical { op, left, right } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                types::logical_result(*op, left, right)
+            }
+            Expr::Conditional {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = self.expr(condition);
+                let then = self.expr(then);
+                let otherwise = self.expr(otherwise);
+                if condition.is_empty() {
+                    TypeSet::EMPTY
+                } else {
+                    then.union(otherwise)
+                }
+            }
+            Expr::Call { callee, args } => self.call(*callee, args),
+        }
+    }
+
+    fn call(&mut self, callee: FuncId, args: &[Expr]) -> TypeSet {
+        let types: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+        // An argument that never produces a value means the call is never
+        // reached.
+        if types.iter().any(|ty| ty.is_empty()) {
+            return TypeSet::EMPTY;
+        }
+        let key = call_key(self.script, callee, &types);
+        let id = self.analysis.route(self.script, key);
+        let callers = &mut self.analysis.specs[id].callers;
+        if !callers.contains(&self.caller) {
+            callers.push(self.caller);
+        }
+        self.analysis.specs[id].ret
+    }
+}

@@ -1,0 +1,315 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Experimental JavaScript compiler for Nav, step M6a of
+//! `docs/compilation.md`.
+//!
+//! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
+//! source language to compile. A script is parsed, the types flowing through
+//! every function are inferred from the calls that actually happen, and each
+//! function is specialised for every combination of argument types it
+//! receives (monomorphisation). Implicit conversions become explicit
+//! operations in a typed intermediate representation; values whose type is a
+//! union keep a dynamic operation that dispatches at run time.
+//!
+//! This first step accepts a deliberately small subset: primitive values
+//! (numbers, strings, booleans, `null`, `undefined`), `let` and `const`,
+//! `if`, `while`, `for`, top-level function declarations and direct calls.
+//! Anything else is rejected with [`ErrorKind::Unsupported`]; nothing is
+//! approximated. The engine does not run JavaScript yet.
+//!
+//! Specialisations whose values are all numbers, booleans, `undefined` or
+//! `null` are compiled to machine code with Cranelift (step M6b); the others
+//! are executed by an interpreter of the typed representation, which can
+//! check every type the inference promised.
+//!
+//! [`evaluate`] runs the same subset with a direct, untyped interpreter. It
+//! is the reference the compiled program is tested and benchmarked against.
+
+mod ast;
+pub mod bench;
+mod dump;
+mod exec;
+mod infer;
+mod ir;
+mod lexer;
+mod native;
+mod number;
+mod parser;
+mod reference;
+mod reuse;
+mod runtime;
+mod types;
+mod value;
+
+use std::fmt;
+
+pub use number::{number_to_string, string_to_number};
+pub use value::Value;
+
+/// What went wrong while compiling or running a script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The source is not valid JavaScript.
+    Syntax,
+    /// The source is valid JavaScript outside the supported subset.
+    Unsupported,
+    /// A limit was reached: nesting depth, steps or call depth.
+    Limit,
+    /// A bug in the compiler, such as a value of a type the inference did
+    /// not predict.
+    Internal,
+}
+
+/// An error, with its position in the source when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    kind: ErrorKind,
+    message: String,
+    position: Option<(usize, usize)>,
+}
+
+impl Error {
+    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            position: None,
+        }
+    }
+
+    pub(crate) fn at(
+        kind: ErrorKind,
+        message: impl Into<String>,
+        source: &str,
+        offset: usize,
+    ) -> Self {
+        let before = source.get(..offset).unwrap_or(source);
+        let line = before.matches('\n').count() + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .map_or(0, |line| line.chars().count())
+            + 1;
+        Self {
+            kind,
+            message: message.into(),
+            position: Some((line, column)),
+        }
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The one-based line and column, in characters, of the error.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.position
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.position {
+            Some((line, column)) => write!(f, "{line}:{column}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Bounds on running a script, so that hostile code cannot hang the caller
+/// or exhaust its stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Statements, loop iterations and calls executed. Native code counts
+    /// only calls and loop iterations.
+    pub max_steps: u64,
+    /// Deepest chain of calls, capped at 1000 whatever the value.
+    pub max_call_depth: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_steps: 100_000_000,
+            max_call_depth: 200,
+        }
+    }
+}
+
+/// Compilation options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Replaces a specialisation that only converts one of its arguments to a
+    /// string by the string specialisation of the same function, with the
+    /// conversion done by the caller.
+    pub reuse_string_specializations: bool,
+    /// Compiles eligible specialisations to machine code.
+    pub native: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            reuse_string_specializations: true,
+            native: true,
+        }
+    }
+}
+
+/// Counters describing a compiled program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Function declarations in the script.
+    pub functions: usize,
+    /// Specialised versions of those functions kept in the program.
+    pub specializations: usize,
+    /// Specialisations replaced by an existing string specialisation.
+    pub reused: usize,
+    /// Operations in the program that still dispatch on a type at run time.
+    pub dynamic_operations: usize,
+    /// Specialisations compiled to machine code, the script included when
+    /// it qualifies.
+    pub native_specializations: usize,
+}
+
+/// A compiled script: one typed version of each function per combination of
+/// argument types it is called with.
+#[derive(Debug)]
+pub struct Program {
+    specs: Vec<ir::Spec>,
+    functions: Vec<ir::FunctionInfo>,
+    native: Option<native::NativeCode>,
+    stats: Stats,
+}
+
+impl Program {
+    /// Runs the program, with machine code where there is some, and returns
+    /// the value of the last top-level expression statement. The rest is
+    /// interpreted with every value checked against its inferred type.
+    pub fn run(&self, limits: Limits) -> Result<Value, Error> {
+        with_stack(|| {
+            exec::run(&self.specs, self.native.as_ref(), limits, true).map(|outcome| outcome.value)
+        })?
+    }
+
+    /// Runs the program without machine code, checking every value against
+    /// its inferred type.
+    pub fn interpret(&self, limits: Limits) -> Result<Value, Error> {
+        with_stack(|| exec::run(&self.specs, None, limits, true).map(|outcome| outcome.value))?
+    }
+
+    /// Lists the specialisations in a readable form.
+    pub fn dump(&self) -> String {
+        dump::program(&self.specs, &self.functions)
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+}
+
+/// Compiles `source` with the default options.
+pub fn compile(source: &str) -> Result<Program, Error> {
+    compile_with(source, Options::default())
+}
+
+pub fn compile_with(source: &str, options: Options) -> Result<Program, Error> {
+    with_stack(|| build(source, options))?
+}
+
+/// Runs `source` with the reference interpreter, without compiling it, and
+/// returns the value of the last top-level expression statement.
+pub fn evaluate(source: &str, limits: Limits) -> Result<Value, Error> {
+    with_stack(|| {
+        let script = parser::parse(source)?;
+        reference::run(&script, limits).map(|outcome| outcome.value)
+    })?
+}
+
+/// The whole pipeline: parse, infer, lower, reuse, drop what the script
+/// cannot reach, then generate machine code.
+fn build(source: &str, options: Options) -> Result<Program, Error> {
+    let mut program = build_typed(source, options)?;
+    if options.native {
+        program.compile_native()?;
+    }
+    Ok(program)
+}
+
+impl Program {
+    fn compile_native(&mut self) -> Result<(), Error> {
+        self.native = native::NativeCode::compile(&self.specs)?;
+        self.stats.native_specializations =
+            self.native.as_ref().map_or(0, native::NativeCode::count);
+        Ok(())
+    }
+}
+
+/// Everything up to the typed representation, without machine code.
+fn build_typed(source: &str, options: Options) -> Result<Program, Error> {
+    let script = parser::parse(source)?;
+    let analysis = infer::analyze(&script);
+    let mut specs = ir::lower(&script, &analysis)?;
+    let reused = if options.reuse_string_specializations {
+        reuse::reuse_string_specializations(&mut specs)
+    } else {
+        0
+    };
+    let specs = ir::compact(specs);
+    let functions = script
+        .functions
+        .iter()
+        .map(|function| ir::FunctionInfo {
+            name: function.name.clone(),
+            params: function.params,
+            locals: function.locals.clone(),
+        })
+        .collect();
+    let stats = Stats {
+        functions: script.functions.len() - 1,
+        specializations: specs.len() - 1,
+        reused,
+        dynamic_operations: ir::count_dynamic(&specs),
+        native_specializations: 0,
+    };
+    Ok(Program {
+        specs,
+        functions,
+        native: None,
+        stats,
+    })
+}
+
+/// Stack of the thread that compiles and runs scripts. Parsing and the
+/// interpreters recurse, and their depth is bounded by [`Limits`] and by the
+/// parser's nesting limit, not by the caller's stack.
+const STACK_SIZE: usize = 32 * 1024 * 1024;
+
+/// Runs `task` on a thread with a known stack. A panic, which would be a
+/// compiler bug, becomes an internal error instead of unwinding into the
+/// caller.
+fn with_stack<T: Send>(task: impl FnOnce() -> T + Send) -> Result<T, Error> {
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("nav-js".to_owned())
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(scope, task)
+            .map_err(|error| {
+                Error::new(
+                    ErrorKind::Internal,
+                    format!("cannot start the compiler thread: {error}"),
+                )
+            })?;
+        handle
+            .join()
+            .map_err(|_| Error::new(ErrorKind::Internal, "the compiler panicked"))
+    })
+}

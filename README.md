@@ -48,7 +48,8 @@ La toolchain stable est décrite dans [`rust-toolchain.toml`](rust-toolchain.tom
 │   ├── nav-paint/              # display list + rasterisation logicielle/PPM
 │   ├── nav-net/                # URL, fetch file/data/http(s), décodage du texte
 │   ├── nav-cli/                # binaire `nav`, point d'entrée de diagnostic/rendu
-│   └── nav-viewer/             # navigateur fenêtré (winit + softbuffer)
+│   ├── nav-viewer/             # navigateur fenêtré (winit + softbuffer)
+│   └── nav-js/                 # compilateur JavaScript expérimental, isolé du moteur
 ├── docs/architecture.md        # proposition d'architecture et règles techniques
 ├── docs/profiling.md           # mesures, benchmarks et outils de profiling
 ├── docs/licences.md            # synthèse des obligations de licence
@@ -133,6 +134,23 @@ défiler la page sans la recharger. Les chargements se font hors du fil de
 l'interface ; une erreur réseau ou un type non pris en charge affiche une page
 d'erreur, et le rechargement conserve la position de défilement. Un fichier
 déposé sur la fenêtre est ouvert.
+
+Compiler un script avec le compilateur JavaScript expérimental (`nav-js`, isolé
+du moteur, voir [`docs/compilation.md`](docs/compilation.md)) :
+
+```sh
+cargo run -p nav-js -- dump script.js           # spécialisations inférées
+cargo run -p nav-js -- run script.js            # résultat de la dernière expression
+cargo run -p nav-js --release -- bench          # benchmark intégré
+cargo run -p nav-js --release -- bench --runs 9 script.js
+```
+
+Les fonctions dont toutes les valeurs sont des nombres ou des booléens sont
+compilées en code machine avec Cranelift ; les autres sont interprétées.
+`bench` vérifie d'abord que l'interprète typé et le code natif donnent le même
+résultat que l'interprète de référence, puis compare les temps (avec et sans
+le temps de compilation) et le nombre d'opérations qui ont dû regarder le type
+d'une valeur à l'exécution.
 
 Exécuter les tests :
 

@@ -1,0 +1,193 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The types the inference works with, and the typing rules of operators.
+//!
+//! A type is a set of primitive kinds. A set with one kind is monomorphic and
+//! lets the compiler pick a typed operation; a larger set is a union that
+//! needs a dynamic operation; the empty set marks code that never produces a
+//! value, such as a call to a function that never returns.
+
+use std::fmt;
+
+use crate::ast::{ArithOp, BinaryOp, LogicalOp, UnaryOp};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    Undefined,
+    Null,
+    Boolean,
+    Number,
+    String,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Kind; 5] = [
+        Kind::Undefined,
+        Kind::Null,
+        Kind::Boolean,
+        Kind::Number,
+        Kind::String,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::Undefined => "undefined",
+            Kind::Null => "null",
+            Kind::Boolean => "boolean",
+            Kind::Number => "number",
+            Kind::String => "string",
+        }
+    }
+
+    /// The result of `typeof` for a value of this kind.
+    pub(crate) fn type_of(self) -> &'static str {
+        match self {
+            Kind::Null => "object",
+            other => other.name(),
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TypeSet(u8);
+
+impl TypeSet {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const UNDEFINED: Self = Self(1);
+    pub(crate) const BOOLEAN: Self = Self(1 << 2);
+    pub(crate) const NUMBER: Self = Self(1 << 3);
+    pub(crate) const STRING: Self = Self(1 << 4);
+    pub(crate) const ANY: Self = Self(0b11111);
+
+    pub(crate) fn of(kind: Kind) -> Self {
+        Self(kind.bit())
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn without(self, kind: Kind) -> Self {
+        Self(self.0 & !kind.bit())
+    }
+
+    pub(crate) fn contains(self, kind: Kind) -> bool {
+        self.0 & kind.bit() != 0
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns the kind when the set holds exactly one.
+    pub(crate) fn single(self) -> Option<Kind> {
+        if self.0.count_ones() == 1 {
+            self.kinds().next()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn kinds(self) -> impl Iterator<Item = Kind> {
+        Kind::ALL
+            .into_iter()
+            .filter(move |kind| self.contains(*kind))
+    }
+}
+
+impl fmt::Display for TypeSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("never");
+        }
+        if *self == Self::ANY {
+            return f.write_str("any");
+        }
+        for (index, kind) in self.kinds().enumerate() {
+            if index > 0 {
+                f.write_str("|")?;
+            }
+            f.write_str(kind.name())?;
+        }
+        Ok(())
+    }
+}
+
+/// `result` when every input can produce a value, the empty set otherwise.
+fn reachable(inputs: &[TypeSet], result: TypeSet) -> TypeSet {
+    if inputs.iter().any(|input| input.is_empty()) {
+        TypeSet::EMPTY
+    } else {
+        result
+    }
+}
+
+pub(crate) fn number_result(inputs: &[TypeSet]) -> TypeSet {
+    reachable(inputs, TypeSet::NUMBER)
+}
+
+pub(crate) fn boolean_result(inputs: &[TypeSet]) -> TypeSet {
+    reachable(inputs, TypeSet::BOOLEAN)
+}
+
+/// `+` concatenates as soon as one operand is a string, and adds numbers
+/// otherwise.
+pub(crate) fn add_result(left: TypeSet, right: TypeSet) -> TypeSet {
+    let mut result = TypeSet::EMPTY;
+    for a in left.kinds() {
+        for b in right.kinds() {
+            let kind = if a == Kind::String || b == Kind::String {
+                Kind::String
+            } else {
+                Kind::Number
+            };
+            result = result.union(TypeSet::of(kind));
+        }
+    }
+    result
+}
+
+pub(crate) fn arith_result(op: ArithOp, left: TypeSet, right: TypeSet) -> TypeSet {
+    match op {
+        ArithOp::Add => add_result(left, right),
+        _ => number_result(&[left, right]),
+    }
+}
+
+pub(crate) fn unary_result(op: UnaryOp, operand: TypeSet) -> TypeSet {
+    match op {
+        UnaryOp::Minus | UnaryOp::Plus => number_result(&[operand]),
+        UnaryOp::Not => boolean_result(&[operand]),
+        UnaryOp::Typeof => reachable(&[operand], TypeSet::STRING),
+    }
+}
+
+pub(crate) fn binary_result(op: BinaryOp, left: TypeSet, right: TypeSet) -> TypeSet {
+    match op {
+        BinaryOp::Arith(op) => arith_result(op, left, right),
+        BinaryOp::Compare(_) | BinaryOp::StrictEq | BinaryOp::StrictNe => {
+            boolean_result(&[left, right])
+        }
+    }
+}
+
+/// `a && b` is `a` when `a` is falsy, `b` otherwise; `a || b` is `a` when
+/// `a` is truthy. `undefined` and `null` are never truthy.
+pub(crate) fn logical_result(op: LogicalOp, left: TypeSet, right: TypeSet) -> TypeSet {
+    if left.is_empty() {
+        return TypeSet::EMPTY;
+    }
+    match op {
+        LogicalOp::And => left.union(right),
+        LogicalOp::Or => left
+            .without(Kind::Undefined)
+            .without(Kind::Null)
+            .union(right),
+    }
+}

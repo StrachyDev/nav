@@ -243,7 +243,7 @@ règles « froides » pour les réactiver si une classe inconnue apparaît.
 | **M3** | Invalidation par ressource | empreintes HTML/CSS/images, recompilation ciblée | une modification locale ne recompile que le nécessaire |
 | **M4** | Spécialisation par site | règles utiles, sélecteurs compilés, parties statiques/dynamiques | gain mesurable sur le corpus |
 | **M5** | Préparation JS | DOM mutable, API d'édition CSS, flush de styles | mutations sans reparse global |
-| **M6** | JS | parsing, inférence, monomorphisation | plus tard, projet de recherche |
+| **M6** | JS | parsing, inférence, monomorphisation, code natif | M6a et M6b en crate isolée (`nav-js`), voir ci-dessous |
 
 ### M0 — jeter l'AST, densifier les styles
 
@@ -369,6 +369,309 @@ et M1f supprime la copie d'un style complet par boîte de layout.
 - CLI `--cache <dir>` et benchmark froid/chaud.
 - Valider l'empreinte et les bornes à la lecture.
 
+### M6a — compilateur JS isolé : inférence et monomorphisation
+
+Décision : commencer la partie JavaScript de [`dream.md`](dream.md) sans
+attendre M2, dans la crate `nav-js`. Elle ne dépend d'aucune autre crate du
+workspace et aucune ne dépend d'elle ; l'invariant 7 reste vrai pour le moteur.
+
+Pipeline :
+
+1. **Parsing et résolution** (`lexer`, `parser`). Sous-ensemble volontairement
+   petit : valeurs primitives (`number`, `string`, `boolean`, `null`,
+   `undefined`), `let`/`const`, `if`, `while`, `for`, `break`/`continue`,
+   fonctions déclarées au premier niveau et appels directs, opérateurs
+   arithmétiques, de comparaison, `===`/`!==`, `&&`/`||`, `?:`, `typeof`,
+   `++`/`--` et affectations composées. Les noms deviennent des slots. Tout le
+   reste est refusé (`Unsupported`) : `==`, `var`, objets, tableaux, fermetures,
+   globales, zone morte temporelle, surrogates isolés, identifiants non ASCII.
+   Rien n'est approché.
+2. **Inférence par signature d'appel** (`infer`). Un type est un ensemble de
+   genres primitifs. Chaque fonction est analysée une fois par combinaison de
+   types d'arguments rencontrée : c'est une spécialisation. Une liste de travail
+   itère jusqu'au point fixe : le corps est retypé tant que les types de ses
+   variables changent (variable dont le type change dans une boucle), et les
+   appelants sont retypés quand un type de retour grandit (récursion). Les
+   variables sont typées sans tenir compte du flot. Au-delà de 8
+   spécialisations, les signatures suivantes partagent une version générique.
+3. **IR typé** (`ir`). Avec des types connus, un opérateur devient une
+   opération typée (`num.add`, `str.concat`, `num.lt`, ...) et chaque
+   conversion implicite un nœud `Convert` explicite, plié s'il porte sur une
+   constante ; `typeof` d'une valeur de type connu devient `typeof<number>(x)`,
+   sans répartition. Avec une union, une opération `Dynamic` garde la
+   sémantique JavaScript. La descente ne supprime jamais une lecture de
+   variable : seules les opérations sur des constantes sont pliées, pour que
+   les passes suivantes voient toutes les utilisations.
+4. **Réutilisation des spécialisations chaîne** (`reuse`), l'exemple de
+   `dream.md` : si un paramètre d'une spécialisation n'est utilisé que converti
+   en chaîne et qu'une spécialisation `string` existe déjà, l'appel convertit
+   l'argument lui-même et utilise celle-ci. Chaque lecture du paramètre doit
+   être une conversion en chaîne : un `typeof b`, un `b === 1` ou un test de
+   `b` l'interdit, et la spécialisation est gardée. Valide parce que
+   convertir une primitive n'a pas d'effet de bord ; à revoir quand les objets
+   arriveront (`toString` utilisateur).
+5. **Exécution** (`exec`). En M6a, sans code natif (ajouté par M6b) : un
+   interprète exécute l'IR et, en mode vérifié, contrôle chaque valeur contre
+   son type inféré (paramètres, variables, retours, résultat de chaque
+   expression). Une inférence fausse devient une erreur interne, pas un
+   mauvais résultat.
+
+Sur l'exemple de `dream.md` :
+
+```text
+<script>
+  let x: number, s: string, m: string
+  x = add<number, number>(1, 2)
+  s = add<string, string>("a", "b")
+  m = add<string, string>("Hello! Here is a number: ", "354")
+  ...
+add<number, number>(a, b) -> number
+  return num.add(a, b)
+
+add<string, string>(a, b) -> string
+  return str.concat(a, b)
+```
+
+`add<string, number>` a disparu, `354` est devenu `"354"` à la compilation, et
+aucune opération dynamique ne reste.
+
+Vérification :
+
+- valeurs de référence relevées avec Node.js 24 (V8) : `Number::toString`,
+  `StringToNumber`, chaque opérateur sur des littéraux, à travers une
+  spécialisation typée et à travers des unions, dans les deux interprètes ;
+- tests différentiels, compilés puis comparés à l'interprète de référence :
+  1 200 programmes aléatoires, 200 programmes ciblés sur la réutilisation (avec
+  et sans utilisation qui l'interdit ; elle s'applique ou est refusée chaque
+  fois au moins 30 fois) et 100 boucles à type changeant ;
+- comparaison ponctuelle avec Node.js sur 1 200 programmes aléatoires (hors
+  tests, pour valider l'interprète de référence lui-même) ;
+- trois mutations font échouer les tests : règle de typage de `||`, ordre des
+  chaînes en UTF-8 au lieu d'UTF-16, et l'ancien repli de `typeof x` en
+  constante. Ce dernier était un vrai bug, trouvé en relecture : il cachait
+  une lecture de `b` à la passe de réutilisation, et `f("x", 1)` dans
+  `function f(a, b) { return a + b + typeof b; }` donnait `"x1string"` au lieu
+  de `"x1number"`. Un test de non-régression le couvre ;
+- limites : profondeur d'imbrication du parseur, budget de pas et profondeur
+  d'appel dans les deux interprètes ; le compilateur tourne sur un fil à pile
+  connue, et une panique devient une erreur interne.
+
+**Benchmark intégré** : `cargo run -p nav-js --release -- bench [--runs N]
+[fichiers.js]` compile chaque charge, vérifie que le résultat du programme
+compilé est celui de l'interprète de référence, puis donne les médianes des
+temps de compilation et d'exécution, et le nombre d'opérations exécutées qui
+ont dû regarder le type d'une valeur. Ce dernier chiffre ne dépend pas de la
+machine.
+
+Mesures release, Windows 11, machine au repos, 11 décembre 2026, médiane de
+7 exécutions (`nav-js bench --runs 7`) :
+
+| Charge | Compilation | Référence | Compilé | Accélération | Spéc. | Répartition dynamique |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `fib` (fib 24) | 16 µs | 40,5 ms | 37,2 ms | 1,09× | 1 | 525k → 0 |
+| `numeric-loop` | 13 µs | 64,2 ms | 60,9 ms | 1,05× | 0 | 1,8M → 0 |
+| `collatz` | 30 µs | 55,8 ms | 53,6 ms | 1,04× | 1 | 1,6M → 0 |
+| `dream-add` | 29 µs | 41,3 ms | 38,5 ms | 1,07× | 2 | 180k → 0 |
+| `string-build` | 12 µs | 2,2 ms | 2,2 ms | 1,01× | 0 | 15k → 0 |
+| `typeof-dispatch` | 24 µs | 52,2 ms | 50,2 ms | 1,04× | 3 | 800k → 0 |
+| `union-loop` | 15 µs | 57,5 ms | 62,3 ms | 0,92× | 0 | 900k → 167k (−81 %) |
+
+`typeof-dispatch` gagnait 1,27× quand `typeof x` était plié en constante ;
+l'opération typée qui le remplace (voir le bug ci-dessus) évalue encore son
+opérande.
+
+Lecture : l'inférence supprime toute la répartition dynamique des charges
+monomorphes et 81 % sur la charge à union. Le temps ne suit pas encore, car
+les deux côtés sont des interprètes d'arbre : le compilé saute le test de type,
+mais garde les valeurs étiquetées, les clones de `Arc`, l'allocation des
+variables à chaque appel et le parcours de l'arbre, qui dominent. Le gain réel
+viendra d'un backend qui exploite les types (valeurs non boxées, puis code
+natif) ; ces compteurs sont ce sur quoi il s'appuiera.
+
+Reste ouvert pour la suite de M6 :
+
+- backend : traité par M6b (code natif Cranelift) ;
+- typage sensible au flot (`let x; x = 5` donne aujourd'hui
+  `undefined|number`), éclatement des unions par produit cartésien ;
+- parseur complet : garder le parseur maison ou adopter une crate de parsing
+  JavaScript, l'AST restant la frontière ;
+- objets, fermetures, puis branchement au DOM (M5).
+
+### M6b — code natif avec Cranelift
+
+Décision : viser la vitesse maximale avec du code machine généré à la volée
+par Cranelift. LLVM produirait un code un peu meilleur sur les boucles
+chaudes, mais compile 10 à 100 fois plus lentement, ce qui ne convient pas à
+un navigateur ; WebAssembly avec wasmtime passerait lui-même par Cranelift, en
+ajoutant une cage et une dépendance plus lourdes. LLVM reste une piste pour un
+dernier étage appliqué au code mis en cache sur disque.
+
+Ce choix revient sur une règle du workspace : exécuter du code généré demande
+du `unsafe`. `nav-js` a donc sa propre table de lints, avec
+`unsafe_code = "deny"` au lieu de `forbid`, et seul `src/native.rs` l'autorise.
+Il contient trois blocs `unsafe`, chacun justifié par un commentaire `SAFETY`
+(exigé par `clippy::undocumented_unsafe_blocks`) : convertir l'adresse du code
+en pointeur de fonction, l'appeler, et libérer la mémoire du code quand le
+programme est détruit. Le reste du navigateur garde `forbid`.
+
+Périmètre : une spécialisation est compilée quand toutes ses valeurs sont des
+nombres (`f64`), des booléens (`i8`), `undefined` ou `null` (sans donnée), que
+chaque opération est prise en charge, et qu'elle n'appelle que des
+spécialisations compilées. Les chaînes et les unions demandent des valeurs sur
+le tas et de la répartition dynamique : elles restent dans l'interprète typé,
+qui appelle le code natif quand il le peut. La même liste d'opérations sert au
+test d'éligibilité et à la génération ; une opération inattendue est une
+erreur interne, et le vérificateur de Cranelift est activé.
+
+Sûreté :
+
+- le code généré ne lit et n'écrit que sa pile, un contexte `repr(C)` (offsets
+  calculés avec `offset_of!`) et les tableaux d'arguments et de résultat de son
+  point d'entrée. Une inférence fausse donnerait une valeur fausse, comparée
+  par les tests à l'interprète de référence, jamais un accès mémoire hors de
+  ces zones ;
+- il ne contient aucun `trap` : chaque appel et chaque itération consomment du
+  carburant, chaque appel contrôle la profondeur, et une erreur pose un statut
+  puis remonte toutes les trames. `%` passe par une fonction Rust
+  `extern "C"` qui ne panique pas ;
+- la profondeur d'appel est plafonnée à 1 000 quel que soit `Limits`, ce qui
+  protège aussi les interprètes contre un débordement de pile.
+
+Vérification :
+
+- chaque programme de tous les tests (conversions, compilation, différentiels,
+  natif) tourne de trois façons, interprète de référence, interprète typé
+  vérifié et code natif, et les trois résultats doivent être égaux ;
+  `Program::interpret` garde l'interprète vérifié accessible ;
+- un générateur de programmes numériques (boucles, NaN, `-0`, `%`, `!==`,
+  `&&`, `||`, `!`, conversions de booléens) : 300 programmes, dont plus de 90 %
+  obtiennent du code natif ;
+- limites : boucle infinie dans le script natif et dans une fonction native
+  appelée par un script interprété, récursion native sans fin, profondeur
+  demandée de `u32::MAX` ;
+- mutations : remplacer `<` par `<=` dans le code natif fait échouer trois
+  tests. Supprimer la remontée du statut après un appel n'en fait échouer
+  aucun : le statut reste posé et l'exécution se termine de toute façon en
+  erreur, la remontée évite seulement du travail inutile.
+
+Mesures release, Windows 11, 11 décembre 2026, médiane de 9 exécutions
+(`nav-js bench --runs 9`). « + compilation » compte la construction de l'IR
+et la génération du code avec l'exécution, comme une page qui charge et
+exécute le script une fois :
+
+| Charge | Génération | Référence | IR interprété | Natif | Accélération | + compilation | Spéc. natives |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fib` (fib 24) | 558 µs | 39,5 ms | 36,8 ms | 451 µs | 87,5× | 38,3× | 2/2 |
+| `numeric-loop` | 313 µs | 64,8 ms | 59,2 ms | 2,9 ms | 22,3× | 20,0× | 1/1 |
+| `collatz` | 654 µs | 59,3 ms | 55,5 ms | 2,2 ms | 26,5× | 20,2× | 2/2 |
+| `dream-add` | 235 µs | 42,0 ms | 39,9 ms | 37,9 ms | 1,1× | 1,1× | 1/3 |
+| `string-build` | — | 2,2 ms | 2,1 ms | 2,1 ms | 1,0× | 1,0× | 0/1 |
+| `typeof-dispatch` | — | 53,4 ms | 51,1 ms | 51,0 ms | 1,0× | 1,0× | 0/4 |
+| `union-loop` | — | 97,0 ms | 76,8 ms | 79,8 ms | 1,2× | 1,2× | 0/1 |
+
+Lecture : là où les valeurs sont numériques, le code natif va 20 à 90 fois
+plus vite que l'interprète de référence, et générer le code coûte 0,2 à
+0,7 ms, rentabilisé dès qu'un script tourne plus d'environ une milliseconde.
+Les charges à chaînes, à `typeof` ou à unions n'en profitent pas encore :
+leurs spécialisations restent interprétées. Les temps des charges interprétées
+varient d'une série à l'autre sur cette machine (`union-loop` : 57 à 97 ms en
+référence) ; les accélérations natives, elles, sont stables d'une série à
+l'autre.
+
+**Comparaison avec V8.** Les accélérations ci-dessus se mesurent contre
+l'interprète de référence de `nav-js`, pas contre un vrai navigateur. Mesure
+manuelle des mêmes sources dans un seul processus Node.js 24.21 (V8), même
+machine, même jour : premier lancement (analyse, compilation et exécution,
+l'équivalent de « + compilation ») et médiane de 9 exécutions à chaud.
+
+| Charge | `nav-js` natif | `nav-js` + compilation | V8, premier lancement | V8, à chaud |
+| --- | ---: | ---: | ---: | ---: |
+| `fib` | 0,45 ms | 1,03 ms | 1,02 ms | 0,74 ms |
+| `numeric-loop` | 2,9 ms | 3,2 ms | 5,8 ms | 4,2 ms |
+| `collatz` | 2,2 ms | 2,9 ms | 1,4 ms | 0,73 ms |
+| `dream-add` (interprété en partie) | 37,9 ms | 38,2 ms | 3,2 ms | 1,4 ms |
+| `string-build` (interprété) | 2,1 ms | 2,1 ms | 0,29 ms | 0,08 ms |
+| `typeof-dispatch` (interprété) | 51,0 ms | 51,0 ms | 0,73 ms | 0,08 ms |
+| `union-loop` (interprété) | 79,8 ms | 79,8 ms | 2,3 ms | 1,2 ms |
+
+Sur le calcul numérique pur, le code natif fait jeu égal avec V8 au premier
+lancement et le dépasse sur `fib` et `numeric-loop`. V8 garde l'avantage sur
+`collatz`, qu'il exécute en entiers 32 bits (`%` et `/ 2` y sont bien moins
+chers qu'un `fmod` flottant appelé en fonction). Partout où `nav-js` interprète
+encore, V8 est 10 à 600 fois plus rapide : c'est là que se trouve le gros du
+travail restant.
+
+Non vérifié : Linux et macOS. Le code ne dépend pas de la plateforme et
+Cranelift les prend en charge, mais seule la machine Windows a exécuté ces
+tests.
+
+Suite de M6b :
+
+- chaînes en code natif (valeurs sur le tas, appels au runtime pour
+  concaténer et comparer) ;
+- entiers 32 bits quand l'inférence le prouve, et `%` en ligne au lieu d'un
+  appel à `fmod` ;
+- unions en code natif : valeur étiquetée et répartition, ou éclatement par
+  produit cartésien au point d'appel ;
+- appels du code natif vers l'interprète, pour compiler une fonction même
+  quand elle appelle une fonction non compilée ;
+- mise en cache du code natif sur disque (rejoint M2), puis LLVM comme dernier
+  étage pour le code chaud.
+
+### Feuille de route du moteur JavaScript
+
+Décision du 11 décembre 2026 : écrire le moteur JavaScript entièrement, sans
+reprendre un moteur existant. Étapes, chacune testée contre Node.js, mesurée
+avec `nav-js bench`, documentée ici et commitée à part :
+
+| # | Étape | Contenu | Ce que ça débloque |
+| --- | --- | --- | --- |
+| ✅ | Socle (M6a, M6b) | inférence, monomorphisation, code natif numérique | l'idée de `dream.md` validée |
+| 1 | Objets et tableaux (M6c) | littéraux, propriétés, `length`, gestion mémoire ci-dessous | manipuler des données |
+| 2 | Fonctions comme valeurs | fonctions anonymes, `=>`, fermetures, méthodes, `this` | les callbacks |
+| 3 | Bibliothèque de base | `Math`, méthodes des chaînes et tableaux, `JSON`, `console` | le code utilitaire courant |
+| 4 | Reste de la syntaxe | `try`/`catch`, `==`, `var`, classes, templates, déstructuration | du code écrit comme sur le web |
+| 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
+| 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
+| 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
+| 8 | Vidéo | `<video>`, décodage, diffusion par morceaux | YouTube |
+
+La progression se mesurera aussi avec test262, la suite de conformité
+officielle d'ECMAScript, dès que le moteur saura exécuter son harnais.
+
+**Gestion mémoire : déterministe, sans ramasse-miettes traçant.** Le
+JavaScript n'écrit pas qui possède quoi et crée des cycles en permanence ;
+même `Rc` en Rust fuit sur un cycle. Trois couches, dans l'ordre :
+
+1. propriété déduite à la compilation : un objet dont l'analyse prouve qu'il
+   ne survit pas à sa portée est libéré à la fin de celle-ci, sans coût à
+   l'exécution (à faire après l'étape 1, comme optimisation) ;
+2. comptage de références pour le reste : un objet est libéré dès que sa
+   dernière référence disparaît ;
+3. une passe de détection de cycles, qui n'examine que les objets comptés et
+   libère les cycles devenus inaccessibles. Ce n'est pas un collecteur qui
+   parcourt toute la mémoire en arrêtant tout, mais c'est bien un mécanisme de
+   nettoyage : la seule autre option était de laisser fuir les cycles jusqu'à
+   la fermeture de la page, refusée car une page ouverte des heures verrait sa
+   mémoire grossir sans fin.
+
+QuickJS suit les couches 2 et 3 (comptage de références et suppression des
+cycles, « pour un comportement déterministe »). Le JavaScript n'ayant pas de
+destructeurs, la stratégie n'est pas observable par les scripts : elle reste
+derrière une petite interface et pourra changer. `nav-js bench` rapportera le
+nombre d'objets vivants et leur pic.
+
+**Pas de compilation JavaScript → Rust → `rustc`.** Le vérificateur d'emprunts
+de Rust vérifie la propriété mais ne la devine pas : pour émettre du Rust qui
+compile, le compilateur devrait déjà la connaître, sinon tout devient
+`Rc<RefCell<…>>` et Rust ne prouve plus rien. Surtout, `rustc -O` a mis 2,8 s
+(1,1 s sans optimisation) pour un `fib` de dix lignes sur la machine de mesure,
+contre 0,2 à 0,7 ms de génération Cranelift, et il faudrait embarquer `rustc`
+et LLVM dans le navigateur. On garde l'idée utile : les notions de propriété
+(possédé, emprunté, partagé) entreront dans l'IR typé avec une passe de
+vérification, et LLVM pourra servir plus tard en lui donnant directement de
+l'IR LLVM pour le code chaud mis en cache.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -378,7 +681,9 @@ et M1f supprime la copie d'un style complet par boîte de layout.
 5. Les IDs doivent rester valides quand le DOM devient mutable (tombstones ou
    générations).
 6. L'invalidation commence conservatrice, puis se raffine avec les mesures.
-7. Pas de JavaScript avant que le cache statique et l'IR soient stables.
+7. Pas de JavaScript branché dans le moteur avant que le cache statique et l'IR
+   soient stables. Le compilateur peut avancer à part, dans une crate dont le
+   moteur ne dépend pas (M6a).
 8. Chaque étape est mesurée avant/après et documentée.
 
 ## 7. Journal de progression
@@ -394,6 +699,8 @@ et M1f supprime la copie d'un style complet par boîte de layout.
 | 2026-12-11 | `67b877f` | M1d | Noms/valeurs `--*` internés en `Arc<str>` | RSS retenu −1 à −2 Mo ; restyle `chatprime` 3,35→3,2 s, `youtube` 236→210 ms ; pic CLI 119,7→117,8 Mo et 145,3→143,2 Mo ; rendu identique |
 | 2026-12-11 | `0201d4a` | M1e | `StyleTree` dédupliqué : 794 styles pour 18 633 nœuds | load 87→73 Mo et 126→117 Mo ; layout 104→91 Mo et 135→128 Mo ; restyle 120→91 Mo et 144→128 Mo ; cascade +5-10 %, rendu identique |
 | 2026-12-11 | `b4a2e53` | M1f | `LayoutBox` partage `Arc<ComputedStyle>` : 936→136 o | layout 91→76 Mo et 128→117 Mo ; restyle 91→77 Mo et 128→118 Mo ; pic CLI 118→100 Mo et 144→134 Mo ; rendu identique |
+| 2026-12-11 | — | M6a | Crate `nav-js` : inférence par signature d'appel, IR typé, réutilisation des spécialisations chaîne, `nav-js bench` | répartition dynamique −100 % sur 6 charges monomorphes, −81 % sur la charge à union ; temps 0,92× à 1,09× (interprète contre interprète) ; compilation 12 à 30 µs |
+| 2026-12-11 | — | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
 
 ## 8. Questions ouvertes
 

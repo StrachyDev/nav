@@ -1,0 +1,295 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A readable listing of the specialisations, for tests and diagnostics.
+//!
+//! Typed operations are written with their type (`num.add`, `str.concat`,
+//! `to_string<number>`) and dynamic ones with `dyn.`, so the listing shows
+//! what the inference proved.
+
+use std::fmt::Write;
+
+use crate::ast::SCRIPT;
+use crate::ir::{Expr, ExprKind, FunctionInfo, Spec, Stmt};
+use crate::types::Kind;
+
+pub(crate) fn program(specs: &[Spec], functions: &[FunctionInfo]) -> String {
+    let mut out = String::new();
+    for (index, spec) in specs.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let printer = Printer {
+            specs,
+            functions,
+            info: &functions[spec.func],
+        };
+        printer.spec(&mut out, spec);
+    }
+    out
+}
+
+struct Printer<'a> {
+    specs: &'a [Spec],
+    functions: &'a [FunctionInfo],
+    info: &'a FunctionInfo,
+}
+
+impl Printer<'_> {
+    fn spec(&self, out: &mut String, spec: &Spec) {
+        if spec.func == SCRIPT {
+            out.push_str("<script>\n");
+        } else {
+            let params: Vec<String> = (0..self.info.params)
+                .map(|local| self.local(local))
+                .collect();
+            let _ = writeln!(
+                out,
+                "{}({}) -> {}",
+                self.spec_name(spec),
+                params.join(", "),
+                spec.ret
+            );
+        }
+        let locals: Vec<String> = (self.info.params..spec.locals.len())
+            .map(|local| format!("{}: {}", self.local(local), spec.locals[local]))
+            .collect();
+        if !locals.is_empty() {
+            let _ = writeln!(out, "  let {}", locals.join(", "));
+        }
+        self.stmts(out, &spec.body, 1);
+    }
+
+    fn spec_name(&self, spec: &Spec) -> String {
+        let name = &self.functions[spec.func].name;
+        if spec.params.is_empty() {
+            return name.to_string();
+        }
+        let params: Vec<String> = spec.params.iter().map(ToString::to_string).collect();
+        format!("{name}<{}>", params.join(", "))
+    }
+
+    /// The name of a slot, with its index when several slots share it.
+    fn local(&self, local: usize) -> String {
+        let name = &self.info.locals[local];
+        if self
+            .info
+            .locals
+            .iter()
+            .filter(|other| *other == name)
+            .count()
+            > 1
+        {
+            format!("{name}#{local}")
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn stmts(&self, out: &mut String, stmts: &[Stmt], depth: usize) {
+        for stmt in stmts {
+            self.stmt(out, stmt, depth);
+        }
+    }
+
+    fn stmt(&self, out: &mut String, stmt: &Stmt, depth: usize) {
+        let indent = "  ".repeat(depth);
+        match stmt {
+            Stmt::Expr { value, .. } => {
+                let _ = writeln!(out, "{indent}{}", self.expr(value));
+            }
+            Stmt::Set { local, value } => {
+                let _ = writeln!(out, "{indent}{} = {}", self.local(*local), self.expr(value));
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let _ = writeln!(out, "{indent}if {} {{", self.expr(condition));
+                self.stmts(out, then, depth + 1);
+                if !otherwise.is_empty() {
+                    let _ = writeln!(out, "{indent}}} else {{");
+                    self.stmts(out, otherwise, depth + 1);
+                }
+                let _ = writeln!(out, "{indent}}}");
+            }
+            Stmt::While { condition, body } => {
+                let _ = writeln!(out, "{indent}while {} {{", self.expr(condition));
+                self.stmts(out, body, depth + 1);
+                let _ = writeln!(out, "{indent}}}");
+            }
+            Stmt::For {
+                init,
+                condition,
+                update,
+                body,
+            } => {
+                let init: Vec<String> = init.iter().map(|stmt| self.inline(stmt)).collect();
+                let condition = condition
+                    .as_ref()
+                    .map(|condition| self.expr(condition))
+                    .unwrap_or_default();
+                let update = update
+                    .as_ref()
+                    .map(|update| self.expr(update))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "{indent}for {}; {condition}; {update} {{",
+                    init.join(", ")
+                );
+                self.stmts(out, body, depth + 1);
+                let _ = writeln!(out, "{indent}}}");
+            }
+            Stmt::Return(value) => {
+                let _ = writeln!(out, "{indent}return {}", self.expr(value));
+            }
+            Stmt::Break => {
+                let _ = writeln!(out, "{indent}break");
+            }
+            Stmt::Continue => {
+                let _ = writeln!(out, "{indent}continue");
+            }
+        }
+    }
+
+    /// A statement of a `for` header.
+    fn inline(&self, stmt: &Stmt) -> String {
+        match stmt {
+            Stmt::Expr { value, .. } => self.expr(value),
+            Stmt::Set { local, value } => format!("{} = {}", self.local(*local), self.expr(value)),
+            _ => String::from("?"),
+        }
+    }
+
+    fn list(&self, exprs: &[Expr]) -> String {
+        exprs
+            .iter()
+            .map(|expr| self.expr(expr))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn expr(&self, expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Const(value) => value.to_string(),
+            ExprKind::Local(local) => self.local(*local),
+            ExprKind::Assign { local, value } => {
+                format!("({} = {})", self.local(*local), self.expr(value))
+            }
+            ExprKind::Increment {
+                local,
+                delta,
+                prefix,
+                from,
+            } => {
+                let name = self.local(*local);
+                let symbol = if *delta > 0.0 { "++" } else { "--" };
+                let update = if *prefix {
+                    format!("{symbol}{name}")
+                } else {
+                    format!("{name}{symbol}")
+                };
+                match from {
+                    Some(Kind::Number) => update,
+                    Some(kind) => format!("{update} /* from {} */", kind.name()),
+                    None => format!("dyn({update})"),
+                }
+            }
+            ExprKind::Arith { op, left, right } => {
+                format!(
+                    "num.{}({}, {})",
+                    op.name(),
+                    self.expr(left),
+                    self.expr(right)
+                )
+            }
+            ExprKind::Concat { left, right } => {
+                format!("str.concat({}, {})", self.expr(left), self.expr(right))
+            }
+            ExprKind::NumberCompare { op, left, right } => {
+                format!(
+                    "num.{}({}, {})",
+                    op.name(),
+                    self.expr(left),
+                    self.expr(right)
+                )
+            }
+            ExprKind::StringCompare { op, left, right } => {
+                format!(
+                    "str.{}({}, {})",
+                    op.name(),
+                    self.expr(left),
+                    self.expr(right)
+                )
+            }
+            ExprKind::Same {
+                kind,
+                negate,
+                left,
+                right,
+            } => format!(
+                "{}<{}>({}, {})",
+                if *negate { "ne" } else { "eq" },
+                kind.name(),
+                self.expr(left),
+                self.expr(right)
+            ),
+            ExprKind::Negate(operand) => format!("num.neg({})", self.expr(operand)),
+            ExprKind::Not(operand) => format!("not({})", self.expr(operand)),
+            ExprKind::TypeOf { from, value } => {
+                format!("typeof<{}>({})", from.name(), self.expr(value))
+            }
+            ExprKind::Convert { to, from, value } => {
+                format!("to_{}<{}>({})", to.name(), from.name(), self.expr(value))
+            }
+            ExprKind::Dynamic { op, operands } => {
+                format!("dyn.{}({})", op.name(), self.list(operands))
+            }
+            ExprKind::Logical {
+                op,
+                test,
+                left,
+                right,
+            } => match test {
+                Some(kind) => format!(
+                    "{}<{}>({}, {})",
+                    op.name(),
+                    kind.name(),
+                    self.expr(left),
+                    self.expr(right)
+                ),
+                None => format!(
+                    "dyn.{}({}, {})",
+                    op.name(),
+                    self.expr(left),
+                    self.expr(right)
+                ),
+            },
+            ExprKind::Conditional {
+                condition,
+                then,
+                otherwise,
+            } => format!(
+                "({} ? {} : {})",
+                self.expr(condition),
+                self.expr(then),
+                self.expr(otherwise)
+            ),
+            ExprKind::Call { spec, args, extra } => {
+                let name = self
+                    .specs
+                    .get(*spec)
+                    .map_or_else(|| String::from("<missing>"), |spec| self.spec_name(spec));
+                if extra.is_empty() {
+                    format!("{name}({})", self.list(args))
+                } else {
+                    format!("{name}({} | extra: {})", self.list(args), self.list(extra))
+                }
+            }
+            ExprKind::Unreachable(operands) => format!("unreachable({})", self.list(operands)),
+        }
+    }
+}

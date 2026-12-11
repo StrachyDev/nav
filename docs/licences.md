@@ -51,6 +51,11 @@ licences des dépendances utilisées et étudiées pour la suite sont les suivan
 | `lightningcss` | MPL-2.0 | copyleft faible, au niveau du fichier |
 | `tiny-skia` | BSD-3-Clause | permissive avec clause de non-endossement |
 | `markup5ever_rcdom` | MIT OR Apache-2.0 | permissive, mais DOM de test non supporté |
+| `cranelift-*`, `regalloc2`, `target-lexicon`, `wasmtime-internal-*` (code natif de `nav-js`) | Apache-2.0 WITH LLVM-exception | permissive ; l'exception LLVM dispense de reproduire la mention dans les binaires |
+| `region` (dépendance de `cranelift-jit`) | MIT | permissive |
+| `foldhash` (dépendance de `cranelift-codegen`) | Zlib | permissive |
+| `mach2` (dépendance macOS de `region`) | BSD-2-Clause OR MIT OR Apache-2.0 | permissive |
+| `anyhow`, `arbitrary`, `gimli`, `hashbrown`, `heck`, `rustc-hash`, `fnv` | MIT OR Apache-2.0 | permissive |
 | Corpus `html5lib-tests` (données de test) | MIT | permissive |
 
 Les licences peuvent changer selon les versions. Il faut vérifier les métadonnées
@@ -196,7 +201,11 @@ sont :
 - `image` 0.25.10, sous `MIT OR Apache-2.0` ;
 - `fontdue` 0.9.5, sous `MIT OR Apache-2.0 OR Zlib` ;
 - `softbuffer` 0.4.8, sous `MIT OR Apache-2.0` ;
-- `winit` 0.30.13, sous `Apache-2.0`.
+- `winit` 0.30.13, sous `Apache-2.0` ;
+- `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`,
+  `cranelift-module` et `cranelift-native` 0.138.1, sous
+  `Apache-2.0 WITH LLVM-exception`, utilisés par le compilateur JavaScript
+  expérimental `nav-js` seulement.
 
 `divan` 0.1.21 (MIT OR Apache-2.0) est utilisé uniquement en dépendance de
 développement pour les benchmarks.
