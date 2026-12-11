@@ -69,7 +69,8 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
             if cx.args.is_empty() {
                 JsValue::Number(0.0)
             } else {
-                JsValue::Number(value::to_number(&cx.arg(0))?)
+                let value = cx.arg(0);
+                JsValue::Number(super::convert::to_number(cx.invoke, &value)?)
             }
         }
         Builtin::BooleanConstructor => JsValue::Boolean(value::to_boolean(&cx.arg(0))),

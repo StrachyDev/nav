@@ -2150,7 +2150,11 @@ fn arith(op: ArithOp, left: Expr, right: Expr) -> Expr {
     let ty = types::arith_result(op, left.ty, right.ty);
     if op == ArithOp::Add {
         match (left.ty.single(), right.ty.single()) {
-            // An object operand becomes its string, so `+` concatenates.
+            // An object becomes whatever its conversion gives.
+            (Some(l), Some(r)) if l.is_object_like() || r.is_object_like() => {
+                return dynamic(DynamicOp::Add, vec![left, right], ty);
+            }
+            // A string operand makes `+` concatenate.
             (Some(l), Some(r)) if l.becomes_string() || r.becomes_string() => {
                 return boxed(
                     ExprKind::Concat {
@@ -2178,12 +2182,12 @@ fn compare(op: CompareOp, left: Expr, right: Expr) -> Expr {
     let ty = types::boolean_result(&[left.ty, right.ty]);
     let may_become_string = |ty: TypeSet| ty.kinds().any(Kind::becomes_string);
     match (left.ty.single(), right.ty.single()) {
-        // Operands compare as strings only when both become strings.
-        (Some(l), Some(r)) if l.becomes_string() && r.becomes_string() => Expr {
+        // Operands compare as strings only when both are strings.
+        (Some(Kind::String), Some(Kind::String)) => Expr {
             kind: ExprKind::StringCompare {
                 op,
-                left: Box::new(to_string(left, l)),
-                right: Box::new(to_string(right, r)),
+                left: Box::new(to_string(left, Kind::String)),
+                right: Box::new(to_string(right, Kind::String)),
             },
             ty,
         },

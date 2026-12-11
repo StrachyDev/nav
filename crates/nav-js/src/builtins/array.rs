@@ -199,9 +199,9 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 JsValue::Undefined => Arc::from(","),
                 separator => value::to_js_string(&separator)?,
             };
-            JsValue::String(heap::array_join(&object, &separator)?)
+            JsValue::String(super::convert::join(cx.invoke, &object, &separator)?)
         }
-        Builtin::ArrayToString => JsValue::String(heap::array_join(&object, ",")?),
+        Builtin::ArrayToString => JsValue::String(super::convert::join(cx.invoke, &object, ",")?),
         Builtin::ArrayReverse => {
             let mut values = heap::array_values(&object);
             values.reverse();

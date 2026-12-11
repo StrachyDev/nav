@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{FuncId, FunctionKind, LogicalOp, PropKind};
+use crate::ast::{ArithOp, FuncId, FunctionKind, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
 use crate::heap::{self, Callable, FunctionMeta, ObjectRef, PropertyKey};
 use crate::infer::SpecId;
@@ -448,11 +448,13 @@ impl<'a> Machine<'a> {
                     Some(kind) => {
                         self.counters.typed += 1;
                         expect_kind(old, *kind)?;
-                        value::to_number(old)?
+                        let old = old.clone();
+                        self.number_any(&old)?
                     }
                     None => {
                         self.counters.dynamic += 1;
-                        value::to_number(old)?
+                        let old = old.clone();
+                        self.number_any(&old)?
                     }
                 };
                 let new = old + delta;
@@ -525,8 +527,8 @@ impl<'a> Machine<'a> {
                 }
                 self.counters.typed += 1;
                 match to {
-                    Target::Number => JsValue::Number(value::to_number(&operand)?),
-                    Target::String => JsValue::String(value::to_js_string(&operand)?),
+                    Target::Number => JsValue::Number(self.number_any(&operand)?),
+                    Target::String => JsValue::String(self.string_any(&operand)?),
                     Target::Boolean => JsValue::Boolean(value::to_boolean(&operand)),
                 }
             }
@@ -597,7 +599,8 @@ impl<'a> Machine<'a> {
             } => {
                 self.counters.dynamic += 1;
                 let cell = self.cell(*place, frame)?;
-                let old = value::to_number(&heap::cell_get(&cell, name)?)?;
+                let old = heap::cell_get(&cell, name)?;
+                let old = self.number_any(&old)?;
                 let new = old + delta;
                 heap::cell_set(&cell, JsValue::Number(new), name)?;
                 JsValue::Number(if *prefix { new } else { old })
@@ -634,7 +637,7 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
@@ -675,7 +678,7 @@ impl<'a> Machine<'a> {
                         builtins::intrinsic::copy_properties(self, &object, &source, &[])?;
                         continue;
                     }
-                    let key = heap::property_key(&self.key_value(key, frame)?)?;
+                    let key = self.prop_key(key, frame)?;
                     let value = self.eval(operand, frame)?;
                     heap::define_literal(&object, &key, *kind, value)?;
                 }
@@ -690,7 +693,7 @@ impl<'a> Machine<'a> {
             }
             ExprKind::GetProp { object, key } => {
                 let receiver = self.eval(object, frame)?;
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
                 builtins::get(self, &receiver, &key)?
             }
@@ -708,30 +711,21 @@ impl<'a> Machine<'a> {
                     // The right-hand side runs before the receiver is checked.
                     None => {
                         let result = self.eval(operand, frame)?;
-                        builtins::set(
-                            self,
-                            &receiver,
-                            &heap::property_key(&key)?,
-                            result.clone(),
-                            *strict,
-                        )?;
+                        let property = self.value_key(&key)?;
+                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
                         result
                     }
                     // The property is read before the right-hand side runs.
                     // The key converts once to read and again to write, after
                     // the right-hand side, which may have changed it.
                     Some(op) => {
-                        let old = builtins::get(self, &receiver, &heap::property_key(&key)?)?;
+                        let property = self.value_key(&key)?;
+                        let old = builtins::get(self, &receiver, &property)?;
                         let right = self.eval(operand, frame)?;
-                        let result = value::binary_arith(*op, &old, &right)?;
+                        let result = self.arith_any(*op, &old, &right)?;
                         self.charge_string(&result)?;
-                        builtins::set(
-                            self,
-                            &receiver,
-                            &heap::property_key(&key)?,
-                            result.clone(),
-                            *strict,
-                        )?;
+                        let property = self.value_key(&key)?;
+                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
                         result
                     }
                 }
@@ -744,9 +738,10 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                let old = value::to_number(&builtins::get(self, &receiver, &key)?)?;
+                let old = builtins::get(self, &receiver, &key)?;
+                let old = self.number_any(&old)?;
                 let new = old + delta;
                 builtins::set(self, &receiver, &key, JsValue::Number(new), *strict)?;
                 JsValue::Number(if *prefix { new } else { old })
@@ -761,6 +756,60 @@ impl<'a> Machine<'a> {
             return Err(mismatch(expr.ty, &result, "an expression"));
         }
         Ok(result)
+    }
+
+    /// `value` as a property key, through the script's `toString` when it
+    /// defines one.
+    fn value_key(&mut self, value: &JsValue) -> Result<PropertyKey, Error> {
+        if value.as_object().is_some() {
+            return builtins::convert::property_key(self, value);
+        }
+        heap::property_key(value)
+    }
+
+    /// The key `key in object` looks for: an object key converts, through
+    /// the script's `toString` when it defines one, once `object` is known
+    /// to be an object.
+    fn in_key(&mut self, key: &JsValue, object: &JsValue) -> Result<JsValue, Error> {
+        if key.as_object().is_some() && object.as_object().is_some() {
+            return Ok(JsValue::String(self.string_any(key)?));
+        }
+        Ok(key.clone())
+    }
+
+    /// `ToNumber` of a value of any kind.
+    fn number_any(&mut self, value: &JsValue) -> Result<f64, Error> {
+        if value.as_object().is_some() {
+            return builtins::convert::to_number(self, value);
+        }
+        value::to_number(value)
+    }
+
+    /// `ToString` of a value of any kind.
+    fn string_any(&mut self, value: &JsValue) -> Result<Arc<str>, Error> {
+        if value.as_object().is_some() {
+            return builtins::convert::to_string(self, value);
+        }
+        value::to_js_string(value)
+    }
+
+    /// `a op b` on values of any kind: objects become primitives first.
+    fn arith_any(&mut self, op: ArithOp, a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+        if a.as_object().is_some() || b.as_object().is_some() {
+            let hint = if op == ArithOp::Add {
+                builtins::convert::Hint::Default
+            } else {
+                builtins::convert::Hint::Number
+            };
+            let (a, b) = builtins::convert::operands(self, a, b, hint)?;
+            return value::binary_arith(op, &a, &b);
+        }
+        value::binary_arith(op, a, b)
+    }
+
+    fn prop_key(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<PropertyKey, Error> {
+        let value = self.key_value(key, frame)?;
+        self.value_key(&value)
     }
 
     fn key_value(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
@@ -783,23 +832,28 @@ impl<'a> Machine<'a> {
         self.counters.dynamic += 1;
         Ok(match (op, values.as_slice()) {
             (DynamicOp::Add, [a, b]) => {
-                let result = value::add(a, b)?;
+                let result = builtins::convert::add(self, a, b)?;
                 self.charge_string(&result)?;
                 result
             }
-            (DynamicOp::Compare(op), [a, b]) => JsValue::Boolean(value::compare(op, a, b)?),
+            (DynamicOp::Compare(op), [a, b]) => {
+                JsValue::Boolean(builtins::convert::compare(self, op, a, b)?)
+            }
             (DynamicOp::StrictEquals { negate }, [a, b]) => {
                 JsValue::Boolean(value::strict_equals(a, b) != negate)
             }
             (DynamicOp::LooseEquals { negate }, [a, b]) => {
-                JsValue::Boolean(value::loose_equals(a, b)? != negate)
+                JsValue::Boolean(builtins::convert::loose_equals(self, a, b)? != negate)
             }
-            (DynamicOp::In, [key, object]) => JsValue::Boolean(heap::has_in(key, object)?),
+            (DynamicOp::In, [key, object]) => {
+                let key = self.in_key(key, object)?;
+                JsValue::Boolean(heap::has_in(&key, object)?)
+            }
             (DynamicOp::InstanceOf, [value, constructor]) => {
                 JsValue::Boolean(heap::instance_of(value, constructor)?)
             }
-            (DynamicOp::ToString, [a]) => JsValue::String(value::to_js_string(a)?),
-            (DynamicOp::ToNumber, [a]) => JsValue::Number(value::to_number(a)?),
+            (DynamicOp::ToString, [a]) => JsValue::String(self.string_any(a)?),
+            (DynamicOp::ToNumber, [a]) => JsValue::Number(self.number_any(a)?),
             (DynamicOp::ToBoolean, [a]) => JsValue::Boolean(value::to_boolean(a)),
             (DynamicOp::Typeof, [a]) => JsValue::string(value::type_of(a)),
             _ => {
@@ -951,7 +1005,7 @@ impl<'a> Machine<'a> {
                 let Some(receiver) = self.chain(object, frame)? else {
                     return Ok(None);
                 };
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
                 Ok(Some(builtins::get(self, &receiver, &key)?))
             }
@@ -965,7 +1019,7 @@ impl<'a> Machine<'a> {
                 let Some(receiver) = self.chain(object, frame)? else {
                     return Ok(None);
                 };
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 let callee = builtins::get(self, &receiver, &key)?;
                 if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
                     return Ok(None);
@@ -1020,7 +1074,7 @@ impl<'a> Machine<'a> {
                 ..
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 (builtins::get(self, &receiver, &key)?, receiver, args, text)
             }
             _ => return Err(internal("not a call")),
@@ -1257,7 +1311,7 @@ impl<'a> Machine<'a> {
                 call,
             } => {
                 let receiver = self.eval(this, frame)?;
-                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let key = self.prop_key(key, frame)?;
                 let class = self.eval(class, frame)?;
                 let home = if *is_static {
                     class

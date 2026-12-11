@@ -102,12 +102,8 @@ fn the_global_object_and_wrappers_are_unsupported() {
         "let f = function () { return this; }; f.call(null);",
         "let o = {m() { return function () { return this; }; }}; o.m()();",
         "let f = function () { return this; }.bind(undefined); f();",
-        "let o = {toString() { return 'x'; }}; '' + o;",
-        "class A { toString() { return 'x'; } } String(new A());",
         "class A extends Array {} new A();",
         "class F extends Function {} new F();",
-        "let o = {}; o.valueOf = () => 1; o + 1;",
-        "let p = {toString: () => 'p'}; let o = Object.create(p); `${o}`;",
         "Object.prototype.x = 1;",
         "Array.prototype.last = function () { return 1; };",
     ];

@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés), lever la limite des `toString` du script | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -1268,6 +1268,35 @@ formes courantes, que le tableau vérifie mot pour mot ; pour les autres, le
 type de l'erreur est le même mais le texte peut différer. Les programmes
 aléatoires comparent donc le type des erreurs attrapées.
 
+### M6k — conversions par le `toString` et le `valueOf` du script
+
+Jusqu'ici, convertir un objet dont la chaîne définit `toString` ou
+`valueOf` était refusé, pour que les conversions restent du code pur. Avec
+les classes, c'était le refus le plus visible. Les conversions pures
+restent telles quelles et refusent toujours ; de nouvelles conversions,
+dans `builtins/convert.rs`, passent d'abord par l'interprète quand la valeur
+est un tel objet (ou un tableau qui en contient) : `ToPrimitive` appelle
+`valueOf` puis `toString` (`toString` d'abord pour une chaîne), le premier
+qui donne une primitive, comme JavaScript.
+
+Elles sont branchées là où les objets se convertissent le plus souvent :
+`+`, l'arithmétique, les comparaisons, `==`, les gabarits, `++`, les
+affectations composées, les clés calculées (`o[obj]`, `obj in o`),
+`String()`, `Number()`, `join` et `toString` des tableaux, à travers les
+cycles. L'ordre des appels est celui de JavaScript (opérande gauche, puis
+droite). Un endroit qui n'y passe pas encore (un argument de `Math.max`,
+le tri par défaut…) refuse toujours la conversion plutôt que de donner un
+autre résultat.
+
+L'inférence de types change en conséquence : un objet peut devenir un
+nombre comme une chaîne, donc `objet + x` n'est plus compilé en
+concaténation mais en addition dynamique, et deux objets ne se comparent
+plus comme des chaînes.
+
+Vérification : 81 cas calculés par Node.js
+(`tests/data/gen-user-conversions.js`), dont l'ordre des appels et les
+erreurs ; les huit comparaisons précédentes inchangées.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1306,7 +1335,8 @@ aléatoires comparent donc le type des erreurs attrapées.
 | 2026-12-11 | `1d43c58` | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
 | 2026-12-11 | `8c19387` | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
 | 2026-12-11 | `30579b6` | M6i (4e) | Classes, `extends`, `super`, champs, membres statiques, paramètres de reste, `new.target` transmis | 231 cas et 3 200 hiérarchies aléatoires identiques à Node.js |
-| 2026-12-12 | — | M6j (4f) | Déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` | 256 cas et 3 200 programmes aléatoires identiques à Node.js (types d'erreurs) |
+| 2026-12-12 | `b763292` | M6j (4f) | Déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` | 256 cas et 3 200 programmes aléatoires identiques à Node.js (types d'erreurs) |
+| 2026-12-12 | — | M6k | Conversions par le `toString` et le `valueOf` du script | 81 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 

@@ -146,7 +146,10 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             if cx.args.is_empty() {
                 return Ok(JsValue::string(""));
             }
-            return Ok(JsValue::String(value::to_js_string(&cx.arg(0))?));
+            let value = cx.arg(0);
+            return Ok(JsValue::String(super::convert::to_string(
+                cx.invoke, &value,
+            )?));
         }
         Builtin::StringFromCharCode => {
             let mut code_units = Vec::with_capacity(cx.args.len());

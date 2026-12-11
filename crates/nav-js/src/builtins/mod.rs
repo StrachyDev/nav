@@ -19,6 +19,7 @@
 
 mod array;
 mod console;
+pub(crate) mod convert;
 mod error;
 mod function;
 pub(crate) mod intrinsic;

@@ -295,3 +295,10 @@ fn destructuring_matches_javascript() {
 fn random_destructuring_programs_match_javascript() {
     check_table(include_str!("data/destructuring-programs.tsv"), 200);
 }
+
+/// Objects converted through the script's own `toString` and `valueOf`;
+/// `tests/data/gen-user-conversions.js` generates the table.
+#[test]
+fn user_conversions_match_javascript() {
+    check_table(include_str!("data/user-conversions.tsv"), 80);
+}

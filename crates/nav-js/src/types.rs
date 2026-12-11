@@ -49,12 +49,17 @@ impl Kind {
         }
     }
 
-    /// Whether `ToPrimitive` turns a value of this kind into a string: a
-    /// string, an object (which converts through its string, since scripts
-    /// cannot define `valueOf` or `toString` yet) or a function (its source
-    /// text).
+    /// Whether `ToPrimitive` may turn a value of this kind into a string:
+    /// a string, an object or a function (their `toString`).
     pub(crate) fn becomes_string(self) -> bool {
         matches!(self, Kind::String | Kind::Object | Kind::Function)
+    }
+
+    /// Whether the value is an object or a function, whose conversion to a
+    /// primitive may run the script's `valueOf` or `toString` and give any
+    /// primitive.
+    pub(crate) fn is_object_like(self) -> bool {
+        matches!(self, Kind::Object | Kind::Function)
     }
 
     /// The result of `typeof` for a value of this kind.
@@ -160,12 +165,14 @@ pub(crate) fn add_result(left: TypeSet, right: TypeSet) -> TypeSet {
     let mut result = TypeSet::EMPTY;
     for a in left.kinds() {
         for b in right.kinds() {
-            let kind = if a.becomes_string() || b.becomes_string() {
-                Kind::String
+            let kinds = if a.is_object_like() || b.is_object_like() {
+                TypeSet::STRING.union(TypeSet::NUMBER)
+            } else if a.becomes_string() || b.becomes_string() {
+                TypeSet::STRING
             } else {
-                Kind::Number
+                TypeSet::NUMBER
             };
-            result = result.union(TypeSet::of(kind));
+            result = result.union(kinds);
         }
     }
     result

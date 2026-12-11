@@ -423,6 +423,9 @@ struct Heap {
     builtins: RefCell<Vec<(Builtin, ObjectRef)>>,
     /// The namespace objects of the run.
     namespaces: RefCell<Vec<(Global, ObjectRef)>>,
+    /// The arrays `Array.prototype.join` is joining through the script's
+    /// conversions, for cycles.
+    joining: RefCell<Vec<usize>>,
     /// The value of the last `throw`, with its key, until a `catch` takes it.
     thrown: RefCell<Option<(u64, JsValue)>>,
     next_thrown: Cell<u64>,
@@ -445,6 +448,7 @@ thread_local! {
             builtins: RefCell::new(Vec::new()),
             namespaces: RefCell::new(Vec::new()),
             thrown: RefCell::new(None),
+            joining: RefCell::new(Vec::new()),
             next_thrown: Cell::new(0),
             output: RefCell::new(Vec::new()),
             output_bytes: Cell::new(0),
@@ -2747,6 +2751,63 @@ pub(crate) fn object_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
     let mut active = Vec::new();
     append_object(object, &mut text, &mut active, ",")?;
     Ok(Arc::from(text))
+}
+
+/// Whether converting `value` to a primitive would run the script's code:
+/// an object whose chain defines `toString` or `valueOf`, or an array that
+/// holds one.
+pub(crate) fn needs_script(value: &JsValue) -> bool {
+    let (JsValue::Object(object) | JsValue::Function(object)) = value else {
+        return false;
+    };
+    let mut seen = Vec::new();
+    needs_script_in(object, &mut seen)
+}
+
+fn needs_script_in(object: &ObjectRef, seen: &mut Vec<usize>) -> bool {
+    if seen.contains(&object.address()) || seen.len() >= MAX_NESTING {
+        return false;
+    }
+    if matches!(refuse_user_conversion(object), Err(error) if error.kind() == ErrorKind::Unsupported)
+    {
+        return true;
+    }
+    if object.class() != Class::Array {
+        return false;
+    }
+    seen.push(object.address());
+    let elements = object.0.borrow().elements.clone();
+    let found = elements.iter().any(|element| match element {
+        JsValue::Object(inner) | JsValue::Function(inner) => needs_script_in(inner, seen),
+        _ => false,
+    });
+    seen.pop();
+    found
+}
+
+/// Starts joining `array` through the script's conversions: `false` when
+/// it is already being joined.
+pub(crate) fn enter_join(array: &ObjectRef) -> bool {
+    HEAP.with(|heap| {
+        let mut joining = heap.joining.borrow_mut();
+        if joining.contains(&array.address()) {
+            return false;
+        }
+        joining.push(array.address());
+        true
+    })
+}
+
+pub(crate) fn leave_join(array: &ObjectRef) {
+    HEAP.with(|heap| {
+        let mut joining = heap.joining.borrow_mut();
+        if let Some(position) = joining
+            .iter()
+            .rposition(|address| *address == array.address())
+        {
+            joining.remove(position);
+        }
+    });
 }
 
 /// The `toString` a conversion would call.

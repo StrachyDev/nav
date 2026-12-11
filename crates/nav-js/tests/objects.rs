@@ -296,11 +296,9 @@ fn errors_match_javascript() {
     }
     for source in [
         "let o = {}; o.toLocaleString;",
-        "let o = {toString() { return 'a'; }}; [o].join();",
         "let a = []; a.keys;",
         "\"a\".localeCompare;",
         "(1).toPrecision;",
-        "let o = {}; o.valueOf = () => 1; o * 2;",
         "let a = [1]; a.length = 0;",
         "\"\\uD83D\\uDE00\"[0];",
     ] {
