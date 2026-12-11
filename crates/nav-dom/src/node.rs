@@ -17,7 +17,10 @@ impl NodeId {
         Self(NonZeroU32::new(value).expect("node index is non-zero"))
     }
 
-    pub(crate) fn index(self) -> usize {
+    /// Returns the arena index of this node.
+    ///
+    /// The index is only meaningful for the document that created the node.
+    pub fn index(self) -> usize {
         (self.0.get() - 1) as usize
     }
 }

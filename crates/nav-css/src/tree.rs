@@ -2,8 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
-
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::selector::INLINE_SPECIFICITY;
@@ -16,7 +14,9 @@ pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
 /// Computed styles indexed by node.
 #[derive(Debug)]
 pub struct StyleTree {
-    styles: HashMap<NodeId, ComputedStyle>,
+    /// One style per arena slot, indexed by `NodeId::index`. Using a dense
+    /// vector avoids the hash buckets and hashing cost of a map.
+    styles: Vec<ComputedStyle>,
 }
 
 impl StyleTree {
@@ -45,8 +45,7 @@ impl StyleTree {
 
     fn compute_with(document: &Document, sheets: &[&StyleSheet], viewport_width: f32) -> Self {
         let initial = ComputedStyle::initial();
-        let mut styles = HashMap::new();
-        styles.insert(document.root(), initial.clone());
+        let mut styles = vec![initial.clone(); document.node_count()];
 
         let root_element = document.children(document.root()).find(|&node| {
             matches!(
@@ -67,7 +66,7 @@ impl StyleTree {
             };
             let style = compute_style(document, root_element, &initial, &context, true);
             root_font_size = style.font_size;
-            styles.insert(root_element, style.clone());
+            styles[root_element.index()] = style.clone();
             let context = ComputeContext {
                 sheets,
                 viewport_width,
@@ -95,7 +94,7 @@ impl StyleTree {
 
     /// Returns the computed style for `node`.
     pub fn get(&self, node: NodeId) -> Option<&ComputedStyle> {
-        self.styles.get(&node)
+        self.styles.get(node.index())
     }
 }
 
@@ -119,10 +118,10 @@ fn compute_node(
     node: NodeId,
     parent_style: &ComputedStyle,
     context: &ComputeContext<'_>,
-    styles: &mut HashMap<NodeId, ComputedStyle>,
+    styles: &mut [ComputedStyle],
 ) {
     let style = compute_style(document, node, parent_style, context, false);
-    styles.insert(node, style.clone());
+    styles[node.index()] = style.clone();
 
     for child in document.children(node) {
         compute_node(document, child, &style, context, styles);

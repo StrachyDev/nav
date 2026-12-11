@@ -39,6 +39,11 @@ impl Document {
         self.nodes.get(id.index())
     }
 
+    /// Returns the number of nodes in the arena, including detached nodes.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// Creates an HTML element with the given name and attributes.
     pub fn create_element(
         &mut self,
