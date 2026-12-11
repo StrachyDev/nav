@@ -746,9 +746,11 @@ sur l'IR, sans reparser le CSS.
 
 L'index par compound le plus à droite est construit une fois avec le programme.
 Les déclarations sont stockées dans une arène plate et `Declaration` fait
-56 octets. Les listes internes des sélecteurs et des compounds sont des
-`Box<[T]>`, sans capacité réservée inutile. L'internement des chaînes et
-l'arène d'opérations de sélecteurs restent à évaluer après mesure.
+40 octets : les variants `Custom` et `Pending`, seuls à posséder deux `String`,
+partagent un `CustomDeclaration` boxé. Les listes internes des sélecteurs et
+des compounds sont des `Box<[T]>`, sans capacité réservée inutile.
+L'internement des chaînes et l'arène d'opérations de sélecteurs restent à
+évaluer après mesure.
 
 Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.

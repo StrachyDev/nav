@@ -270,14 +270,14 @@ n'est plus reparsé pour un autre viewport : seules les conditions `@media` sont
 réévaluées. La sonde relève le RSS après `load`, après layout, puis après un
 restyle à 400 px, et chronomètre chaque étape.
 
-| Étape | M0b | M1a | M1b |
-| --- | ---: | ---: | ---: |
-| `chatprime`, après `load` | 88-95 Mo | 93-94 Mo | 89 Mo |
-| `chatprime`, après layout | 105-112 Mo | 111 Mo | 106 Mo |
-| `chatprime`, restyle 400 px | 147 Mo en 4,56 s | 127-128 Mo en 3,6-3,8 s | 123 Mo en 3,43 s |
-| `youtube`, après `load` | 129-131 Mo | 133 Mo | 126 Mo |
-| `youtube`, après layout | 140-142 Mo | 144 Mo | 137 Mo |
-| `youtube`, restyle 400 px | 185 Mo en 408 ms | 154 Mo en 220-233 ms | 147 Mo en 235-238 ms |
+| Étape | M0b | M1a | M1b | M1c |
+| --- | ---: | ---: | ---: | ---: |
+| `chatprime`, après `load` | 88-95 Mo | 93-94 Mo | 89 Mo | 88-89 Mo |
+| `chatprime`, après layout | 105-112 Mo | 111 Mo | 106 Mo | 106 Mo |
+| `chatprime`, restyle 400 px | 147 Mo en 4,56 s | 127-128 Mo en 3,6-3,8 s | 123 Mo en 3,43 s | 122-123 Mo en 3,35-3,36 s |
+| `youtube`, après `load` | 129-131 Mo | 133 Mo | 126 Mo | 127-128 Mo |
+| `youtube`, après layout | 140-142 Mo | 144 Mo | 137 Mo | 135-136 Mo |
+| `youtube`, restyle 400 px | 185 Mo en 408 ms | 154 Mo en 220-233 ms | 147 Mo en 235-238 ms | 144-145 Mo en 236-237 ms |
 
 Le RSS au chargement de M1a est égal ou légèrement supérieur à M0b : M0b ne
 gardait que la source brute, M1a garde en plus l'IR compilé. Le gain est
@@ -294,13 +294,21 @@ identique, sans gain de temps mesurable. Le pic de la CLI complète reste
 quasi inchangé (~123 Mo pour `chatprime`, ~153 Mo pour `youtube`) : il est
 atteint pendant le parsing, avant la compaction de l'IR.
 
+M1c boxe `Custom` et `Pending` dans un `CustomDeclaration` partagé. Ce sont les
+seuls variants de `Declaration` qui possèdent deux `String` ; les sortir de
+l'énumération ramène `Declaration` de 56 à 40 octets et `ParsedDeclaration` de
+64 à 48. Le RSS retenu ne bouge presque pas, mais le pic de la CLI baisse de
+3 Mo pour `chatprime` (122,7→119,7 Mo) et de 7 Mo pour `youtube`
+(152,6→145,3 Mo) : les arènes de déclarations sont plus petites pendant le
+parsing et la cascade. Le rendu reste identique.
+
 Avec `MALLOC_TRIM_THRESHOLD_=0`, M1a donne ~91/108/125 Mo pour `chatprime` et
 ~108/116/126 Mo pour `youtube` après `load`/layout/restyle. Sur la CLI complète
-(`--out`), le pic est ~123 Mo pour `chatprime` et ~152 Mo pour `youtube`,
+(`--out`), le pic M1c est ~120 Mo pour `chatprime` et ~145 Mo pour `youtube`,
 contre ~132/153 Mo avant M0. Le programme ajoute donc quelques mégaoctets par
 rapport à M0b, mais reste bien en dessous de l'AST qu'il remplace.
 
-M1c devra réduire ce coût résiduel : internement des chaînes et spans source.
+M1d devra réduire ce coût résiduel : internement des chaînes et spans source.
 Tant que la source brute est conservée, l'IR s'ajoute à elle ; la cible
 réaliste est de rendre cet ajout petit et prévisible, pas de faire disparaître
 la source.

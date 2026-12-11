@@ -106,8 +106,10 @@ Principes et état :
   droite, source brute conservée, AST du parseur jeté après compilation ;
 - **fait en M1b** : les listes internes des sélecteurs et des compounds sont
   des `Box<[T]>`, sans capacité réservée inutile ;
-- **reste pour M1c** : internement des noms et valeurs, arène d'opérations de
-  sélecteurs, `source_map` avec spans, `Value` compact ;
+- **fait en M1c** : les déclarations personnalisées et différées sont boxées,
+  ce qui ramène `Declaration` de 56 à 40 octets ;
+- **reste pour M1d** : internement des noms et valeurs, arène d'opérations de
+  sélecteurs, `source_map` avec spans ;
 - IDs de règles stables dès maintenant pour préparer insertion/suppression ;
 - `source_map` servira à reconstruire `cssText` ou répondre au CSSOM ;
 - source brute conservée comme filet de sécurité.
@@ -115,7 +117,9 @@ Principes et état :
 L'IR M1a est déjà réutilisé par la cascade et par
 `Page::styles_for_viewport` : changer de viewport ne reparse plus le CSS. M1b
 réduit encore la mémoire retenue de 4 à 7 Mo sur les pages extrêmes, sans
-changer le rendu ; le pic de la CLI reste dominé par le parsing initial.
+changer le rendu. M1c abaisse surtout le pic de la CLI (3 à 7 Mo) : les
+déclarations plus petites réduisent les allocations pendant le parsing et la
+cascade, avant même que l'IR final ne soit compacté.
 
 Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
 
@@ -272,17 +276,27 @@ slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
   comportement.
 - Résultat : 4 à 7 Mo de moins sur les pages extrêmes, rendu identique.
 
-**M1c — internement et spans (à venir).**
+**M1c — déclarations personnalisées boxées.**
+
+- `Custom` et `Pending` partagent un `CustomDeclaration` boxé : ce sont les
+  seuls variants qui possèdent deux `String`.
+- `Declaration` passe de 56 à 40 octets, `ParsedDeclaration` de 64 à 48.
+- Les déclarations typées restent inchangées ; les valeurs brutes ne sont
+  désallouées qu'après la cascade.
+- Résultat : pic CLI en baisse de 3 à 7 Mo, rendu identique.
+
+**M1d — internement et spans (à venir).**
 
 - Interner les noms de propriétés, classes, identifiants et valeurs.
-- Remplacer les `Vec` internes des sélecteurs par une arène d'opérations.
+- Remplacer les listes internes des sélecteurs par une arène d'opérations.
 - Ajouter les spans source pour le CSSOM et le debug.
 - Mesurer avant/après ; ne pas complexifier sans gain démontré.
 
-Les résultats M1a/M1b sont dans [`profiling.md`](profiling.md). Le principal
-gain de M1a n'est pas le RSS au chargement, proche de M0b, mais le restyle :
-plus d'AST temporaire, un pic nettement plus bas et un temps divisé sur
-`youtube`. M1b baisse ensuite la mémoire retenue sans toucher au comportement.
+Les résultats M1a/M1b/M1c sont dans [`profiling.md`](profiling.md). Le
+principal gain de M1a n'est pas le RSS au chargement, proche de M0b, mais le
+restyle : plus d'AST temporaire, un pic nettement plus bas et un temps divisé
+sur `youtube`. M1b baisse la mémoire retenue, puis M1c le pic de compilation,
+sans toucher au comportement.
 
 ### M2 — snapshot
 
@@ -312,6 +326,7 @@ plus d'AST temporaire, un pic nettement plus bas et un temps divisé sur
 | 2026-12-11 | `754cf4d` | M0b | `StyleTree` en `Vec` dense | load `chatprime` 105→88-95 Mo, `youtube` 140→129-131 Mo ; layout 129→105-112 Mo, 147→140-142 Mo |
 | 2026-12-11 | `e0b2ea5` | M1a | `StyleProgram` réutilisé, AST jeté après compilation | load proche de M0b ; restyle `youtube` 408→220 ms et pic 185→154 Mo, `chatprime` 4,6→3,6-3,8 s et pic 147→127-128 Mo |
 | 2026-12-11 | `0c4b737` | M1b | Listes de sélecteurs et de compounds en `Box<[T]>` | load 93-94→89 Mo et 133→126 Mo ; layout 111→106 Mo et 144→137 Mo ; restyle 127→123 Mo et 154→147 Mo ; rendu identique |
+| 2026-12-11 | `6ee58b5` | M1c | `Custom`/`Pending` boxés, `Declaration` 56→40 o | pic CLI 122,7→119,7 Mo et 152,6→145,3 Mo ; RSS retenu stable ; rendu identique |
 
 ## 8. Questions ouvertes
 
