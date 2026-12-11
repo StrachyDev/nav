@@ -371,6 +371,7 @@ fn callee_text(expr: &Expr) -> String {
                 BinaryOp::LooseEq => "==",
                 BinaryOp::LooseNe => "!=",
                 BinaryOp::In => "in",
+                BinaryOp::InstanceOf => "instanceof",
             };
             format!("({} {op} {})", callee_text(left), callee_text(right))
         }
@@ -863,9 +864,11 @@ impl Parser<'_> {
             Some("async") if matches!(self.tokens.get(self.pos + 1), Some(Lexed { token: Token::Ident(word), newline_before: false, .. }) if &**word == "function") => {
                 Err(self.unsupported("async functions are not supported yet"))
             }
-            Some(
-                word @ ("try" | "throw" | "class" | "import" | "export" | "with" | "debugger"),
-            ) => Err(self.unsupported(format!("`{word}` statements are not supported yet"))),
+            Some("throw") => self.throw_statement(),
+            Some("try") => self.try_statement(),
+            Some(word @ ("class" | "import" | "export" | "with" | "debugger")) => {
+                Err(self.unsupported(format!("`{word}` statements are not supported yet")))
+            }
             _ => self.expression_statement(),
         }
     }
@@ -1210,6 +1213,61 @@ impl Parser<'_> {
         Ok(Stmt::Return(value))
     }
 
+    fn throw_statement(&mut self) -> Result<Stmt, Error> {
+        self.advance();
+        if self.newline_before() {
+            return Err(self.syntax("Illegal newline after throw"));
+        }
+        let value = self.expression()?;
+        self.semicolon()?;
+        Ok(Stmt::Throw(value))
+    }
+
+    fn try_statement(&mut self) -> Result<Stmt, Error> {
+        self.advance();
+        let body = self.block_body()?;
+        let mut param = None;
+        let mut handler = None;
+        if self.is_word("catch") {
+            self.advance();
+            if self.eat_punct("(") {
+                if self.is_punct("[") || self.is_punct("{") {
+                    return Err(
+                        self.unsupported("destructuring a caught value is not supported yet")
+                    );
+                }
+                let (name, offset) = self.binding_name()?;
+                param = Some(Ident::new(name, offset));
+                self.expect_punct(")")?;
+            }
+            handler = Some(self.block_body()?);
+        }
+        let finalizer = if self.is_word("finally") {
+            self.advance();
+            Some(self.block_body()?)
+        } else {
+            None
+        };
+        if handler.is_none() && finalizer.is_none() {
+            return Err(self.syntax("Missing catch or finally after try"));
+        }
+        Ok(Stmt::Try {
+            body,
+            param,
+            handler,
+            finalizer,
+        })
+    }
+
+    /// A `{ ... }` block that must be one, as the parts of `try` are.
+    fn block_body(&mut self) -> Result<Vec<Stmt>, Error> {
+        self.expect_punct("{")?;
+        self.context.nested += 1;
+        let body = self.statements_until_brace();
+        self.context.nested -= 1;
+        body
+    }
+
     fn jump_statement(&mut self, is_break: bool) -> Result<Stmt, Error> {
         self.advance();
         let label = match self.token() {
@@ -1527,9 +1585,7 @@ impl Parser<'_> {
                 Token::Punct("<=") => BinaryOp::Compare(CompareOp::Le),
                 Token::Punct(">=") => BinaryOp::Compare(CompareOp::Ge),
                 Token::Ident(word) if &**word == "in" && !self.no_in => BinaryOp::In,
-                Token::Ident(word) if &**word == "instanceof" => {
-                    return Err(self.unsupported("`instanceof` is not supported yet"));
-                }
+                Token::Ident(word) if &**word == "instanceof" => BinaryOp::InstanceOf,
                 _ => break,
             };
             self.advance();
@@ -1684,7 +1740,7 @@ impl Parser<'_> {
             return self.update(operand, increment, true, offset);
         }
         match self.token() {
-            Token::Ident(word) if matches!(&**word, "await" | "new" | "yield") => {
+            Token::Ident(word) if matches!(&**word, "await" | "yield") => {
                 return Err(self.unsupported(format!("`{word}` is not supported yet")));
             }
             _ => {}
@@ -1692,9 +1748,80 @@ impl Parser<'_> {
         self.postfix()
     }
 
+    /// `new callee(args)`, or `new callee` without arguments; the callee is
+    /// a member expression, without calls.
+    fn new_expression(&mut self) -> Result<Expr, Error> {
+        self.advance();
+        if self.is_punct(".") {
+            return Err(self.unsupported("`new.target` is not supported yet"));
+        }
+        self.enter()?;
+        let callee = if self.is_word("new") {
+            self.new_expression()
+        } else {
+            self.primary()
+        };
+        let result = callee.and_then(|mut callee| {
+            let mut levels = 0;
+            let accesses = self.member_accesses(&mut callee, &mut levels);
+            self.depth -= levels;
+            accesses?;
+            let args = if self.eat_punct("(") {
+                let no_in = std::mem::replace(&mut self.no_in, false);
+                let args = self.arguments();
+                self.no_in = no_in;
+                args?
+            } else {
+                Vec::new()
+            };
+            let text = Arc::from(callee_text(&callee));
+            Ok(Expr::New {
+                callee: Box::new(callee),
+                args,
+                text,
+            })
+        });
+        self.leave();
+        result
+    }
+
+    /// `.name` and `[key]` accesses only, for the callee of `new`.
+    fn member_accesses(&mut self, expression: &mut Expr, levels: &mut usize) -> Result<(), Error> {
+        loop {
+            let key = if self.eat_punct(".") {
+                let Token::Ident(name) = self.token() else {
+                    return Err(self.syntax(format!(
+                        "expected a property name after `.`, found {}",
+                        self.describe()
+                    )));
+                };
+                let name = Arc::from(&**name);
+                self.advance();
+                Key::Static(name)
+            } else if self.eat_punct("[") {
+                let key = self.expression()?;
+                self.expect_punct("]")?;
+                Key::Computed(Box::new(key))
+            } else {
+                return Ok(());
+            };
+            self.enter()?;
+            *levels += 1;
+            let object = std::mem::replace(expression, Expr::Literal(Value::Undefined));
+            *expression = Expr::Member {
+                object: Box::new(object),
+                key,
+            };
+        }
+    }
+
     fn postfix(&mut self) -> Result<Expr, Error> {
         let offset = self.offset();
-        let mut expression = self.primary()?;
+        let mut expression = if self.is_word("new") {
+            self.new_expression()?
+        } else {
+            self.primary()?
+        };
         // Each access and call nests one level, like a parenthesis.
         let mut accesses = 0;
         let mut optional = false;
@@ -2129,7 +2256,7 @@ impl Parser<'_> {
                 {
                     Err(self.unsupported("async functions are not supported yet"))
                 }
-                "new" | "class" | "super" | "import" | "yield" | "await" | "delete" | "void" => {
+                "class" | "super" | "import" | "yield" | "await" | "delete" | "void" => {
                     Err(self.unsupported(format!("`{word}` is not supported yet")))
                 }
                 _ if RESERVED.contains(&&*word) => {

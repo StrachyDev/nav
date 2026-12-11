@@ -263,6 +263,26 @@ impl Typer<'_> {
                 }
             }
             Stmt::Labeled { body, .. } => self.block(body),
+            Stmt::Throw(value) => {
+                self.expr(value);
+            }
+            Stmt::Try {
+                body,
+                param,
+                handler,
+                finalizer,
+            } => {
+                self.block(body);
+                if let Some(Var::Local(local)) = param.as_ref().and_then(|param| param.var) {
+                    self.assign(Var::Local(local), TypeSet::ANY);
+                }
+                if let Some(handler) = handler {
+                    self.block(handler);
+                }
+                if let Some(finalizer) = finalizer {
+                    self.block(finalizer);
+                }
+            }
             Stmt::If {
                 condition,
                 then,
@@ -343,7 +363,7 @@ impl Typer<'_> {
             Expr::Var(var) => self.read(*var),
             Expr::FunctionRef(func) | Expr::Function(func) => self.function_value(*func),
             Expr::This { .. } => TypeSet::ANY,
-            Expr::Unbound(_) => TypeSet::EMPTY,
+            Expr::Unbound(_) | Expr::Fail(_) => TypeSet::EMPTY,
             Expr::Sequence(exprs) => {
                 let mut ty = TypeSet::UNDEFINED;
                 let mut reached = true;
@@ -366,6 +386,14 @@ impl Typer<'_> {
                 let object = self.expr(object);
                 let key = self.key(key);
                 types::boolean_result(&[object, key])
+            }
+            Expr::New { callee, args, .. } => {
+                let callee = self.expr(callee);
+                let args: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+                types::reachable(
+                    &[types::call_result(callee, &args)],
+                    TypeSet::OBJECT.union(TypeSet::FUNCTION),
+                )
             }
             Expr::Global(global) => {
                 if global.is_namespace() {

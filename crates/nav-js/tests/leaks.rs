@@ -6,10 +6,18 @@
 //! is global to the process, so this file holds a single test: no other test
 //! of this binary runs at the same time.
 
+use std::sync::Mutex;
+
 use nav_js::{Limits, compile, evaluate, live_objects};
+
+/// The count of live objects is global: the tests take turns.
+static TURN: Mutex<()> = Mutex::new(());
 
 #[test]
 fn failed_runs_free_their_objects() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scripts = [
         // Cycles, then an uncaught TypeError.
         "let a = {}; let b = {a: a}; a.b = b; let n = null; n.x;",
@@ -31,6 +39,63 @@ fn failed_runs_free_their_objects() {
         program.run(limits).expect_err(source);
         assert_eq!(live_objects(), 0, "compiled program: {source}");
         program.interpret(limits).expect_err(source);
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}
+
+#[test]
+fn thrown_values_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // An uncaught cycle.
+        ("let o = {}; o.self = o; throw o;", false),
+        // An uncaught error object holding a cycle.
+        ("let e = new Error('x'); e.cycle = e; throw e;", false),
+        // Caught cycles, thrown again and again.
+        (
+            "let n = 0; for (let i = 0; i < 50; i++) { try { let o = {}; o.o = o; throw o; } catch (e) { n++; } } n;",
+            true,
+        ),
+        // A cycle held while `finally` runs, then dropped by its `return`.
+        (
+            "function f() { try { let o = {}; o.o = o; throw o; } finally { return 1; } } f();",
+            true,
+        ),
+        // A cycle held while `finally` runs, then thrown on.
+        (
+            "let o = {}; o.o = o; try { throw o; } finally { let p = {}; p.p = p; }",
+            false,
+        ),
+        // A thrown value replaced by another before it is caught.
+        (
+            "let r; try { try { let a = {}; a.a = a; throw a; } finally { let b = {}; b.b = b; throw b; } } catch (e) { r = e === e.b; } r;",
+            true,
+        ),
+        // A thrown value, then the step limit.
+        (
+            "let o = {}; o.o = o; try { throw o; } catch (e) { while (true) {} }",
+            false,
+        ),
+        // A thrown value lost in a closure that the catch made.
+        (
+            "let fs = []; try { let o = {}; o.o = o; throw o; } catch (e) { fs.push(() => e); } fs.length;",
+            true,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }

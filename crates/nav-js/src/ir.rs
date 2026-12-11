@@ -74,6 +74,7 @@ impl Spec {
                         | ExprKind::This { .. }
                         | ExprKind::CallValue { .. }
                         | ExprKind::CallMethod { .. }
+                        | ExprKind::New { .. }
                 );
             });
         });
@@ -90,6 +91,14 @@ pub(crate) enum Place {
     Capture(usize),
     /// A cell of the script's outermost scope.
     Global(usize),
+}
+
+/// The `catch` part of a `try`.
+#[derive(Debug)]
+pub(crate) struct Catch {
+    /// The slot of the parameter, and whether a closure captures it.
+    pub(crate) param: Option<(usize, bool)>,
+    pub(crate) body: Vec<Stmt>,
 }
 
 #[derive(Debug)]
@@ -148,6 +157,12 @@ pub(crate) enum Stmt {
         body: Vec<Stmt>,
     },
     Return(Expr),
+    Throw(Expr),
+    Try {
+        body: Vec<Stmt>,
+        catch: Option<Catch>,
+        finalizer: Option<Vec<Stmt>>,
+    },
     Break(Option<Arc<str>>),
     Continue(Option<Arc<str>>),
 }
@@ -197,6 +212,7 @@ pub(crate) enum DynamicOp {
     },
     /// `key in object`.
     In,
+    InstanceOf,
     ToNumber,
     ToBoolean,
     ToString,
@@ -213,6 +229,7 @@ impl DynamicOp {
             Self::LooseEquals { negate: false } => "loose_eq",
             Self::LooseEquals { negate: true } => "loose_ne",
             Self::In => "in",
+            Self::InstanceOf => "instanceof",
             Self::ToNumber => "to_number",
             Self::ToBoolean => "to_boolean",
             Self::ToString => "to_string",
@@ -391,6 +408,8 @@ pub(crate) enum ExprKind {
     },
     /// Throws the `ReferenceError` of a name declared nowhere.
     Unbound(Arc<str>),
+    /// Raises an exception with this whole message.
+    Fail(Arc<str>),
     /// Every expression in order; the value of the last.
     Sequence(Vec<Expr>),
     /// An optional chain: `undefined` when an [`ExprKind::Optional`] in it
@@ -402,6 +421,12 @@ pub(crate) enum ExprKind {
         object: Box<Expr>,
         key: PropKey,
         strict: bool,
+    },
+    /// `new callee(args)`.
+    New {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        text: Arc<str>,
     },
 }
 
@@ -423,6 +448,7 @@ impl Expr {
             | ExprKind::Closure { .. }
             | ExprKind::Global(_)
             | ExprKind::Unbound(_)
+            | ExprKind::Fail(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -447,6 +473,12 @@ impl Expr {
                 f(object);
                 if let PropKey::Computed(key) = key {
                     f(key);
+                }
+            }
+            ExprKind::New { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(arg);
                 }
             }
             ExprKind::CallMethod {
@@ -528,6 +560,7 @@ impl Expr {
             | ExprKind::Closure { .. }
             | ExprKind::Global(_)
             | ExprKind::Unbound(_)
+            | ExprKind::Fail(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -552,6 +585,12 @@ impl Expr {
                 f(object);
                 if let PropKey::Computed(key) = key {
                     f(key);
+                }
+            }
+            ExprKind::New { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(arg);
                 }
             }
             ExprKind::CallMethod {
@@ -637,6 +676,7 @@ impl Expr {
                 | ExprKind::CallValue { .. }
                 | ExprKind::CallMethod { .. }
                 | ExprKind::Delete { .. }
+                | ExprKind::New { .. }
         )
     }
 }
@@ -673,11 +713,25 @@ pub(crate) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
                     walk_stmts(body, f);
                 }
             }
+            Stmt::Try {
+                body,
+                catch,
+                finalizer,
+            } => {
+                walk_stmts(body, f);
+                if let Some(Catch { body: handler, .. }) = catch {
+                    walk_stmts(handler, f);
+                }
+                if let Some(finalizer) = finalizer {
+                    walk_stmts(finalizer, f);
+                }
+            }
             Stmt::Expr { .. }
             | Stmt::Set { .. }
             | Stmt::Init { .. }
             | Stmt::Enter { .. }
             | Stmt::Return(_)
+            | Stmt::Throw(_)
             | Stmt::Break(_)
             | Stmt::Continue(_) => {}
         }
@@ -721,6 +775,20 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 }
             }
             Stmt::Labeled { body, .. } => walk_exprs(body, f),
+            Stmt::Throw(value) => f(value),
+            Stmt::Try {
+                body,
+                catch,
+                finalizer,
+            } => {
+                walk_exprs(body, f);
+                if let Some(Catch { body: handler, .. }) = catch {
+                    walk_exprs(handler, f);
+                }
+                if let Some(finalizer) = finalizer {
+                    walk_exprs(finalizer, f);
+                }
+            }
             Stmt::For {
                 init,
                 condition,
@@ -778,6 +846,20 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 }
             }
             Stmt::Labeled { body, .. } => walk_exprs_mut(body, f),
+            Stmt::Throw(value) => f(value),
+            Stmt::Try {
+                body,
+                catch,
+                finalizer,
+            } => {
+                walk_exprs_mut(body, f);
+                if let Some(Catch { body: handler, .. }) = catch {
+                    walk_exprs_mut(handler, f);
+                }
+                if let Some(finalizer) = finalizer {
+                    walk_exprs_mut(finalizer, f);
+                }
+            }
             Stmt::For {
                 init,
                 condition,
@@ -1029,6 +1111,35 @@ impl Lowerer<'_> {
                     locals: self.captured_only(locals),
                 });
             }
+            ast::Stmt::Throw(value) => out.push(Stmt::Throw(self.expr(value)?)),
+            ast::Stmt::Try {
+                body,
+                param,
+                handler,
+                finalizer,
+            } => {
+                let catch = match handler {
+                    Some(handler) => {
+                        let param = match param.as_ref().and_then(|param| param.var) {
+                            Some(Var::Local(local)) => Some((local, self.captured(local))),
+                            _ => None,
+                        };
+                        Some(Catch {
+                            param,
+                            body: self.block(handler, false)?,
+                        })
+                    }
+                    None => None,
+                };
+                out.push(Stmt::Try {
+                    body: self.block(body, false)?,
+                    catch,
+                    finalizer: finalizer
+                        .as_ref()
+                        .map(|finalizer| self.block(finalizer, false))
+                        .transpose()?,
+                });
+            }
             ast::Stmt::Labeled { label, body } => out.push(Stmt::Labeled {
                 label: Arc::clone(label),
                 body: self.block(body, false)?,
@@ -1219,6 +1330,10 @@ impl Lowerer<'_> {
                 kind: ExprKind::Unbound(Arc::clone(name)),
                 ty: TypeSet::EMPTY,
             },
+            ast::Expr::Fail(message) => Expr {
+                kind: ExprKind::Fail(Arc::clone(message)),
+                ty: TypeSet::EMPTY,
+            },
             ast::Expr::Sequence(exprs) => {
                 let exprs = exprs
                     .iter()
@@ -1248,6 +1363,22 @@ impl Lowerer<'_> {
                 Expr {
                     kind: ExprKind::Optional(Box::new(inner)),
                     ty,
+                }
+            }
+            ast::Expr::New { callee, args, text } => {
+                let callee = self.expr(callee)?;
+                let args = self.args(args)?;
+                let types: Vec<TypeSet> = args.iter().map(|arg| arg.ty).collect();
+                Expr {
+                    ty: types::reachable(
+                        &[types::call_result(callee.ty, &types)],
+                        TypeSet::OBJECT.union(TypeSet::FUNCTION),
+                    ),
+                    kind: ExprKind::New {
+                        callee: Box::new(callee),
+                        args,
+                        text: Arc::clone(text),
+                    },
                 }
             }
             ast::Expr::Delete {
@@ -1650,6 +1781,10 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
         BinaryOp::In => {
             let ty = types::boolean_result(&[left.ty, right.ty]);
             dynamic(DynamicOp::In, vec![left, right], ty)
+        }
+        BinaryOp::InstanceOf => {
+            let ty = types::boolean_result(&[left.ty, right.ty]);
+            dynamic(DynamicOp::InstanceOf, vec![left, right], ty)
         }
     }
 }

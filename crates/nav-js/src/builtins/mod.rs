@@ -19,6 +19,7 @@
 
 mod array;
 mod console;
+mod error;
 mod function;
 mod json;
 mod math;
@@ -28,6 +29,8 @@ mod sort;
 mod string;
 
 use std::sync::Arc;
+
+pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
 
 use crate::heap::{self, MAX_ARRAY_LENGTH, PropertyKey};
 use crate::value::{self, JsValue};
@@ -68,6 +71,14 @@ macro_rules! builtins {
 
 builtins! {
     FunctionConstructor => "Function", 1, function;
+    ErrorConstructor => "Error", 1, error;
+    TypeErrorConstructor => "TypeError", 1, error;
+    RangeErrorConstructor => "RangeError", 1, error;
+    SyntaxErrorConstructor => "SyntaxError", 1, error;
+    ReferenceErrorConstructor => "ReferenceError", 1, error;
+    EvalErrorConstructor => "EvalError", 1, error;
+    UriErrorConstructor => "URIError", 1, error;
+    ErrorToString => "toString", 0, error;
     Call => "call", 1, function;
     Apply => "apply", 2, function;
     Bind => "bind", 1, function;
@@ -241,6 +252,20 @@ pub(crate) enum Global {
     NumberPrototype,
     BooleanPrototype,
     FunctionPrototype,
+    Error,
+    TypeError,
+    RangeError,
+    SyntaxError,
+    ReferenceError,
+    EvalError,
+    UriError,
+    ErrorPrototype,
+    TypeErrorPrototype,
+    RangeErrorPrototype,
+    SyntaxErrorPrototype,
+    ReferenceErrorPrototype,
+    EvalErrorPrototype,
+    UriErrorPrototype,
 }
 
 impl Global {
@@ -259,6 +284,13 @@ impl Global {
             "parseFloat" => Self::ParseFloat,
             "isNaN" => Self::IsNaN,
             "isFinite" => Self::IsFinite,
+            "Error" => Self::Error,
+            "TypeError" => Self::TypeError,
+            "RangeError" => Self::RangeError,
+            "SyntaxError" => Self::SyntaxError,
+            "ReferenceError" => Self::ReferenceError,
+            "EvalError" => Self::EvalError,
+            "URIError" => Self::UriError,
             _ => return None,
         })
     }
@@ -284,6 +316,20 @@ impl Global {
             Self::NumberPrototype => "Number.prototype",
             Self::BooleanPrototype => "Boolean.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::Error => "Error",
+            Self::TypeError => "TypeError",
+            Self::RangeError => "RangeError",
+            Self::SyntaxError => "SyntaxError",
+            Self::ReferenceError => "ReferenceError",
+            Self::EvalError => "EvalError",
+            Self::UriError => "URIError",
+            Self::ErrorPrototype => "Error.prototype",
+            Self::TypeErrorPrototype => "TypeError.prototype",
+            Self::RangeErrorPrototype => "RangeError.prototype",
+            Self::SyntaxErrorPrototype => "SyntaxError.prototype",
+            Self::ReferenceErrorPrototype => "ReferenceError.prototype",
+            Self::EvalErrorPrototype => "EvalError.prototype",
+            Self::UriErrorPrototype => "URIError.prototype",
         }
     }
 
@@ -296,7 +342,7 @@ impl Global {
             Builtin::NumberConstructor => Self::NumberPrototype,
             Builtin::BooleanConstructor => Self::BooleanPrototype,
             Builtin::FunctionConstructor => Self::FunctionPrototype,
-            _ => return None,
+            other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
 
@@ -311,7 +357,7 @@ impl Global {
                 | Self::NumberPrototype
                 | Self::BooleanPrototype
                 | Self::FunctionPrototype
-        )
+        ) || ErrorType::of_prototype(self).is_some()
     }
 
     /// Whether the global is a plain object (a namespace of functions)
@@ -333,6 +379,13 @@ impl Global {
             Self::ParseFloat => Builtin::ParseFloat,
             Self::IsNaN => Builtin::IsNaN,
             Self::IsFinite => Builtin::IsFinite,
+            Self::Error => Builtin::ErrorConstructor,
+            Self::TypeError => Builtin::TypeErrorConstructor,
+            Self::RangeError => Builtin::RangeErrorConstructor,
+            Self::SyntaxError => Builtin::SyntaxErrorConstructor,
+            Self::ReferenceError => Builtin::ReferenceErrorConstructor,
+            Self::EvalError => Builtin::EvalErrorConstructor,
+            Self::UriError => Builtin::UriErrorConstructor,
             _ => return None,
         })
     }
@@ -347,6 +400,7 @@ impl Global {
             Self::NumberPrototype => "Number",
             Self::BooleanPrototype => "Boolean",
             Self::FunctionPrototype => "Function",
+            other if ErrorType::of_prototype(other).is_some() => "Object",
             other => other.name(),
         }
     }
@@ -356,6 +410,7 @@ impl Global {
 pub(crate) enum Member {
     Function(Builtin),
     Number(f64),
+    String(&'static str),
 }
 
 /// The members of `Math`, `JSON` and `console`.
@@ -387,7 +442,10 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
             "toString" => Builtin::FunctionToString,
             _ => return None,
         })),
-        _ => None,
+        other => match ErrorType::of_prototype(other) {
+            Some(kind) => error::prototype_member(kind, name),
+            None => None,
+        },
     }
 }
 
@@ -603,6 +661,38 @@ pub(crate) fn call(
     })?;
     invoke.charge(size(&result))?;
     Ok(result)
+}
+
+/// `new builtin(args)`.
+pub(crate) fn construct(
+    builtin: Builtin,
+    invoke: &mut dyn Invoke,
+    args: Vec<JsValue>,
+    text: &str,
+) -> Result<JsValue, Error> {
+    match builtin {
+        Builtin::ObjectConstructor => match args.first() {
+            None | Some(JsValue::Undefined | JsValue::Null) => {
+                Ok(JsValue::Object(heap::new_object(Vec::new())?))
+            }
+            Some(value) if value.as_object().is_some() => Ok(value.clone()),
+            Some(_) => Err(unsupported(
+                "wrapper objects of primitives are not supported yet",
+            )),
+        },
+        Builtin::StringConstructor | Builtin::NumberConstructor | Builtin::BooleanConstructor => {
+            Err(unsupported(
+                "wrapper objects of primitives are not supported yet",
+            ))
+        }
+        Builtin::ArrayConstructor | Builtin::FunctionConstructor => {
+            call(builtin, invoke, JsValue::Undefined, args, text)
+        }
+        other if ErrorType::of_constructor(other).is_some() => {
+            call(other, invoke, JsValue::Undefined, args, text)
+        }
+        _ => Err(type_error(format!("{text} is not a constructor"))),
+    }
 }
 
 pub(crate) fn type_error(message: impl Into<String>) -> Error {

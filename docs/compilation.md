@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty` ; reste : `try`/`catch`, classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof` ; reste : classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -1074,6 +1074,51 @@ inchangées. Le modèle plus riche coûte : la charge `objects` passe de 26 à
 32 ms, après avoir évité de fabriquer le texte d'une clé numérique et créé
 d'un coup les littéraux simples ; à reprendre à l'étape 7.
 
+### M6h — exceptions, `new` et `instanceof` (étape 4d)
+
+- `throw` de n'importe quelle valeur ; `try`, `catch` (avec ou sans
+  paramètre), `finally`. La valeur lancée attend dans le tas, sous une clé
+  que porte l'erreur Rust qui remonte ; un `catch` la reprend telle quelle.
+  Une erreur que lève le moteur (lire une propriété de `null`, un nom non
+  déclaré…) devient, au `catch`, un objet d'erreur de la bonne sorte avec le
+  message exact de V8.
+- Seules ces erreurs-là s'attrapent. Une limite (pas, profondeur, mémoire)
+  ou une construction non prise en charge termine le script, et `finally`
+  ne s'exécute pas pour elles : un script ne peut ni masquer une limite ni
+  continuer après un refus.
+- `finally` qui se termine normalement relance l'erreur en cours ; un
+  `return`, `break` ou `continue` dans `finally` l'oublie, comme en
+  JavaScript. La valeur lancée est tenue à part pendant `finally`, pour
+  qu'une exception levée et attrapée à l'intérieur ne la remplace pas.
+- `Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`,
+  `EvalError`, `URIError` : appelées avec ou sans `new`, `message`,
+  `cause`, `name`, `stack` (sa première ligne seulement : les lignes
+  suivantes de V8 décrivent ses propres fonctions), `toString`, chaîne de
+  prototypes et `constructor` comme dans V8, `[object Error]`.
+- `new` sur les fonctions du script (pas les fonctions fléchées ni les
+  méthodes, refusées avec le message de V8), les fonctions liées, `Object`,
+  `Array` et les erreurs ; l'objet hérite du `prototype` de la fonction, et
+  un objet renvoyé le remplace. `instanceof` remonte la chaîne, avec les
+  messages de V8 pour un membre droit qui n'est pas une fonction.
+- Deux erreurs que le résolveur refusait faute de `catch` sont maintenant
+  levées à l'exécution, au moment exact où JavaScript les lève : affecter
+  une constante (`TypeError`), lire ou écrire une variable avant sa
+  déclaration (`ReferenceError`).
+- L'erreur Rust est mise en boîte : un niveau d'imbrication coûtait 38 Ko
+  de pile en compilation de débogage, et le test de récursion profonde
+  débordait.
+
+Refusé : `new` sur `String`, `Number`, `Boolean` (objets enveloppes),
+`new.target`, la déstructuration du paramètre de `catch`, et afficher une
+valeur non attrapée qui définit son propre `toString`.
+
+Vérification : 252 cas calculés par Node.js
+(`tests/data/gen-exceptions.js`) ; 250 programmes aléatoires qui lancent,
+attrapent et sortent des blocs par tous les sauts
+(`gen-exception-programs.js`), et 3 000 de plus hors du dépôt, tous
+identiques à Node.js ; des tests de fuite pour les cycles lancés, attrapés,
+tenus par `finally` ou remplacés. Les bancs ne bougent pas.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1108,7 +1153,8 @@ d'un coup les littéraux simples ; à reprendre à l'étape 7.
 | 2026-12-11 | `bf5a597` | M6e | Bibliothèque de base : `Math`, chaînes, tableaux, `Object`, nombres, `JSON`, `console`, TimSort de V8 | 272 cas et 2 000 programmes aléatoires identiques à Node.js, tris incohérents compris ; `library` 24 ms (V8 1,8 ms) |
 | 2026-12-11 | `fcef341` | M6f | Opérateurs (`==`, `**`, bit à bit, `??`, `?.`), gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` | 207 cas et 1 999 programmes aléatoires sur 2 000 identiques à Node.js (le dernier : limite de pas contre longueur de chaîne) ; concaténations longues facturées aux pas |
 | 2026-12-11 | `e791d60` | M6g (4b) | Accès aux propriétés par une seule fonction qui reçoit l'interprète | aucun changement de comportement, cinq comparaisons à Node.js identiques |
-| 2026-12-11 | — | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
+| 2026-12-11 | `6ce256a` | M6g (4c) | Chaînes de prototypes, accesseurs, attributs de propriétés, `Object.create`, `defineProperty`, `__proto__` | 116 cas identiques à Node.js ; `objects` 26 → 32 ms |
+| 2026-12-11 | — | M6h (4d) | `throw`, `try`/`catch`/`finally`, erreurs, `new`, `instanceof` | 252 cas et 3 250 programmes aléatoires identiques à Node.js |
 
 ## 8. Questions ouvertes
 

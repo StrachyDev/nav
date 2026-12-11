@@ -11,7 +11,7 @@
 use std::fmt::Write;
 
 use crate::ast::SCRIPT;
-use crate::ir::{Expr, ExprKind, FunctionInfo, Place, PropKey, Spec, Stmt};
+use crate::ir::{Catch, Expr, ExprKind, FunctionInfo, Place, PropKey, Spec, Stmt};
 use crate::types::Kind;
 
 pub(crate) fn program(specs: &[Spec], functions: &[FunctionInfo]) -> String {
@@ -195,6 +195,36 @@ impl Printer<'_> {
             }
             Stmt::Return(value) => {
                 let _ = writeln!(out, "{indent}return {}", self.expr(value));
+            }
+            Stmt::Throw(value) => {
+                let _ = writeln!(out, "{indent}throw {}", self.expr(value));
+            }
+            Stmt::Try {
+                body,
+                catch,
+                finalizer,
+            } => {
+                let _ = writeln!(out, "{indent}try");
+                self.stmts(out, body, depth + 1);
+                if let Some(Catch {
+                    param,
+                    body: handler,
+                }) = catch
+                {
+                    match param {
+                        Some((local, _)) => {
+                            let _ = writeln!(out, "{indent}catch {}", self.local(*local));
+                        }
+                        None => {
+                            let _ = writeln!(out, "{indent}catch");
+                        }
+                    }
+                    self.stmts(out, handler, depth + 1);
+                }
+                if let Some(finalizer) = finalizer {
+                    let _ = writeln!(out, "{indent}finally");
+                    self.stmts(out, finalizer, depth + 1);
+                }
             }
             Stmt::Break(label) => {
                 let label = label
@@ -441,11 +471,16 @@ impl Printer<'_> {
             }
             ExprKind::Global(global) => global.name().to_owned(),
             ExprKind::Unbound(name) => format!("unbound({name})"),
+            ExprKind::Fail(message) => format!("fail({message:?})"),
             ExprKind::Sequence(exprs) => format!("seq({})", self.list(exprs)),
             ExprKind::OptionalChain(inner) => format!("chain({})", self.expr(inner)),
             ExprKind::Optional(inner) => format!("{}?", self.expr(inner)),
             ExprKind::Delete { object, key, .. } => {
                 format!("delete({}, {})", self.expr(object), self.key(key))
+            }
+            ExprKind::New { callee, args, .. } => {
+                let args: Vec<String> = args.iter().map(|arg| self.expr(arg)).collect();
+                format!("new {}({})", self.expr(callee), args.join(", "))
             }
             ExprKind::FunctionObject { spec, .. } => {
                 let name = self

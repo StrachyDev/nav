@@ -81,6 +81,25 @@ enum Found {
     Global(Global),
     /// Declared nowhere: reading it throws.
     Unbound,
+    /// A `let` or `const` read before its declaration ran.
+    Uninitialized,
+}
+
+/// What an assignment to a name writes.
+enum Assignable {
+    Var(Var),
+    Constant,
+    Uninitialized,
+}
+
+fn constant_assignment() -> Expr {
+    Expr::Fail(Arc::from("TypeError: Assignment to constant variable."))
+}
+
+fn uninitialized(name: &str) -> Expr {
+    Expr::Fail(Arc::from(format!(
+        "ReferenceError: Cannot access '{name}' before initialization"
+    )))
 }
 
 /// The names `var` declares in `stmts`, outside nested functions.
@@ -113,6 +132,17 @@ fn var_names(stmts: &[Stmt], names: &mut Vec<(Arc<str>, usize)>) {
             Stmt::Switch { cases, .. } => {
                 for (_, body) in cases {
                     var_names(body, names);
+                }
+            }
+            Stmt::Try {
+                body,
+                handler,
+                finalizer,
+                ..
+            } => {
+                var_names(body, names);
+                for part in [handler, finalizer].into_iter().flatten() {
+                    var_names(part, names);
                 }
             }
             _ => {}
@@ -427,7 +457,6 @@ impl Resolver<'_> {
                     }
                     // A `let` of the same name in an enclosing block would
                     // catch the assignment: JavaScript rejects that.
-                    let var = self.assignable(&target.name, target.offset)?;
                     if !self.is_function_var(&target.name) {
                         return Err(self.error(
                             ErrorKind::Syntax,
@@ -435,6 +464,13 @@ impl Resolver<'_> {
                             target.offset,
                         ));
                     }
+                    let Assignable::Var(var) = self.assignable(&target.name, target.offset)? else {
+                        return Err(self.error(
+                            ErrorKind::Internal,
+                            "a `var` resolved to a constant",
+                            target.offset,
+                        ));
+                    };
                     target.var = Some(var);
                 }
                 Ok(())
@@ -452,6 +488,40 @@ impl Resolver<'_> {
                 Ok(())
             }
             Stmt::Labeled { body, .. } => self.block(body),
+            Stmt::Throw(value) => self.expr(value),
+            Stmt::Try {
+                body,
+                param,
+                handler,
+                finalizer,
+            } => {
+                self.block(body)?;
+                if let Some(handler) = handler {
+                    // The parameter shares the scope of the block, so that
+                    // the block cannot declare it again.
+                    self.frame()?.scopes.push(Scope::default());
+                    let result = (|| {
+                        if let Some(param) = param.as_mut() {
+                            let func = self.frame()?.func;
+                            let local = self.new_local(func, Arc::clone(&param.name))?;
+                            self.scope()?.bindings.push(Binding {
+                                name: Arc::clone(&param.name),
+                                target: Target::Local(local),
+                                constant: false,
+                                initialized: true,
+                            });
+                            param.var = Some(Var::Local(local));
+                        }
+                        self.statements(handler)
+                    })();
+                    self.frame()?.scopes.pop();
+                    result?;
+                }
+                if let Some(finalizer) = finalizer {
+                    self.block(finalizer)?;
+                }
+                Ok(())
+            }
             Stmt::If {
                 condition,
                 then,
@@ -585,13 +655,15 @@ impl Resolver<'_> {
             | Expr::Var(_)
             | Expr::FunctionRef(_)
             | Expr::Global(_)
-            | Expr::Unbound(_) => Ok(()),
+            | Expr::Unbound(_)
+            | Expr::Fail(_) => Ok(()),
             Expr::Name(ident) => {
                 *expr = match self.lookup(&ident.name, ident.offset)? {
                     (Found::Var(var), _) => Expr::Var(var),
                     (Found::Function(func), _) => Expr::FunctionRef(func),
                     (Found::Global(global), _) => Expr::Global(global),
                     (Found::Unbound, _) => Expr::Unbound(Arc::clone(&ident.name)),
+                    (Found::Uninitialized, _) => uninitialized(&ident.name),
                 };
                 Ok(())
             }
@@ -617,6 +689,13 @@ impl Resolver<'_> {
                 self.expr(object)?;
                 self.key(key)
             }
+            Expr::New { callee, args, .. } => {
+                self.expr(callee)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
             Expr::Function(func) => self.function(*func),
             Expr::This {
                 offset,
@@ -628,13 +707,33 @@ impl Resolver<'_> {
                 *strict = owner_strict;
                 Ok(())
             }
-            Expr::Assign { target, value, .. } => {
+            Expr::Assign { target, value, op } => {
                 self.expr(value)?;
-                target.var = Some(self.assignable(&target.name, target.offset)?);
+                // A constant is assigned after its new value is computed,
+                // and a variable before its declaration after it is read.
+                let fail = match self.assignable(&target.name, target.offset)? {
+                    Assignable::Var(var) => {
+                        target.var = Some(var);
+                        return Ok(());
+                    }
+                    Assignable::Constant => constant_assignment(),
+                    Assignable::Uninitialized if op.is_some() => {
+                        *expr = uninitialized(&target.name);
+                        return Ok(());
+                    }
+                    Assignable::Uninitialized => uninitialized(&target.name),
+                };
+                let value =
+                    std::mem::replace(&mut **value, Expr::Literal(crate::value::Value::Undefined));
+                *expr = Expr::Sequence(vec![value, fail]);
                 Ok(())
             }
             Expr::Update { target, .. } => {
-                target.var = Some(self.assignable(&target.name, target.offset)?);
+                match self.assignable(&target.name, target.offset)? {
+                    Assignable::Var(var) => target.var = Some(var),
+                    Assignable::Constant => *expr = constant_assignment(),
+                    Assignable::Uninitialized => *expr = uninitialized(&target.name),
+                }
                 Ok(())
             }
             Expr::Unary { operand, .. } => self.expr(operand),
@@ -717,14 +816,11 @@ impl Resolver<'_> {
     }
 
     /// Resolves the target of an assignment or of `++` and `--`.
-    fn assignable(&mut self, name: &str, offset: usize) -> Result<Var, Error> {
+    fn assignable(&mut self, name: &str, offset: usize) -> Result<Assignable, Error> {
         match self.lookup(name, offset)? {
-            (Found::Var(var), false) => Ok(var),
-            (Found::Var(_), true) => Err(self.error(
-                ErrorKind::Unsupported,
-                format!("`{name}` is a constant"),
-                offset,
-            )),
+            (Found::Var(var), false) => Ok(Assignable::Var(var)),
+            (Found::Var(_), true) => Ok(Assignable::Constant),
+            (Found::Uninitialized, _) => Ok(Assignable::Uninitialized),
             (Found::Function(_), _) => Err(self.error(
                 ErrorKind::Unsupported,
                 format!("cannot assign to function `{name}`"),
@@ -775,11 +871,7 @@ impl Resolver<'_> {
             };
             if depth == innermost {
                 if !initialized {
-                    return Err(self.error(
-                        ErrorKind::Unsupported,
-                        format!("`{name}` is used before its declaration"),
-                        offset,
-                    ));
+                    return Ok((Found::Uninitialized, constant));
                 }
                 return Ok((Found::Var(Var::Local(local)), constant));
             }

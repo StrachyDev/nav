@@ -423,7 +423,7 @@ fn stmt_supported(stmt: &Stmt) -> bool {
             test_first, labels, ..
         } => *test_first && labels.is_empty(),
         Stmt::For { labels, .. } => labels.is_empty(),
-        Stmt::Switch { .. } | Stmt::Labeled { .. } => false,
+        Stmt::Switch { .. } | Stmt::Labeled { .. } | Stmt::Throw(_) | Stmt::Try { .. } => false,
         Stmt::Break(label) | Stmt::Continue(label) => label.is_none(),
         _ => true,
     }
@@ -490,10 +490,12 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Closure { .. }
         | ExprKind::Global(_)
         | ExprKind::Unbound(_)
+        | ExprKind::Fail(_)
         | ExprKind::Sequence(_)
         | ExprKind::OptionalChain(_)
         | ExprKind::Optional(_)
         | ExprKind::Delete { .. }
+        | ExprKind::New { .. }
         | ExprKind::FunctionObject { .. }
         | ExprKind::This { .. }
         | ExprKind::CallValue { .. }
@@ -757,7 +759,9 @@ impl Codegen<'_, '_> {
                 self.builder.ins().jump(merge, &[]);
                 self.builder.switch_to_block(merge);
             }
-            Stmt::Switch { .. } | Stmt::Labeled { .. } => return Err(unsupported()),
+            Stmt::Switch { .. } | Stmt::Labeled { .. } | Stmt::Throw(_) | Stmt::Try { .. } => {
+                return Err(unsupported());
+            }
             Stmt::While {
                 condition, body, ..
             } => {

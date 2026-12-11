@@ -253,3 +253,17 @@ fn random_syntax_programs_agree_three_ways() {
 fn prototypes_match_javascript() {
     check_table(include_str!("data/prototypes.tsv"), 110);
 }
+
+/// `throw`, `try`, the error constructors, `new` and `instanceof`;
+/// `tests/data/gen-exceptions.js` generates the table.
+#[test]
+fn exceptions_match_javascript() {
+    check_table(include_str!("data/exceptions.tsv"), 230);
+}
+
+/// Random programs that throw and catch, and leave `try` blocks by every
+/// jump; `tests/data/gen-exception-programs.js` generates the table.
+#[test]
+fn random_exception_programs_match_javascript() {
+    check_table(include_str!("data/exception-programs.tsv"), 250);
+}

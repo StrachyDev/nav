@@ -21,7 +21,7 @@ use crate::ast::{FuncId, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
 use crate::heap::{self, Callable, ObjectRef};
 use crate::infer::SpecId;
-use crate::ir::{DynamicOp, Expr, ExprKind, Place, PropKey, Spec, Stmt, Target};
+use crate::ir::{Catch, DynamicOp, Expr, ExprKind, Place, PropKey, Spec, Stmt, Target};
 use crate::native::{self, NativeCode, NativeContext};
 use crate::runtime::{Counters, Flow, LoopStep, Outcome};
 use crate::types::{Kind, TypeSet};
@@ -35,7 +35,7 @@ pub(crate) fn run(
     verify: bool,
 ) -> Result<Outcome, Error> {
     heap::begin_run(limits.max_objects);
-    let result = run_values(specs, native, limits, verify);
+    let result = heap::settle(run_values(specs, native, limits, verify));
     // Every value of the run is dropped by now, even after an error: the
     // final cycle pass frees what a failed run leaves behind.
     let memory = heap::end_run();
@@ -342,6 +342,15 @@ impl<'a> Machine<'a> {
                 });
             }
             Stmt::Return(value) => return Ok(Flow::Return(self.eval(value, frame)?)),
+            Stmt::Throw(value) => {
+                let value = self.eval(value, frame)?;
+                return Err(heap::throw(value));
+            }
+            Stmt::Try {
+                body,
+                catch,
+                finalizer,
+            } => return self.try_statement(body, catch.as_ref(), finalizer.as_deref(), frame),
             Stmt::Break(label) => return Ok(Flow::Break(label.clone())),
             Stmt::Continue(label) => return Ok(Flow::Continue(label.clone())),
         }
@@ -594,6 +603,9 @@ impl<'a> Machine<'a> {
                 self.eval_call(&expr.kind, frame)?
             }
             ExprKind::Unbound(name) => return Err(unbound(name)),
+            ExprKind::Fail(message) => {
+                return Err(Error::new(ErrorKind::Uncaught, message.to_string()));
+            }
             ExprKind::Sequence(exprs) => {
                 let mut result = JsValue::Undefined;
                 for expr in exprs {
@@ -615,6 +627,7 @@ impl<'a> Machine<'a> {
                 self.counters.dynamic += 1;
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
+            ExprKind::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
             ExprKind::Unreachable(operands) => {
                 for operand in operands {
                     self.eval(operand, frame)?;
@@ -760,6 +773,9 @@ impl<'a> Machine<'a> {
                 JsValue::Boolean(value::loose_equals(a, b)? != negate)
             }
             (DynamicOp::In, [key, object]) => JsValue::Boolean(heap::has_in(key, object)?),
+            (DynamicOp::InstanceOf, [value, constructor]) => {
+                JsValue::Boolean(heap::instance_of(value, constructor)?)
+            }
             (DynamicOp::ToString, [a]) => JsValue::String(value::to_js_string(a)?),
             (DynamicOp::ToNumber, [a]) => JsValue::Number(value::to_number(a)?),
             (DynamicOp::ToBoolean, [a]) => JsValue::Boolean(value::to_boolean(a)),
@@ -1037,6 +1053,119 @@ impl<'a> Machine<'a> {
             frame.locals[local] = JsValue::Object(cell);
         }
         Ok(())
+    }
+
+    /// `try`, kept out of [`Machine::stmt_inner`] so that its locals do not
+    /// enlarge the frame of every statement.
+    #[inline(never)]
+    fn try_statement(
+        &mut self,
+        body: &[Stmt],
+        catch: Option<&Catch>,
+        finalizer: Option<&[Stmt]>,
+        frame: &mut Frame<'a>,
+    ) -> Result<Flow, Error> {
+        let mut result = self.block(body, frame);
+        if let Some(Catch {
+            param,
+            body: handler,
+        }) = catch
+            && let Err(error) = &result
+            && error.kind() == ErrorKind::Uncaught
+        {
+            let value = heap::caught(error)?;
+            if let Some((local, captured)) = *param {
+                if captured {
+                    frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
+                } else {
+                    self.set(frame, local, value)?;
+                }
+            }
+            result = self.block(handler, frame);
+        }
+        match finalizer {
+            Some(finalizer) => self.finally(result, finalizer, frame),
+            None => result,
+        }
+    }
+
+    /// Runs `finalizer` after the rest of a `try` gave `result`, except
+    /// after a limit or an unsupported construction, which end the run.
+    fn finally(
+        &mut self,
+        result: Result<Flow, Error>,
+        finalizer: &[Stmt],
+        frame: &mut Frame<'a>,
+    ) -> Result<Flow, Error> {
+        if let Err(error) = &result
+            && error.kind() != ErrorKind::Uncaught
+        {
+            return result;
+        }
+        let held = result.as_ref().err().and_then(heap::take_thrown);
+        match self.block(finalizer, frame)? {
+            Flow::Normal => {
+                if let Err(error) = &result {
+                    heap::put_back(error, held);
+                }
+                result
+            }
+            // A jump out of `finally` forgets what the rest of the `try` did.
+            flow => Ok(flow),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_new(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        text: &str,
+        frame: &mut Frame<'a>,
+    ) -> Result<JsValue, Error> {
+        let callee = self.eval(callee, frame)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        self.construct(callee, values, text)
+    }
+
+    /// `new callee(args)`.
+    #[inline(never)]
+    fn construct(
+        &mut self,
+        mut callee: JsValue,
+        mut args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        loop {
+            let JsValue::Function(function) = &callee else {
+                return Err(type_error(format!("{text} is not a constructor")));
+            };
+            match heap::callable(function)? {
+                Callable::Script { meta, .. } => {
+                    let this = heap::new_instance(&callee, &meta, text)?;
+                    let result = self.call_value(callee, this.clone(), args, text)?;
+                    return Ok(heap::constructed(result, this));
+                }
+                Callable::Builtin(builtin) => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result = builtins::construct(builtin, self, args, text);
+                    self.depth -= 1;
+                    return result;
+                }
+                Callable::Bound { .. } => {
+                    let (target, _, mut bound_args) = heap::bound_parts(function)?;
+                    bound_args.append(&mut args);
+                    callee = target;
+                    args = bound_args;
+                }
+            }
+        }
     }
 
     /// Gives each variable of a loop its own copy for the next iteration.

@@ -200,6 +200,9 @@ pub(crate) enum Class {
     /// `Math`, `JSON` or `console`: a plain object whose built-in members
     /// are found by name, so that only what a script adds is enumerable.
     Namespace(Global),
+    /// An object made by an error constructor: a plain object, except for
+    /// `Object.prototype.toString`.
+    Error,
 }
 
 /// What calling a function runs.
@@ -390,6 +393,9 @@ struct Heap {
     builtins: RefCell<Vec<(Builtin, ObjectRef)>>,
     /// The namespace objects of the run.
     namespaces: RefCell<Vec<(Global, ObjectRef)>>,
+    /// The value of the last `throw`, with its key, until a `catch` takes it.
+    thrown: RefCell<Option<(u64, JsValue)>>,
+    next_thrown: Cell<u64>,
     /// What `console.log` printed during the run, and its size in bytes.
     output: RefCell<Vec<String>>,
     output_bytes: Cell<usize>,
@@ -408,6 +414,8 @@ thread_local! {
             registry: RefCell::new(Vec::new()),
             builtins: RefCell::new(Vec::new()),
             namespaces: RefCell::new(Vec::new()),
+            thrown: RefCell::new(None),
+            next_thrown: Cell::new(0),
             output: RefCell::new(Vec::new()),
             output_bytes: Cell::new(0),
             live: Cell::new(0),
@@ -512,7 +520,92 @@ fn array_too_long() -> Error {
     Error::new(ErrorKind::Limit, "an array grew too long")
 }
 
+/// Throws `value`: it waits in the heap until a `catch` takes it, or until
+/// [`settle`] describes it when nothing does.
+pub(crate) fn throw(value: JsValue) -> Error {
+    HEAP.with(|heap| {
+        let key = heap.next_thrown.get() + 1;
+        heap.next_thrown.set(key);
+        let previous = heap.thrown.borrow_mut().replace((key, value));
+        drop(previous);
+        Error::thrown(key)
+    })
+}
+
+/// Takes the value `error` carries, if the script threw it and it still
+/// waits in the heap.
+pub(crate) fn take_thrown(error: &Error) -> Option<JsValue> {
+    let key = error.thrown_key()?;
+    HEAP.with(|heap| {
+        let mut slot = heap.thrown.borrow_mut();
+        match slot.as_ref() {
+            Some((stored, _)) if *stored == key => slot.take().map(|(_, value)| value),
+            _ => None,
+        }
+    })
+}
+
+/// Puts back the value of `error`, taken while a `finally` ran.
+pub(crate) fn put_back(error: &Error, value: Option<JsValue>) {
+    if let (Some(key), Some(value)) = (error.thrown_key(), value) {
+        HEAP.with(|heap| {
+            let previous = heap.thrown.borrow_mut().replace((key, value));
+            drop(previous);
+        });
+    }
+}
+
+/// The value a `catch` receives for `error`: the thrown value itself, or an
+/// error object made from an error the engine raised.
+pub(crate) fn caught(error: &Error) -> Result<JsValue, Error> {
+    if let Some(value) = take_thrown(error) {
+        return Ok(value);
+    }
+    let text = error.message();
+    let (kind, message) = match text.split_once(": ") {
+        Some((name, message)) => match builtins::error_kind(name) {
+            Some(kind) => (kind, message),
+            None => (builtins::ErrorType::Error, text),
+        },
+        None => (builtins::ErrorType::Error, text),
+    };
+    builtins::make_error(kind, message)
+}
+
+/// Gives an uncaught thrown value its message, before the run ends: the
+/// text of an error object (`TypeError: message`), the string of others.
+pub(crate) fn settle<T>(result: Result<T, Error>) -> Result<T, Error> {
+    match result {
+        Err(error) if error.thrown_key().is_some() => match take_thrown(&error) {
+            Some(value) => Err(describe_thrown(&value)),
+            None => Err(error),
+        },
+        other => other,
+    }
+}
+
+fn describe_thrown(value: &JsValue) -> Error {
+    let text = match value {
+        JsValue::Object(object) => match builtins::error_summary(object) {
+            Some(text) => text,
+            None => value::to_js_string(value).map(|text| text.to_string()),
+        },
+        other => value::to_js_string(other).map(|text| text.to_string()),
+    };
+    match text {
+        Ok(text) => Error::new(ErrorKind::Uncaught, text),
+        Err(error) if error.kind() == ErrorKind::Uncaught => error,
+        Err(_) => Error::new(
+            ErrorKind::Unsupported,
+            "showing an uncaught value that the script converts itself is not supported yet",
+        ),
+    }
+}
+
 fn drop_builtins() {
+    // The pending thrown value is a root too.
+    let thrown = HEAP.with(|heap| heap.thrown.borrow_mut().take());
+    drop(thrown);
     let builtins = HEAP.with(|heap| std::mem::take(&mut *heap.builtins.borrow_mut()));
     drop(builtins);
     let namespaces = HEAP.with(|heap| std::mem::take(&mut *heap.namespaces.borrow_mut()));
@@ -558,13 +651,18 @@ pub(crate) fn global(global: Global) -> Result<JsValue, Error> {
     if let Some(object) = existing {
         return Ok(JsValue::Object(object));
     }
+    // `TypeError.prototype` and its siblings inherit from `Error.prototype`.
+    let proto = match builtins::ErrorType::of_prototype(global) {
+        Some(kind) if kind != builtins::ErrorType::Error => self::global(Global::ErrorPrototype)?,
+        _ => JsValue::Undefined,
+    };
     let object = allocate(JsObject {
         class: Class::Namespace(global),
         callable: None,
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
-        proto: JsValue::Undefined,
+        proto,
     })?;
     HEAP.with(|heap| heap.namespaces.borrow_mut().push((global, object.clone())));
     Ok(JsValue::Object(object))
@@ -574,6 +672,15 @@ fn member_value(member: Member) -> Result<JsValue, Error> {
     match member {
         Member::Function(builtin) => builtin_function(builtin),
         Member::Number(number) => Ok(JsValue::Number(number)),
+        Member::String(text) => Ok(JsValue::string(text)),
+    }
+}
+
+/// The global a namespace object stands for.
+pub(crate) fn namespace_of(object: &ObjectRef) -> Option<Global> {
+    match object.class() {
+        Class::Namespace(global) => Some(global),
+        _ => None,
     }
 }
 
@@ -707,7 +814,7 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
             names.extend((0..inner.elements.len()).map(|index| Arc::from(index.to_string())));
             names.push(Arc::from("length"));
         }
-        Class::Object => {}
+        Class::Object | Class::Error => {}
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -754,7 +861,7 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
             ),
         },
         Class::Namespace(global) => builtins::namespace_member(global, &name).is_some(),
-        Class::Object | Class::Cell => false,
+        Class::Object | Class::Error | Class::Cell => false,
     })
 }
 
@@ -793,7 +900,7 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
         Class::Namespace(Global::FunctionPrototype) => {
             &[FUNCTION_INHERITED, FUNCTION_METHODS, OBJECT_INHERITED]
         }
-        Class::Object | Class::Cell | Class::Namespace(_) => &[OBJECT_INHERITED],
+        Class::Object | Class::Error | Class::Cell | Class::Namespace(_) => &[OBJECT_INHERITED],
     };
     Ok(inherited(lists, &key))
 }
@@ -841,7 +948,7 @@ pub(crate) fn delete_property(
                 .any(|property| property.key == name && !property.configurable);
             if fixed {
                 return refuse(&match class {
-                    Class::Object => "#<Object>".to_owned(),
+                    Class::Object | Class::Error => "#<Object>".to_owned(),
                     _ => describe_target(object),
                 });
             }
@@ -880,6 +987,102 @@ pub(crate) fn delete_property(
     }
 }
 
+/// A new error object inheriting from `proto`.
+pub(crate) fn new_error_object(proto: &ObjectRef) -> Result<ObjectRef, Error> {
+    allocate(JsObject {
+        class: Class::Error,
+        callable: None,
+        properties: Vec::new(),
+        elements: Vec::new(),
+        holey: false,
+        proto: JsValue::Object(proto.clone()),
+    })
+}
+
+/// The object `new` gives a function of the script as `this`, inheriting
+/// from its `prototype`.
+pub(crate) fn new_instance(
+    callee: &JsValue,
+    meta: &FunctionMeta,
+    text: &str,
+) -> Result<JsValue, Error> {
+    if !matches!(
+        meta.kind,
+        FunctionKind::Declaration | FunctionKind::Expression
+    ) {
+        return Err(type_error(format!("{text} is not a constructor")));
+    }
+    let prototype = get(callee, &PropertyKey::Name(Arc::from("prototype")))?;
+    Ok(JsValue::Object(match prototype {
+        prototype @ JsValue::Object(_) => new_object_with_proto(&prototype)?,
+        JsValue::Function(_) => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "a function as the prototype of an object is not supported yet",
+            ));
+        }
+        _ => new_object(Vec::new())?,
+    }))
+}
+
+/// What `new` gives: the constructor's result if it is an object, else the
+/// object it built.
+pub(crate) fn constructed(result: JsValue, this: JsValue) -> JsValue {
+    match result {
+        JsValue::Object(_) | JsValue::Function(_) => result,
+        _ => this,
+    }
+}
+
+/// `value instanceof constructor`: whether the constructor's `prototype`
+/// is on the value's chain.
+pub(crate) fn instance_of(value: &JsValue, constructor: &JsValue) -> Result<bool, Error> {
+    let JsValue::Function(function) = constructor else {
+        return Err(type_error(if constructor.as_object().is_some() {
+            "Right-hand side of 'instanceof' is not callable".to_owned()
+        } else {
+            "Right-hand side of 'instanceof' is not an object".to_owned()
+        }));
+    };
+    // A bound function stands for its target.
+    let mut function = function.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        match function.callable() {
+            Some(Callable::Bound { .. }) => match bound_parts(&function)?.0 {
+                JsValue::Function(target) => function = target,
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    if value.as_object().is_none() {
+        return Ok(false);
+    }
+    let prototype = get(
+        &JsValue::Function(function),
+        &PropertyKey::Name(Arc::from("prototype")),
+    )?;
+    let Some(prototype) = prototype.as_object().cloned() else {
+        return Err(type_error(format!(
+            "Function has non-object prototype '{}' in instanceof check",
+            value::to_js_string(&prototype)?
+        )));
+    };
+    let mut current = prototype_of(value)?;
+    for _ in 0..MAX_PROTO_CHAIN {
+        match &current {
+            JsValue::Object(object) | JsValue::Function(object) => {
+                if object.ptr_eq(&prototype) {
+                    return Ok(true);
+                }
+                current = prototype_of(&current)?;
+            }
+            _ => return Ok(false),
+        }
+    }
+    Err(chain_too_long())
+}
+
 fn is_constructor(builtin: Builtin) -> bool {
     matches!(
         builtin,
@@ -889,7 +1092,7 @@ fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::NumberConstructor
             | Builtin::BooleanConstructor
             | Builtin::FunctionConstructor
-    )
+    ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
 /// The tag `Object.prototype.toString` shows for an object.
@@ -898,6 +1101,7 @@ pub(crate) fn tag(object: &ObjectRef) -> &'static str {
         Class::Array => "Array",
         Class::Function => "Function",
         Class::Namespace(global) => global.tag(),
+        Class::Error => "Error",
         Class::Object | Class::Cell => "Object",
     }
 }
@@ -1445,7 +1649,10 @@ fn own_lookup(
                 }));
             }
         }
-        if matches!(inner.class, Class::Object | Class::Array | Class::Cell) {
+        if matches!(
+            inner.class,
+            Class::Object | Class::Error | Class::Array | Class::Cell
+        ) {
             return Ok(None);
         }
         (inner.class, inner.callable.clone())
@@ -1458,7 +1665,7 @@ fn own_lookup(
             None if builtins::unprovided_member(None, Some(global), name) => Err(unprovided(name)),
             None => Ok(None),
         },
-        Class::Object | Class::Array | Class::Cell => Ok(None),
+        Class::Object | Class::Error | Class::Array | Class::Cell => Ok(None),
     }
 }
 
@@ -1577,7 +1784,9 @@ fn builtin_inherited(
             };
             inherited_property(key, |_| None, lists)
         }
-        Class::Object | Class::Cell => inherited_property(key, |_| None, &[OBJECT_INHERITED]),
+        Class::Object | Class::Error | Class::Cell => {
+            inherited_property(key, |_| None, &[OBJECT_INHERITED])
+        }
     }
 }
 
@@ -1659,7 +1868,16 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
             }
             match class {
                 Class::Array => Global::ArrayPrototype,
-                Class::Function => Global::FunctionPrototype,
+                // `TypeError` and its siblings inherit from `Error`.
+                Class::Function => match object.callable() {
+                    Some(Callable::Builtin(builtin))
+                        if builtins::ErrorType::of_constructor(builtin)
+                            .is_some_and(|kind| kind != builtins::ErrorType::Error) =>
+                    {
+                        Global::Error
+                    }
+                    _ => Global::FunctionPrototype,
+                },
                 Class::Namespace(Global::ObjectPrototype) => return Ok(JsValue::Null),
                 Class::Namespace(
                     Global::ArrayPrototype
@@ -1668,7 +1886,9 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
                     | Global::BooleanPrototype
                     | Global::FunctionPrototype,
                 ) => Global::ObjectPrototype,
-                Class::Object | Class::Cell | Class::Namespace(_) => Global::ObjectPrototype,
+                Class::Object | Class::Error | Class::Cell | Class::Namespace(_) => {
+                    Global::ObjectPrototype
+                }
             }
         }
     };
@@ -1678,7 +1898,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
 /// `Object.setPrototypeOf`: only plain objects, whose methods do not come
 /// from their class, may get another prototype; a cycle is refused.
 pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
-    if object.class() != Class::Object {
+    if !matches!(object.class(), Class::Object | Class::Error) {
         return Err(Error::new(
             ErrorKind::Unsupported,
             "changing the prototype of anything but a plain object is not supported yet",
@@ -1928,7 +2148,7 @@ fn accessor_write(
             return Err(type_error(format!(
                 "Cannot set property {name} of {} which has only a getter",
                 match object.class() {
-                    Class::Object => "#<Object>".to_owned(),
+                    Class::Object | Class::Error => "#<Object>".to_owned(),
                     _ => describe_target(object),
                 }
             )));
@@ -2115,32 +2335,44 @@ pub(crate) fn own_accessor(object: &ObjectRef, name: &str) -> Option<(bool, bool
 /// the elements joined with commas. A nested array already being joined
 /// converts to an empty string, as in JavaScript engines.
 pub(crate) fn object_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
-    refuse_user_conversion(object)?;
     let mut text = String::new();
     let mut active = Vec::new();
     append_object(object, &mut text, &mut active, ",")?;
     Ok(Arc::from(text))
 }
 
+/// The `toString` a conversion would call.
+enum Conversion {
+    /// The one of the object's class.
+    Class,
+    /// `Error.prototype.toString`.
+    Error,
+}
+
 /// Converting an object that defines its own `toString` or `valueOf`, or
 /// inherits one from an object of the script, would call it: refused, so
 /// that conversions stay free of script code.
-fn refuse_user_conversion(object: &ObjectRef) -> Result<(), Error> {
+fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
     let mut current = object.clone();
     for _ in 0..MAX_PROTO_CHAIN {
-        let (defines, proto) = {
+        let (defines, proto, class) = {
             let inner = current.0.borrow();
             let defines = inner
                 .properties
                 .iter()
                 .any(|property| matches!(&*property.key, "toString" | "valueOf"));
-            (defines, inner.proto.clone())
+            (defines, inner.proto.clone(), inner.class)
         };
         if defines {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "converting an object with its own `toString` or `valueOf` is not supported yet",
             ));
+        }
+        if let Class::Namespace(global) = class
+            && builtins::ErrorType::of_prototype(global).is_some()
+        {
+            return Ok(Conversion::Error);
         }
         match proto {
             JsValue::Object(next) | JsValue::Function(next) => current = next,
@@ -2150,15 +2382,36 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<(), Error> {
                     "Cannot convert object to primitive value".to_owned(),
                 ));
             }
-            _ => return Ok(()),
+            _ => return Ok(Conversion::Class),
         }
     }
     Err(chain_too_long())
 }
 
+/// `Error.prototype.toString` on `object`, whose `name` and `message` must
+/// not be getters.
+fn error_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
+    let value = JsValue::Object(object.clone());
+    let mut parts = Vec::with_capacity(2);
+    for name in ["name", "message"] {
+        match lookup(&value, &PropertyKey::Name(Arc::from(name)))? {
+            Found::Value(part) => parts.push(part),
+            Found::Getter(_) => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "converting an error whose name or message is a getter is not supported yet",
+                ));
+            }
+        }
+    }
+    builtins::error_join(&parts[0], &parts[1])
+}
+
 /// What converting a function to a primitive gives: its source text.
 pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Error> {
-    refuse_user_conversion(function)?;
+    if let Conversion::Error = refuse_user_conversion(function)? {
+        return error_to_string(function);
+    }
     Ok(function_source(function))
 }
 
@@ -2177,9 +2430,12 @@ fn append_object(
     active: &mut Vec<usize>,
     separator: &str,
 ) -> Result<(), Error> {
-    refuse_user_conversion(object)?;
+    if let Conversion::Error = refuse_user_conversion(object)? {
+        text.push_str(&error_to_string(object)?);
+        return check_length(text);
+    }
     match object.class() {
-        Class::Object | Class::Function | Class::Cell => {
+        Class::Object | Class::Error | Class::Function | Class::Cell => {
             text.push_str("[object Object]");
             return check_length(text);
         }
@@ -2277,7 +2533,9 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),
-        Class::Object | Class::Function | Class::Cell | Class::Namespace(_) => ('{', '}'),
+        Class::Object | Class::Error | Class::Function | Class::Cell | Class::Namespace(_) => {
+            ('{', '}')
+        }
     };
     text.push(open);
     let mut first = true;

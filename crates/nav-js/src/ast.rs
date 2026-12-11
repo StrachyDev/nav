@@ -189,6 +189,16 @@ pub(crate) enum Stmt {
         body: Vec<Stmt>,
     },
     Return(Option<Expr>),
+    /// `throw value`.
+    Throw(Expr),
+    /// `try`, with a `catch` (and its parameter) and a `finally`, at least
+    /// one of them.
+    Try {
+        body: Vec<Stmt>,
+        param: Option<Ident>,
+        handler: Option<Vec<Stmt>>,
+        finalizer: Option<Vec<Stmt>>,
+    },
     /// `break`, with its label when it has one.
     Break(Option<Arc<str>>),
     Continue(Option<Arc<str>>),
@@ -208,6 +218,9 @@ pub(crate) enum Expr {
     /// A name declared nowhere, which is not a global the engine knows:
     /// reading it throws a `ReferenceError`.
     Unbound(Arc<str>),
+    /// An exception JavaScript raises at run time for a mistake the
+    /// resolver sees, such as assigning a constant: the whole message.
+    Fail(Arc<str>),
     /// `a, b`: every expression in order, the value of the last.
     Sequence(Vec<Expr>),
     /// `a?.b.c`: the chain whose evaluation stops, giving `undefined`, at an
@@ -215,6 +228,12 @@ pub(crate) enum Expr {
     OptionalChain(Box<Expr>),
     /// The value before `?.` in an optional chain.
     Optional(Box<Expr>),
+    /// `new callee(args)`.
+    New {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        text: Arc<str>,
+    },
     /// `delete object[key]`.
     Delete {
         object: Box<Expr>,
@@ -438,6 +457,7 @@ pub(crate) enum BinaryOp {
     LooseNe,
     /// `key in object`.
     In,
+    InstanceOf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,7 +488,9 @@ pub(crate) fn completes(stmts: &[Stmt]) -> bool {
 
 fn stmt_completes(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
+        Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) | Stmt::Throw(_) => false,
+        // Conservative: any of the three parts may complete.
+        Stmt::Try { .. } => true,
         Stmt::If {
             then, otherwise, ..
         } => completes(then) || completes(otherwise),

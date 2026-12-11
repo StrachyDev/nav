@@ -195,7 +195,8 @@ pub(crate) fn binary_result(op: BinaryOp, left: TypeSet, right: TypeSet) -> Type
         | BinaryOp::StrictNe
         | BinaryOp::LooseEq
         | BinaryOp::LooseNe
-        | BinaryOp::In => boolean_result(&[left, right]),
+        | BinaryOp::In
+        | BinaryOp::InstanceOf => boolean_result(&[left, right]),
     }
 }
 

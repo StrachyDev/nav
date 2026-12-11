@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{
-    BinaryOp, Expr, FuncId, Key, LogicalOp, PropKind, SCRIPT, Script, Stmt, UnaryOp, Var,
+    BinaryOp, Expr, FuncId, Ident, Key, LogicalOp, PropKind, SCRIPT, Script, Stmt, UnaryOp, Var,
 };
 use crate::builtins::{self, Invoke};
 use crate::heap::{self, Callable, FunctionMeta, ObjectRef};
@@ -23,7 +23,7 @@ use crate::{Error, ErrorKind, Limits};
 
 pub(crate) fn run(script: &Script, limits: Limits) -> Result<Outcome, Error> {
     heap::begin_run(limits.max_objects);
-    let result = run_values(script, limits);
+    let result = heap::settle(run_values(script, limits));
     // Every value of the run is dropped by now, even after an error: the
     // final cycle pass frees what a failed run leaves behind.
     let memory = heap::end_run();
@@ -309,8 +309,77 @@ impl Machine<'_> {
             Stmt::Break(label) => return Ok(Flow::Break(label.clone())),
             Stmt::Continue(label) => return Ok(Flow::Continue(label.clone())),
             Stmt::Block(body) | Stmt::Sequence(body) => return self.block(body, frame, top),
+            Stmt::Throw(value) => {
+                let value = self.eval(value, frame)?;
+                return Err(heap::throw(value));
+            }
+            Stmt::Try {
+                body,
+                param,
+                handler,
+                finalizer,
+            } => {
+                return self.try_statement(
+                    body,
+                    param.as_ref(),
+                    handler.as_deref(),
+                    finalizer.as_deref(),
+                    frame,
+                );
+            }
         }
         Ok(Flow::Normal)
+    }
+
+    /// `try`, kept out of [`Machine::stmt_inner`] so that its locals do not
+    /// enlarge the frame of every statement.
+    #[inline(never)]
+    fn try_statement(
+        &mut self,
+        body: &[Stmt],
+        param: Option<&Ident>,
+        handler: Option<&[Stmt]>,
+        finalizer: Option<&[Stmt]>,
+        frame: &mut Frame,
+    ) -> Result<Flow, Error> {
+        let mut result = self.block(body, frame, false);
+        if let Some(handler) = handler
+            && let Err(error) = &result
+            && error.kind() == ErrorKind::Uncaught
+        {
+            let value = heap::caught(error)?;
+            if let Some(param) = param {
+                let Some(Var::Local(local)) = param.var else {
+                    return Err(internal("a caught name was not resolved"));
+                };
+                frame.locals[local] = if self.captured(frame, local) {
+                    JsValue::Object(heap::new_cell(Some(value))?)
+                } else {
+                    value
+                };
+            }
+            result = self.block(handler, frame, false);
+        }
+        let Some(finalizer) = finalizer else {
+            return result;
+        };
+        // A limit or an unsupported construction ends the run at once.
+        if let Err(error) = &result
+            && error.kind() != ErrorKind::Uncaught
+        {
+            return result;
+        }
+        let held = result.as_ref().err().and_then(heap::take_thrown);
+        match self.block(finalizer, frame, false)? {
+            Flow::Normal => {
+                if let Err(error) = &result {
+                    heap::put_back(error, held);
+                }
+                result
+            }
+            // A jump out of `finally` forgets what the rest of the `try` did.
+            flow => Ok(flow),
+        }
     }
 
     /// Evaluates `expr`, counting the recursion: expression depth and call
@@ -399,6 +468,9 @@ impl Machine<'_> {
                 JsValue::Number(if *prefix { new } else { old })
             }
             Expr::CallValue { .. } | Expr::CallMethod { .. } => self.eval_call(expr, frame)?,
+            Expr::Fail(message) => {
+                return Err(Error::new(ErrorKind::Uncaught, message.to_string()));
+            }
             Expr::Unbound(name) => {
                 return Err(Error::new(
                     ErrorKind::Uncaught,
@@ -424,6 +496,7 @@ impl Machine<'_> {
                 self.counters.dynamic += 1;
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
+            Expr::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
             Expr::Unary { op, operand } => {
                 let operand = self.eval(operand, frame)?;
                 self.counters.dynamic += 1;
@@ -452,6 +525,7 @@ impl Machine<'_> {
                     BinaryOp::LooseEq => JsValue::Boolean(value::loose_equals(&left, &right)?),
                     BinaryOp::LooseNe => JsValue::Boolean(!value::loose_equals(&left, &right)?),
                     BinaryOp::In => JsValue::Boolean(heap::has_in(&left, &right)?),
+                    BinaryOp::InstanceOf => JsValue::Boolean(heap::instance_of(&left, &right)?),
                 }
             }
             Expr::Logical { op, left, right } => {
@@ -815,6 +889,58 @@ impl Machine<'_> {
                     bound_args.append(&mut args);
                     callee = target;
                     this = bound_this;
+                    args = bound_args;
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn eval_new(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        text: &str,
+        frame: &mut Frame,
+    ) -> Result<JsValue, Error> {
+        let callee = self.eval(callee, frame)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        self.construct(callee, values, text)
+    }
+
+    /// `new callee(args)`.
+    fn construct(
+        &mut self,
+        mut callee: JsValue,
+        mut args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        loop {
+            let JsValue::Function(function) = &callee else {
+                return Err(type_error(format!("{text} is not a constructor")));
+            };
+            match heap::callable(function)? {
+                Callable::Script { meta, .. } => {
+                    let this = heap::new_instance(&callee, &meta, text)?;
+                    let result = self.call_value(callee, this.clone(), args, text)?;
+                    return Ok(heap::constructed(result, this));
+                }
+                Callable::Builtin(builtin) => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result = builtins::construct(builtin, self, args, text);
+                    self.depth -= 1;
+                    return result;
+                }
+                Callable::Bound { .. } => {
+                    let (target, _, mut bound_args) = heap::bound_parts(function)?;
+                    bound_args.append(&mut args);
+                    callee = target;
                     args = bound_args;
                 }
             }

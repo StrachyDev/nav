@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, steps M6a to M6g of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6h of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
@@ -67,29 +67,53 @@ pub enum ErrorKind {
     /// length of a string or an array.
     Limit,
     /// A JavaScript exception that the script did not catch, such as reading
-    /// a property of `undefined`; the message starts with its type
-    /// (`TypeError: ...`). Scripts cannot catch exceptions yet.
+    /// a property of `undefined` or a `throw`; the message starts with its
+    /// type (`TypeError: ...`). Only these errors can be caught by the
+    /// script: limits and unsupported constructions cannot.
     Uncaught,
     /// A bug in the compiler, such as a value of a type the inference did
     /// not predict.
     Internal,
 }
 
-/// An error, with its position in the source when it has one.
+/// An error, with its position in the source when it has one. Boxed, so
+/// that the results the interpreters pass around stay small.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error {
+pub struct Error(Box<Inner>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Inner {
     kind: ErrorKind,
     message: String,
     position: Option<(usize, usize)>,
+    /// For a value the script threw, the key of that value in the thread
+    /// that runs it, so that a `catch` gets the value itself.
+    thrown: Option<u64>,
 }
 
 impl Error {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(Inner {
             kind,
             message: message.into(),
             position: None,
-        }
+            thrown: None,
+        }))
+    }
+
+    /// The error of a `throw`; the value waits in the heap under `key`,
+    /// and gets its message if nothing catches it.
+    pub(crate) fn thrown(key: u64) -> Self {
+        Self(Box::new(Inner {
+            kind: ErrorKind::Uncaught,
+            message: String::new(),
+            position: None,
+            thrown: Some(key),
+        }))
+    }
+
+    pub(crate) fn thrown_key(&self) -> Option<u64> {
+        self.0.thrown
     }
 
     pub(crate) fn at(
@@ -105,32 +129,33 @@ impl Error {
             .next()
             .map_or(0, |line| line.chars().count())
             + 1;
-        Self {
+        Self(Box::new(Inner {
             kind,
             message: message.into(),
             position: Some((line, column)),
-        }
+            thrown: None,
+        }))
     }
 
     pub fn kind(&self) -> ErrorKind {
-        self.kind
+        self.0.kind
     }
 
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 
     /// The one-based line and column, in characters, of the error.
     pub fn position(&self) -> Option<(usize, usize)> {
-        self.position
+        self.0.position
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.position {
-            Some((line, column)) => write!(f, "{line}:{column}: {}", self.message),
-            None => f.write_str(&self.message),
+        match self.0.position {
+            Some((line, column)) => write!(f, "{line}:{column}: {}", self.0.message),
+            None => f.write_str(&self.0.message),
         }
     }
 }
