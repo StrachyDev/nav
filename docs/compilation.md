@@ -1,0 +1,297 @@
+# Compilation et cache des pages
+
+Document de travail pour la partie « compilation » du projet : philosophie,
+architecture cible, plan par étapes et journal de progression.
+
+Il ne remplace pas [`dream.md`](dream.md), qui décrit la vision long terme, ni
+[`profiling.md`](profiling.md), qui contient les mesures. Il sert à garder une
+ligne directrice exécutable entre les deux.
+
+## 1. Philosophie
+
+Le web est traité comme un programme :
+
+- le HTML, le CSS et le JavaScript sont des langages sources ;
+- le navigateur est le compilateur et le runtime ;
+- une page peut être **compilée une fois**, puis exécutée spécialisée ;
+- les parties statiques sont majoritaires et ne doivent pas être recalculées.
+
+Aujourd'hui le moteur ne lance pas de JavaScript. Ce n'est pas une limite à
+contourner : c'est ce qui rend la première compilation particulièrement
+tractable. Sans JS, une page est déterministe pour un contenu, un viewport et
+une version de moteur donnés. On peut donc compiler, mettre en cache et
+recharger sans craindre qu'un script ait changé l'état entre-temps.
+
+Le JavaScript viendra plus tard, comme une couche dynamique posée sur une base
+statique déjà compilée. L'objectif est de ne jamais reparser tout le CSS parce
+qu'une classe a changé.
+
+## 2. Décision centrale : trois représentations
+
+| Représentation | Rôle | Durée de vie | Taille observée |
+| --- | --- | --- | --- |
+| Source brute | HTML/CSS original, debug, CSSOM, recompilation de secours | toute la page | ~2–4 Mo de CSS |
+| AST du parseur | produire l'IR | temporaire | ~31–57 Mo |
+| IR compilé | matching, cascade, mutations, cache | toute la page | cible ~6–12 Mo |
+
+**L'AST n'est pas la représentation runtime.** C'est un artefact de parsing.
+On le jette après avoir produit l'IR. On garde en revanche :
+
+- la source brute, petite et utile pour le debug ou une reconstruction ;
+- l'IR compact, indexé et éditable, qui sert au matching et aux mutations.
+
+C'est le modèle classique : un moteur JavaScript jette l'AST après avoir produit
+le bytecode ; un navigateur garde des règles CSSOM et des index de sélecteurs,
+pas l'arbre syntaxique du parseur.
+
+## 3. Ce que disent les mesures
+
+Mesures release, viewport 800×600, 11 décembre 2026. Détails et commandes dans
+[`profiling.md`](profiling.md).
+
+| Poste | `chatprime` | `youtube` | Cause principale |
+| --- | ---: | ---: | --- |
+| Processus nu | ~1–3 Mo | ~1–3 Mo | binaire + allocateur |
+| Quatre polices Noto | ~37 Mo | ~37 Mo | ~9 Mo par fichier de 500 Ko parsé par `fontdue` |
+| Parsing HTML | +5 Mo | +7 Mo | `Node` = 80 o + attributs, chaînes et temporaires |
+| CSS + images | +31 Mo | +70 Mo | CSS parsé à ~12–14× la source ; ~10–13 Mo d'images sur `youtube` |
+| Styles calculés | +28 Mo | +19 Mo | 808 o par style + seaux de `HashMap` |
+| Layout | +24 Mo | +8 Mo | 936 o par boîte, dont 808 o de style dupliqué |
+
+Constats qui motivent le plan :
+
+1. **La `HashMap<NodeId, ComputedStyle>` coûte plus cher que les styles.**
+   18 633 × 808 o = 15,1 Mo, mais 32 768 seaux × 816 o ≈ 26 Mo. Un `Vec` dense
+   indexé par `NodeId` donne 15 Mo et supprime le hachage.
+2. **`LayoutBox` duplique le style.** 808 o sur 936 o par boîte, soit ~14,5 Mo
+   pour 18 000 boîtes. Un `StyleId` de 4 o suffit.
+3. **L'AST CSS reste vivant après la cascade.** `Page` garde `stylesheets` et
+   `styles` ; l'AST ne sert plus au rendu mais pèse ~31 Mo sur `chatprime` et
+   ~57 Mo sur `youtube`.
+4. **Les polices sont le plus gros coût fixe.** Une page blanche coûte ~39 Mo
+   après `Page::load`, contre ~23 Mo avant l'embarquement des quatre faces.
+5. **Le DOM n'est pas le problème principal.** 281 o/nœud effectifs, contre
+   80 o pour `Node` ; le reste vient des attributs, chaînes et temporaires.
+
+Nuance de mesure : libérer de la mémoire ne fait pas toujours baisser le RSS,
+car glibc retient souvent les pages. Il faut `malloc_trim(0)` ou un allocateur
+qui rend la mémoire pour mesurer la mémoire vive réelle. En production, la
+mémoire libérée est au moins réutilisée.
+
+## 4. Architecture cible
+
+### 4.1 `StyleProgram` : l'IR CSS
+
+Représentation compacte, indexée et éditable, qui remplace l'AST runtime.
+
+```rust
+struct StyleProgram {
+    rules: Vec<CompiledRule>,        // règles aplaties, IDs stables
+    declarations: Vec<CompiledDecl>, // arène plate, pas de Vec par règle
+    values: Vec<Value>,              // valeurs internées
+    selectors: Vec<SelectorOp>,      // sélecteurs compilés / arène
+    index: SelectorIndex,            // tag/classe/id/universel -> règles
+    media: Vec<MediaCondition>,
+    source_map: Vec<SourceSpan>,     // cssText, CSSOM, debug
+    source: Arc<str>,                // CSS brut, gardé
+}
+```
+
+Principes :
+
+- tableaux plats et plages `Range<u32>` au lieu de `Vec` et `String` par règle ;
+- internement des noms de propriétés, valeurs, classes et sélecteurs ;
+- index par compound le plus à droite, utilisé par la cascade et par
+  l'invalidation ;
+- IDs de règles stables, pour insertion/suppression/modification ;
+- `source_map` pour reconstruire `cssText` ou répondre au CSSOM ;
+- source brute conservée comme filet de sécurité.
+
+Cible mémoire : ~6–12 Mo pour 4 Mo de CSS, contre ~31–57 Mo aujourd'hui.
+
+### 4.2 Styles et layout compacts
+
+- `StyleTree` : `Vec<ComputedStyle>` indexé par `NodeId`, avec slots vides
+  tolérés pour les nœuds retirés du DOM ; plus de `HashMap`.
+- `ComputedStyle` : bitflags pour les booléens, enums compacts, chaînes
+  internées, `Arc` pour les valeurs partagées (dégradés, pistes de grille).
+- `LayoutBox` : `StyleId` au lieu de `ComputedStyle` par valeur.
+- À terme, déduplication des styles identiques : beaucoup de nœuds Tailwind
+  partagent le même style.
+
+### 4.3 Snapshot de page
+
+Un fichier binaire versionné, produit après le pipeline statique :
+
+```text
+magic + version + empreinte
+DOM (arène, chaînes internées)
+StyleProgram (IR)
+StyleTree (styles par nœud)
+LayoutTree (boîtes aplaties)
+display list + index de hit-test + zones scrollables
+images/polices référencées par empreinte
+```
+
+Clé de cache :
+
+```text
+hash(HTML + CSS + images + viewport + version moteur + version polices)
+```
+
+Invalidation v1 : tout ou rien par page. C'est grossier, mais suffisant pour
+prouver « compiler une fois, recharger vite ». L'invalidation fine par
+ressource et par sous-arbre vient après.
+
+Sécurité : le cache est une donnée, pas du code. Vérifier l'empreinte, borner
+les longueurs, valider les offsets, refuser une version inconnue, limiter la
+taille, désactiver le cache persistant en navigation privée.
+
+### 4.4 Mutations JavaScript et invalidation
+
+L'IR est la base des mutations. Une mutation ne reparse pas tout le CSS.
+
+| Mutation | Reparse CSS ? | Travail réel |
+| --- | --- | --- |
+| `el.style.color = ...` | non | marquer l'élément *dirty*, recalculer son style |
+| `classList.add/remove` | non | recalculer les règles dépendant de cette classe |
+| `setAttribute` | non | recalculer les règles dépendant de cet attribut |
+| `appendChild` / `removeChild` | non | mettre à jour DOM + index, restyler le sous-arbre et ses voisins |
+| `sheet.insertRule` / `<style>` modifié | seulement la règle modifiée | parser et compiler cette règle, mettre à jour l'IR |
+| redimensionnement | non | réévaluer les `@media` sur l'IR |
+| navigation / cache manqué | oui, pipeline complet ou snapshot | seul vrai reparse global |
+
+Graphe de dépendances à terme :
+
+- clés de mutation : `class`, `id`, balise, attribut, liste d'enfants, voisin,
+  descendant pour `:has()` ;
+- à chaque mutation, collecter les éléments *dirty* ;
+- restyler uniquement ces éléments, dans l'ordre de l'arbre ;
+- propager les propriétés héritées ;
+- marquer layout/peinture *dirty* selon la propriété.
+
+`getComputedStyle()` doit déclencher un flush synchrone des styles *dirty*.
+
+Cas difficiles, à traiter conservativement d'abord :
+
+- `:has()` : une modification de descendant affecte un ancêtre ;
+- `+`, `~`, `:nth-child` : une modification de liste d'enfants affecte les
+  voisins ;
+- `insertRule` au milieu : l'ordre de cascade change ;
+- `NodeId` : suppression de nœuds ⇒ tombstones ou free-list, slots de style
+  vides.
+
+### 4.5 Passes de compilation
+
+Optimisations statiques, sans changer le comportement :
+
+- **CSS mort** : collecter les tags/classes/ids présents dans le DOM, retirer
+  les règles dont le compound le plus à droite exige une clé absente. Être
+  conservateur avec `:is()`, `:where()`, `:has()`, `:not()` et les attributs.
+- **Sous-arbres morts** : `display:none`, `head`, `script`, `style`, `template`.
+  Garder le DOM pour `:has()`, sauter layout/peinture, calculer les styles à la
+  demande si JS peut révéler le sous-arbre.
+- **Déduplication** : styles identiques, chaînes, déclarations.
+- **Spécialisation** : index de sélecteurs, jeu de règles propre à la page,
+  programme de matching.
+
+Avec JS, l'élimination doit rester réversible : garder la source et un index des
+règles « froides » pour les réactiver si une classe inconnue apparaît.
+
+## 5. Plan
+
+| Étape | Objectif | Livrable | Critère d'acceptation |
+| --- | --- | --- | --- |
+| **M0** | Ne plus garder l'AST après la cascade | sources CSS brutes conservées, `styles_for_viewport` reparse à la demande | mémoire en baisse, tests verts |
+| **M1** | IR CSS compact | `StyleProgram` + index, utilisé par la cascade | matching plus rapide, mémoire en baisse |
+| **M2** | Snapshot de page | `nav-cache`, clé de contenu, chargement chaud | `chatprime` chaud < ~0,5 s, pixels identiques |
+| **M3** | Invalidation par ressource | empreintes HTML/CSS/images, recompilation ciblée | une modification locale ne recompile que le nécessaire |
+| **M4** | Spécialisation par site | règles utiles, sélecteurs compilés, parties statiques/dynamiques | gain mesurable sur le corpus |
+| **M5** | Préparation JS | DOM mutable, API d'édition CSS, flush de styles | mutations sans reparse global |
+| **M6** | JS | parsing, inférence, monomorphisation | plus tard, projet de recherche |
+
+### M0 — jeter l'AST, garder la source
+
+- `Page` garde `Vec<String>` (CSS brut) au lieu de `Vec<StyleSheet>`.
+- Le parsing initial reste parallèle : les feuilles sont parsées une fois pour
+  la cascade, puis l'AST est libéré.
+- `Page::stylesheet_count()` remplace `Page::stylesheets().len()`.
+- `Page::styles_for_viewport(width)` reparse la source brute et calcule les
+  styles pour un autre viewport. C'est un pont temporaire avant l'IR.
+- Le CLI réutilise `page.styles()` au viewport par défaut et appelle
+  `styles_for_viewport` sinon.
+
+Cette étape ne verrouille rien : la source est conservée, donc l'IR peut être
+construit ensuite. Elle prouve le gain mémoire immédiatement.
+
+### M1 — IR CSS compact
+
+- Introduire `StyleProgram` dans `nav-css`.
+- Le produire à partir de `StyleSheet::parse`, puis jeter l'AST.
+- Utiliser son index pour la cascade.
+- Garder la source et les spans pour le CSSOM et le debug.
+- Remplacer le reparse de `styles_for_viewport` par une réévaluation des
+  `@media` sur l'IR.
+
+### M2 — snapshot
+
+- Format binaire versionné, sections alignées, IDs `u32`.
+- Sérialiser DOM, IR, styles, layout, display list, index de hit-test.
+- CLI `--cache <dir>` et benchmark froid/chaud.
+- Valider l'empreinte et les bornes à la lecture.
+
+## 6. Invariants
+
+1. L'AST n'est jamais la représentation runtime.
+2. Le snapshot contient l'IR, pas seulement la display list.
+3. Une mutation de style, de classe ou de DOM ne reparse pas le CSS.
+4. Une mutation de feuille de style ne reparse que la règle modifiée.
+5. Les IDs doivent rester valides quand le DOM devient mutable (tombstones ou
+   générations).
+6. L'invalidation commence conservatrice, puis se raffine avec les mesures.
+7. Pas de JavaScript avant que le cache statique et l'IR soient stables.
+8. Chaque étape est mesurée avant/après et documentée.
+
+## 7. Journal de progression
+
+| Date | Commit | Étape | Changement | Mesure |
+| --- | --- | --- | --- | --- |
+| 2026-12-11 | à venir | — | Création du document | — |
+| 2026-12-11 | à venir | M0 | Sources CSS brutes, AST libéré | à mesurer |
+
+## 8. Questions ouvertes
+
+- Format binaire maison ou dépendance de sérialisation ? Le projet limite les
+  dépendances ; un format explicite avec magic/version/sections est préférable
+  au départ.
+- Compression du snapshot ? À mesurer : le coût CPU peut dépasser le gain.
+- Fidélité CSSOM : jusqu'où reconstruire `cssText` depuis l'IR ? Garder la
+  source et les spans couvre les cas importants.
+- Invalidation `:has()` : index de descendants ou marquage conservateur des
+  ancêtres ?
+- `NodeId` : tombstones ou générations ? Impact sur le `Vec<ComputedStyle>`.
+- Polices : chargement paresseux des faces, sous-ensemble latin, ou police
+  variable ? Le compromis couverture Unicode / mémoire doit être explicite.
+- Allocateur : garder glibc + `malloc_trim`, ou adopter un allocateur qui rend
+  la mémoire ?
+- Cache persistant : taille maximale, LRU, navigation privée, intégrité.
+
+## 9. Reproduire les mesures
+
+```sh
+./scripts/check.sh
+cargo build --workspace --release
+/usr/bin/time -v target/release/nav examples/chatprime.html > /dev/null
+```
+
+Pour la mémoire par étape, utiliser une sonde locale (RSS après parsing HTML,
+après sous-ressources, après cascade, après layout). La sonde n'est pas
+commitée : elle dépend de `/proc/self/status` et ne fait pas partie du chemin de
+production.
+
+## 10. Voir aussi
+
+- [`dream.md`](dream.md) — vision long terme.
+- [`profiling.md`](profiling.md) — mesures CPU/mémoire et méthodologie.
+- [`architecture.md`](architecture.md) — architecture actuelle.
+- [`prochaines-etapes.md`](prochaines-etapes.md) — état fonctionnel et limites.
