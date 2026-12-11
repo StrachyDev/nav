@@ -149,6 +149,27 @@ impl Invoke for Machine<'_> {
     ) -> Result<JsValue, Error> {
         self.call_value(callee.clone(), this, args, text)
     }
+
+    fn charge(&mut self, work: usize) -> Result<(), Error> {
+        let steps = u64::try_from(work / builtins::WORK_PER_STEP).unwrap_or(u64::MAX);
+        self.steps = self.steps.saturating_add(steps);
+        if self.steps > self.limits.max_steps {
+            Err(Error::new(
+                ErrorKind::Limit,
+                "the script ran for too many steps",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn nest(&mut self) -> Result<(), Error> {
+        Machine::nest(self)
+    }
+
+    fn unnest(&mut self) {
+        self.nesting -= 1;
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -507,6 +528,7 @@ impl<'a> Machine<'a> {
             ExprKind::Closure { .. } | ExprKind::FunctionObject { .. } => {
                 self.function_value(&expr.kind, frame)?
             }
+            ExprKind::Global(global) => heap::global(*global)?,
             ExprKind::This { value, strict } => {
                 let this = self.eval(value, frame)?;
                 check_this(this, *strict)?

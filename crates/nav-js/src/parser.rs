@@ -620,6 +620,17 @@ impl Parser<'_> {
         Ok((vec![Stmt::Return(Some(value))], self.context.strict))
     }
 
+    /// Whether an arrow function starts at the current position.
+    fn arrow_starts(&self) -> bool {
+        match self.token() {
+            Token::Punct("(") => self.arrow_ahead(),
+            Token::Ident(name) => {
+                !RESERVED.contains(&&**name) && self.punct_at(self.pos + 1) == Some("=>")
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the `(` at the current position starts the parameters of an
     /// arrow function.
     fn arrow_ahead(&self) -> bool {
@@ -918,6 +929,11 @@ impl Parser<'_> {
     }
 
     fn assignment_inner(&mut self) -> Result<Expr, Error> {
+        // An arrow function is a whole assignment expression: nothing
+        // continues it, neither an operator nor a call.
+        if self.arrow_starts() {
+            return self.arrow_function();
+        }
         if let Token::Ident(name) = self.token()
             && let Some(op) = self.punct_at(self.pos + 1).and_then(assignment_operator)
         {
@@ -1379,7 +1395,7 @@ impl Parser<'_> {
             }
             Token::Punct("(") => {
                 if self.arrow_ahead() {
-                    return self.arrow_function();
+                    return Err(self.syntax("Malformed arrow function parameter list"));
                 }
                 self.advance();
                 let expression = self.expression()?;
@@ -1449,7 +1465,7 @@ impl Parser<'_> {
                 }
                 _ => {
                     if self.punct_at(self.pos + 1) == Some("=>") {
-                        return self.arrow_function();
+                        return Err(self.syntax("Malformed arrow function parameter list"));
                     }
                     self.advance();
                     Ok(self.identifier_expression(&word, offset))

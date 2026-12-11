@@ -29,6 +29,7 @@ use std::sync::Arc;
 use crate::ast::{
     Capture, Expr, FuncId, Function, FunctionKind, Ident, Key, LocalId, SCRIPT, Script, Stmt, Var,
 };
+use crate::builtins::Global;
 use crate::{Error, ErrorKind};
 
 pub(crate) fn resolve(script: &mut Script, source: &str) -> Result<(), Error> {
@@ -75,6 +76,7 @@ struct Frame {
 enum Found {
     Var(Var),
     Function(FuncId),
+    Global(Global),
 }
 
 struct Resolver<'a> {
@@ -412,11 +414,12 @@ impl Resolver<'_> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<(), Error> {
         match expr {
-            Expr::Literal(_) | Expr::Var(_) | Expr::FunctionRef(_) => Ok(()),
+            Expr::Literal(_) | Expr::Var(_) | Expr::FunctionRef(_) | Expr::Global(_) => Ok(()),
             Expr::Name(ident) => {
                 *expr = match self.lookup(&ident.name, ident.offset)? {
                     (Found::Var(var), _) => Expr::Var(var),
                     (Found::Function(func), _) => Expr::FunctionRef(func),
+                    (Found::Global(global), _) => Expr::Global(global),
                 };
                 Ok(())
             }
@@ -532,6 +535,11 @@ impl Resolver<'_> {
                 format!("cannot assign to function `{name}`"),
                 offset,
             )),
+            (Found::Global(_), _) => Err(self.error(
+                ErrorKind::Unsupported,
+                format!("assigning the global `{name}` is not supported yet"),
+                offset,
+            )),
         }
     }
 
@@ -582,9 +590,12 @@ impl Resolver<'_> {
             let var = self.thread_capture(depth, local, name)?;
             return Ok((Found::Var(var), constant));
         }
+        if let Some(global) = Global::from_name(name) {
+            return Ok((Found::Global(global), false));
+        }
         Err(self.error(
             ErrorKind::Unsupported,
-            format!("`{name}` is not declared; global variables are not supported yet"),
+            format!("`{name}` is not declared; this global is not supported yet"),
             offset,
         ))
     }

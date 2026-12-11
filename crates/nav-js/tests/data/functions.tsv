@@ -29,6 +29,15 @@
 "function twice(f) { return (x) => f(f(x)); } twice((x) => x + '!')('a')"	ok	"a!!"
 "let compose = (f, g) => (x) => f(g(x)); compose((x) => x + 1, (x) => x * 2)(5)"	ok	11
 "const memo = {}; const get = (k) => memo[k] === undefined ? (memo[k] = k * 2) : memo[k]; get(2) + get(2)"	ok	8
+"const f = () => { return 1 }\n(2); typeof f"	ok	"function"
+"const f = () => {}\n[1].forEach((x) => x); typeof f"	ok	"function"
+"let f = x => y => x + y\nf(1)(2)"	ok	3
+"let g = (a) => a\n+ 1; g(1)"	ok	2
+"let c = true; let h = c ? (x) => 1 : (y) => 2; h()"	ok	1
+"let f = (a, b) => a + b, g = 3; f(1, 2) + g"	ok	6
+"let k = 1; k = x => x; typeof k"	ok	"function"
+"let r = (() => 1)\n(); r"	ok	1
+"let x = (y) => y\n(1); typeof x"	ok	"function"
 "let f = (a, b) => '' + a + b; f(1)"	ok	"1undefined"
 "let f = (a) => a; f(1, 2, 3)"	ok	1
 "let log = ''; let f = (a) => a; f(log = log + 'x'); f(log = log + 'y') + log"	ok	"xyxy"

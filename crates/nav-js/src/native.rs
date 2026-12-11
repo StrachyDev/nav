@@ -465,6 +465,7 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Store { .. }
         | ExprKind::IncrementPlace { .. }
         | ExprKind::Closure { .. }
+        | ExprKind::Global(_)
         | ExprKind::FunctionObject { .. }
         | ExprKind::This { .. }
         | ExprKind::CallValue { .. }

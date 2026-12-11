@@ -1,0 +1,598 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Built-in functions and global objects.
+//!
+//! A built-in is a function object like the functions of the script: it can
+//! be stored, passed and called. Those that call a function they are given,
+//! such as `call` or `Array.prototype.map`, go back through [`Invoke`], which
+//! both interpreters implement, so that the call is counted and limited like
+//! any other.
+//!
+//! The methods values inherit (`"abc".slice`, `[].map`, `Math.max`) are not
+//! stored in prototype objects: a property lookup that finds nothing of its
+//! own asks this module for the built-in of that name, so that a script that
+//! assigns `Math.max` or `o.push` shadows it like JavaScript does. Only what
+//! is implemented is found here; the other inherited names stay unsupported
+//! rather than wrong.
+
+mod array;
+mod console;
+mod function;
+mod json;
+mod math;
+mod number;
+mod object;
+mod sort;
+mod string;
+
+use std::sync::Arc;
+
+use crate::heap::{self, MAX_ARRAY_LENGTH, PropertyKey};
+use crate::value::{self, JsValue};
+use crate::{Error, ErrorKind};
+
+/// Defines [`Builtin`] with the name and `length` of each built-in, and the
+/// module that implements it.
+macro_rules! builtins {
+    ($($variant:ident => $name:literal, $length:literal, $module:ident;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Builtin {
+            $($variant,)*
+        }
+
+        impl Builtin {
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// The number of parameters it declares, which its `length`
+            /// reports.
+            pub(crate) fn length(self) -> u32 {
+                match self {
+                    $(Self::$variant => $length,)*
+                }
+            }
+
+            fn run(self, args: Args<'_>) -> Result<JsValue, Error> {
+                match self {
+                    $(Self::$variant => $module::call(self, args),)*
+                }
+            }
+        }
+    };
+}
+
+builtins! {
+    FunctionConstructor => "Function", 1, function;
+    Call => "call", 1, function;
+    Apply => "apply", 2, function;
+    Bind => "bind", 1, function;
+    FunctionToString => "toString", 0, function;
+
+    ObjectConstructor => "Object", 1, object;
+    ObjectKeys => "keys", 1, object;
+    ObjectValues => "values", 1, object;
+    ObjectEntries => "entries", 1, object;
+    ObjectAssign => "assign", 2, object;
+    ObjectFromEntries => "fromEntries", 1, object;
+    ObjectHasOwnProperty => "hasOwnProperty", 1, object;
+    ObjectToString => "toString", 0, object;
+    ObjectValueOf => "valueOf", 0, object;
+
+    ArrayConstructor => "Array", 1, array;
+    ArrayIsArray => "isArray", 1, array;
+    ArrayOf => "of", 0, array;
+    ArrayFrom => "from", 1, array;
+    ArrayAt => "at", 1, array;
+    ArrayConcat => "concat", 1, array;
+    ArrayEvery => "every", 1, array;
+    ArrayFill => "fill", 1, array;
+    ArrayFilter => "filter", 1, array;
+    ArrayFind => "find", 1, array;
+    ArrayFindIndex => "findIndex", 1, array;
+    ArrayFindLast => "findLast", 1, array;
+    ArrayFindLastIndex => "findLastIndex", 1, array;
+    ArrayFlat => "flat", 0, array;
+    ArrayFlatMap => "flatMap", 1, array;
+    ArrayForEach => "forEach", 1, array;
+    ArrayIncludes => "includes", 1, array;
+    ArrayIndexOf => "indexOf", 1, array;
+    ArrayJoin => "join", 1, array;
+    ArrayLastIndexOf => "lastIndexOf", 1, array;
+    ArrayMap => "map", 1, array;
+    ArrayPop => "pop", 0, array;
+    ArrayPush => "push", 1, array;
+    ArrayReduce => "reduce", 1, array;
+    ArrayReduceRight => "reduceRight", 1, array;
+    ArrayReverse => "reverse", 0, array;
+    ArrayShift => "shift", 0, array;
+    ArraySlice => "slice", 2, array;
+    ArraySome => "some", 1, array;
+    ArraySort => "sort", 1, array;
+    ArraySplice => "splice", 2, array;
+    ArrayToReversed => "toReversed", 0, array;
+    ArrayToSorted => "toSorted", 1, array;
+    ArrayToSpliced => "toSpliced", 2, array;
+    ArrayToString => "toString", 0, array;
+    ArrayUnshift => "unshift", 1, array;
+    ArrayWith => "with", 2, array;
+
+    StringConstructor => "String", 1, string;
+    StringFromCharCode => "fromCharCode", 1, string;
+    StringAt => "at", 1, string;
+    StringCharAt => "charAt", 1, string;
+    StringCharCodeAt => "charCodeAt", 1, string;
+    StringCodePointAt => "codePointAt", 1, string;
+    StringConcat => "concat", 1, string;
+    StringEndsWith => "endsWith", 1, string;
+    StringIncludes => "includes", 1, string;
+    StringIndexOf => "indexOf", 1, string;
+    StringLastIndexOf => "lastIndexOf", 1, string;
+    StringPadEnd => "padEnd", 1, string;
+    StringPadStart => "padStart", 1, string;
+    StringRepeat => "repeat", 1, string;
+    StringReplace => "replace", 2, string;
+    StringReplaceAll => "replaceAll", 2, string;
+    StringSlice => "slice", 2, string;
+    StringSplit => "split", 2, string;
+    StringStartsWith => "startsWith", 1, string;
+    StringSubstr => "substr", 2, string;
+    StringSubstring => "substring", 2, string;
+    StringToLowerCase => "toLowerCase", 0, string;
+    StringToString => "toString", 0, string;
+    StringToUpperCase => "toUpperCase", 0, string;
+    StringTrim => "trim", 0, string;
+    StringTrimEnd => "trimEnd", 0, string;
+    StringTrimStart => "trimStart", 0, string;
+    StringValueOf => "valueOf", 0, string;
+
+    NumberConstructor => "Number", 1, number;
+    NumberIsFinite => "isFinite", 1, number;
+    NumberIsInteger => "isInteger", 1, number;
+    NumberIsNaN => "isNaN", 1, number;
+    NumberIsSafeInteger => "isSafeInteger", 1, number;
+    NumberToFixed => "toFixed", 1, number;
+    NumberToString => "toString", 1, number;
+    NumberValueOf => "valueOf", 0, number;
+    BooleanConstructor => "Boolean", 1, number;
+    BooleanToString => "toString", 0, number;
+    BooleanValueOf => "valueOf", 0, number;
+    ParseInt => "parseInt", 2, number;
+    ParseFloat => "parseFloat", 1, number;
+    IsNaN => "isNaN", 1, number;
+    IsFinite => "isFinite", 1, number;
+
+    MathAbs => "abs", 1, math;
+    MathAcos => "acos", 1, math;
+    MathAcosh => "acosh", 1, math;
+    MathAsin => "asin", 1, math;
+    MathAsinh => "asinh", 1, math;
+    MathAtan => "atan", 1, math;
+    MathAtanh => "atanh", 1, math;
+    MathAtan2 => "atan2", 2, math;
+    MathCbrt => "cbrt", 1, math;
+    MathCeil => "ceil", 1, math;
+    MathCos => "cos", 1, math;
+    MathCosh => "cosh", 1, math;
+    MathExp => "exp", 1, math;
+    MathExpm1 => "expm1", 1, math;
+    MathFloor => "floor", 1, math;
+    MathFround => "fround", 1, math;
+    MathHypot => "hypot", 2, math;
+    MathLog => "log", 1, math;
+    MathLog1p => "log1p", 1, math;
+    MathLog10 => "log10", 1, math;
+    MathLog2 => "log2", 1, math;
+    MathMax => "max", 2, math;
+    MathMin => "min", 2, math;
+    MathPow => "pow", 2, math;
+    MathRandom => "random", 0, math;
+    MathRound => "round", 1, math;
+    MathSign => "sign", 1, math;
+    MathSin => "sin", 1, math;
+    MathSinh => "sinh", 1, math;
+    MathSqrt => "sqrt", 1, math;
+    MathTan => "tan", 1, math;
+    MathTanh => "tanh", 1, math;
+    MathTrunc => "trunc", 1, math;
+
+    JsonParse => "parse", 2, json;
+    JsonStringify => "stringify", 3, json;
+
+    ConsoleLog => "log", 0, console;
+    ConsoleInfo => "info", 0, console;
+    ConsoleWarn => "warn", 0, console;
+    ConsoleError => "error", 0, console;
+}
+
+/// The global names the engine provides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Global {
+    Math,
+    Json,
+    Console,
+    Object,
+    Function,
+    Array,
+    String,
+    Number,
+    Boolean,
+    ParseInt,
+    ParseFloat,
+    IsNaN,
+    IsFinite,
+    /// The prototypes of the built-in constructors, readable for idioms
+    /// such as `Object.prototype.toString.call(x)`; not names of their own.
+    ObjectPrototype,
+    ArrayPrototype,
+    StringPrototype,
+    NumberPrototype,
+    BooleanPrototype,
+    FunctionPrototype,
+}
+
+impl Global {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Math" => Self::Math,
+            "JSON" => Self::Json,
+            "console" => Self::Console,
+            "Object" => Self::Object,
+            "Function" => Self::Function,
+            "Array" => Self::Array,
+            "String" => Self::String,
+            "Number" => Self::Number,
+            "Boolean" => Self::Boolean,
+            "parseInt" => Self::ParseInt,
+            "parseFloat" => Self::ParseFloat,
+            "isNaN" => Self::IsNaN,
+            "isFinite" => Self::IsFinite,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Math => "Math",
+            Self::Json => "JSON",
+            Self::Console => "console",
+            Self::Object => "Object",
+            Self::Function => "Function",
+            Self::Array => "Array",
+            Self::String => "String",
+            Self::Number => "Number",
+            Self::Boolean => "Boolean",
+            Self::ParseInt => "parseInt",
+            Self::ParseFloat => "parseFloat",
+            Self::IsNaN => "isNaN",
+            Self::IsFinite => "isFinite",
+            Self::ObjectPrototype => "Object.prototype",
+            Self::ArrayPrototype => "Array.prototype",
+            Self::StringPrototype => "String.prototype",
+            Self::NumberPrototype => "Number.prototype",
+            Self::BooleanPrototype => "Boolean.prototype",
+            Self::FunctionPrototype => "Function.prototype",
+        }
+    }
+
+    /// The prototype of a built-in constructor.
+    pub(crate) fn prototype_of(builtin: Builtin) -> Option<Self> {
+        Some(match builtin {
+            Builtin::ObjectConstructor => Self::ObjectPrototype,
+            Builtin::ArrayConstructor => Self::ArrayPrototype,
+            Builtin::StringConstructor => Self::StringPrototype,
+            Builtin::NumberConstructor => Self::NumberPrototype,
+            Builtin::BooleanConstructor => Self::BooleanPrototype,
+            Builtin::FunctionConstructor => Self::FunctionPrototype,
+            _ => return None,
+        })
+    }
+
+    /// Whether the namespace is a prototype, which scripts may read but not
+    /// change: the values that inherit from it would not see the change.
+    pub(crate) fn is_prototype(self) -> bool {
+        matches!(
+            self,
+            Self::ObjectPrototype
+                | Self::ArrayPrototype
+                | Self::StringPrototype
+                | Self::NumberPrototype
+                | Self::BooleanPrototype
+                | Self::FunctionPrototype
+        )
+    }
+
+    /// Whether the global is a plain object (a namespace of functions)
+    /// rather than a function.
+    pub(crate) fn is_namespace(self) -> bool {
+        self.function().is_none()
+    }
+
+    /// The built-in function a global function is.
+    pub(crate) fn function(self) -> Option<Builtin> {
+        Some(match self {
+            Self::Object => Builtin::ObjectConstructor,
+            Self::Function => Builtin::FunctionConstructor,
+            Self::Array => Builtin::ArrayConstructor,
+            Self::String => Builtin::StringConstructor,
+            Self::Number => Builtin::NumberConstructor,
+            Self::Boolean => Builtin::BooleanConstructor,
+            Self::ParseInt => Builtin::ParseInt,
+            Self::ParseFloat => Builtin::ParseFloat,
+            Self::IsNaN => Builtin::IsNaN,
+            Self::IsFinite => Builtin::IsFinite,
+            _ => return None,
+        })
+    }
+
+    /// The tag `Object.prototype.toString` shows for a namespace.
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::ObjectPrototype => "Object",
+            Self::ArrayPrototype => "Array",
+            Self::StringPrototype => "String",
+            Self::NumberPrototype => "Number",
+            Self::BooleanPrototype => "Boolean",
+            Self::FunctionPrototype => "Function",
+            other => other.name(),
+        }
+    }
+}
+
+/// A property a built-in object provides without storing it.
+pub(crate) enum Member {
+    Function(Builtin),
+    Number(f64),
+}
+
+/// The members of `Math`, `JSON` and `console`.
+pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
+    match global {
+        Global::Math => math::member(name),
+        Global::Json => Some(Member::Function(match name {
+            "parse" => Builtin::JsonParse,
+            "stringify" => Builtin::JsonStringify,
+            _ => return None,
+        })),
+        Global::Console => Some(Member::Function(match name {
+            "log" => Builtin::ConsoleLog,
+            "info" => Builtin::ConsoleInfo,
+            "warn" => Builtin::ConsoleWarn,
+            "error" => Builtin::ConsoleError,
+            _ => return None,
+        })),
+        Global::ObjectPrototype => object::method(name).map(Member::Function),
+        Global::ArrayPrototype => array::method(name).map(Member::Function),
+        Global::StringPrototype => string::method(name).map(Member::Function),
+        Global::NumberPrototype => number::number_method(name).map(Member::Function),
+        Global::BooleanPrototype => number::boolean_method(name).map(Member::Function),
+        Global::FunctionPrototype => Some(Member::Function(match name {
+            "call" => Builtin::Call,
+            "apply" => Builtin::Apply,
+            "bind" => Builtin::Bind,
+            "toString" => Builtin::FunctionToString,
+            _ => return None,
+        })),
+        _ => None,
+    }
+}
+
+/// The static members of a built-in function: `Object.keys`,
+/// `Number.MAX_SAFE_INTEGER`...
+pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
+    match builtin {
+        Builtin::ObjectConstructor => object::static_member(name),
+        Builtin::ArrayConstructor => array::static_member(name),
+        Builtin::StringConstructor => string::static_member(name),
+        Builtin::NumberConstructor => number::static_member(name),
+        _ => None,
+    }
+}
+
+/// The method a string inherits under `name`.
+pub(crate) fn string_method(name: &str) -> Option<Builtin> {
+    string::method(name)
+}
+
+/// The method an array inherits under `name`.
+pub(crate) fn array_method(name: &str) -> Option<Builtin> {
+    array::method(name)
+}
+
+/// The method a number inherits under `name`.
+pub(crate) fn number_method(name: &str) -> Option<Builtin> {
+    number::number_method(name)
+}
+
+/// The method a boolean inherits under `name`.
+pub(crate) fn boolean_method(name: &str) -> Option<Builtin> {
+    number::boolean_method(name)
+}
+
+/// The method every object inherits from `Object.prototype` under `name`.
+pub(crate) fn object_method(name: &str) -> Option<Builtin> {
+    object::method(name)
+}
+
+/// What a built-in needs from the interpreter that runs it.
+pub(crate) trait Invoke {
+    /// Calls `callee`, which may be any value; `text` names it in the error
+    /// thrown when it is not a function.
+    fn invoke(
+        &mut self,
+        callee: &JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error>;
+
+    /// Counts `work` units (bytes, elements, comparisons) done by a
+    /// built-in against the step limit, so that one call cannot run for
+    /// ever on a long string or array.
+    fn charge(&mut self, work: usize) -> Result<(), Error>;
+
+    /// Enters one level of a built-in's recursion, which shares the
+    /// interpreter's depth budget since it may call back into the script.
+    fn nest(&mut self) -> Result<(), Error>;
+
+    /// Leaves a level entered with [`Invoke::nest`].
+    fn unnest(&mut self);
+}
+
+/// Bytes or elements of work for one step of the limit.
+pub(crate) const WORK_PER_STEP: usize = 64;
+
+/// The size of a value for [`Invoke::charge`]: a string's bytes, an array's
+/// elements.
+fn size(value: &JsValue) -> usize {
+    match value {
+        JsValue::String(text) => text.len(),
+        JsValue::Object(object) if heap::is_array(value) => heap::array_length(object),
+        _ => 0,
+    }
+}
+
+/// The arguments of a call of a built-in.
+pub(crate) struct Args<'a> {
+    pub(crate) invoke: &'a mut dyn Invoke,
+    pub(crate) this: JsValue,
+    pub(crate) args: Vec<JsValue>,
+    /// The callee as written at the call, for V8's error messages.
+    pub(crate) text: &'a str,
+}
+
+impl Args<'_> {
+    /// Argument `index`, `undefined` when missing.
+    pub(crate) fn arg(&self, index: usize) -> JsValue {
+        self.args.get(index).cloned().unwrap_or(JsValue::Undefined)
+    }
+
+    /// Calls `callee` with `this` and `args`.
+    pub(crate) fn call(
+        &mut self,
+        callee: &JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+    ) -> Result<JsValue, Error> {
+        self.invoke.invoke(callee, this, args, "callback")
+    }
+
+    pub(crate) fn charge(&mut self, work: usize) -> Result<(), Error> {
+        self.invoke.charge(work)
+    }
+
+    pub(crate) fn nest(&mut self) -> Result<(), Error> {
+        self.invoke.nest()
+    }
+
+    pub(crate) fn unnest(&mut self) {
+        self.invoke.unnest();
+    }
+}
+
+/// Calls `builtin` with `this` and `args`; `text` names the callee of the
+/// call, for the errors V8 words with it.
+pub(crate) fn call(
+    builtin: Builtin,
+    invoke: &mut dyn Invoke,
+    this: JsValue,
+    args: Vec<JsValue>,
+    text: &str,
+) -> Result<JsValue, Error> {
+    // Most built-ins do work in proportion to their receiver, their
+    // arguments or their result: charge it before and after.
+    let work = size(&this) + args.iter().map(size).sum::<usize>();
+    invoke.charge(work)?;
+    let result = builtin.run(Args {
+        invoke: &mut *invoke,
+        this,
+        args,
+        text,
+    })?;
+    invoke.charge(size(&result))?;
+    Ok(result)
+}
+
+pub(crate) fn type_error(message: impl Into<String>) -> Error {
+    Error::new(
+        ErrorKind::Uncaught,
+        format!("TypeError: {}", message.into()),
+    )
+}
+
+pub(crate) fn range_error(message: impl Into<String>) -> Error {
+    Error::new(
+        ErrorKind::Uncaught,
+        format!("RangeError: {}", message.into()),
+    )
+}
+
+pub(crate) fn unsupported(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Unsupported, message)
+}
+
+/// `ToIntegerOrInfinity`.
+pub(crate) fn to_integer(value: &JsValue) -> Result<f64, Error> {
+    let number = value::to_number(value)?;
+    Ok(if number.is_nan() {
+        0.0
+    } else {
+        number.trunc() + 0.0
+    })
+}
+
+/// A relative index clamped to `0..=length`, as `slice` and many others
+/// take: negative counts from the end, `undefined` is `default`.
+pub(crate) fn relative_index(
+    value: &JsValue,
+    length: usize,
+    default: usize,
+) -> Result<usize, Error> {
+    if matches!(value, JsValue::Undefined) {
+        return Ok(default);
+    }
+    let relative = to_integer(value)?;
+    let length_f = length as f64;
+    let index = if relative < 0.0 {
+        (length_f + relative).max(0.0)
+    } else {
+        relative.min(length_f)
+    };
+    Ok(index as usize)
+}
+
+/// `ToLength` of the `length` of an object, capped at the longest array.
+pub(crate) fn length_of(object: &JsValue) -> Result<usize, Error> {
+    let length = value::to_number(&heap::get(object, &PropertyKey::Name(Arc::from("length")))?)?;
+    if length.is_nan() || length <= 0.0 {
+        Ok(0)
+    } else if length >= MAX_ARRAY_LENGTH as f64 {
+        Err(Error::new(ErrorKind::Limit, "an array grew too long"))
+    } else {
+        Ok(length.trunc() as usize)
+    }
+}
+
+pub(crate) fn index_key(index: usize) -> PropertyKey {
+    PropertyKey::Index(u32::try_from(index).unwrap_or(u32::MAX))
+}
+
+/// `IsCallable`, with V8's error for a callback that is not a function.
+pub(crate) fn callback(value: &JsValue) -> Result<(), Error> {
+    if matches!(value, JsValue::Function(_)) {
+        return Ok(());
+    }
+    let text = match value {
+        JsValue::Undefined => "undefined".to_owned(),
+        JsValue::Null => "object null".to_owned(),
+        JsValue::String(text) => format!("string \"{text}\""),
+        JsValue::Object(_) | JsValue::Function(_) => "object".to_owned(),
+        other => format!("{} {}", value::type_of(other), value::to_js_string(other)?),
+    };
+    Err(type_error(format!("{text} is not a function")))
+}

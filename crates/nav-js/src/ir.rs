@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::ast::{
     self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, SCRIPT, Script, UnaryOp, Var,
 };
+use crate::builtins::Global;
 use crate::heap::FunctionMeta;
 use crate::infer::{Analysis, SpecId, call_key, generic_key, is_length};
 use crate::types::{self, Kind, TypeSet};
@@ -69,6 +70,7 @@ impl Spec {
                         | ExprKind::IncrementPlace { .. }
                         | ExprKind::Closure { .. }
                         | ExprKind::FunctionObject { .. }
+                        | ExprKind::Global(_)
                         | ExprKind::This { .. }
                         | ExprKind::CallValue { .. }
                         | ExprKind::CallMethod { .. }
@@ -329,6 +331,8 @@ pub(crate) enum ExprKind {
         meta: Arc<FunctionMeta>,
         captures: Vec<Place>,
     },
+    /// A global the engine provides.
+    Global(Global),
     /// The object of a function declared at the top level, one per run.
     FunctionObject {
         func: FuncId,
@@ -372,6 +376,7 @@ impl Expr {
             | ExprKind::Load { .. }
             | ExprKind::IncrementPlace { .. }
             | ExprKind::Closure { .. }
+            | ExprKind::Global(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -456,6 +461,7 @@ impl Expr {
             | ExprKind::Load { .. }
             | ExprKind::IncrementPlace { .. }
             | ExprKind::Closure { .. }
+            | ExprKind::Global(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -982,6 +988,14 @@ impl Lowerer<'_> {
             ast::Expr::Name(_) => return Err(internal("a name was not resolved")),
             ast::Expr::Var(var) => self.read(*var),
             ast::Expr::Function(func) => self.closure(*func)?,
+            ast::Expr::Global(global) => Expr {
+                kind: ExprKind::Global(*global),
+                ty: if global.is_namespace() {
+                    TypeSet::OBJECT
+                } else {
+                    TypeSet::FUNCTION
+                },
+            },
             ast::Expr::FunctionRef(func) => Expr {
                 kind: ExprKind::FunctionObject {
                     func: *func,

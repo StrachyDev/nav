@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, steps M6a to M6d of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6e of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
@@ -16,7 +16,9 @@
 //!
 //! The subset grows step by step: primitive values, objects and arrays,
 //! functions as values with closures and `this`, `let` and `const`, `if`,
-//! `while` and `for`. Anything else is rejected with
+//! `while` and `for`, and the core of the standard library (`Math`, string
+//! and array methods, `Object`, `JSON`, `console`). Anything else is
+//! rejected with
 //! [`ErrorKind::Unsupported`]; nothing is approximated. The engine does not
 //! run JavaScript yet.
 //!
@@ -220,6 +222,16 @@ impl Program {
         with_stack(|| exec::run(&self.specs, None, limits, true).map(|outcome| outcome.value))?
     }
 
+    /// Runs the program like [`Program::run`] and also returns the lines
+    /// `console.log` printed, even when the run fails.
+    pub fn run_with_output(&self, limits: Limits) -> (Result<Value, Error>, Vec<String>) {
+        flatten_output(with_stack(|| {
+            let result = exec::run(&self.specs, self.native.as_ref(), limits, true)
+                .map(|outcome| outcome.value);
+            (result, heap::take_output())
+        }))
+    }
+
     /// Runs the program like [`Program::run`] and reports its memory use.
     pub fn run_with_memory(&self, limits: Limits) -> Result<(Value, MemoryStats), Error> {
         with_stack(|| {
@@ -253,6 +265,22 @@ pub fn evaluate_with_memory(source: &str, limits: Limits) -> Result<(Value, Memo
         let script = parse(source)?;
         reference::run(&script, limits).map(|outcome| (outcome.value, outcome.memory))
     })?
+}
+
+/// Runs `source` with the reference interpreter, like [`evaluate`], and also
+/// returns the lines `console.log` printed, even when the run fails.
+pub fn evaluate_with_output(source: &str, limits: Limits) -> (Result<Value, Error>, Vec<String>) {
+    flatten_output(with_stack(|| {
+        let result = parse(source)
+            .and_then(|script| reference::run(&script, limits).map(|outcome| outcome.value));
+        (result, heap::take_output())
+    }))
+}
+
+fn flatten_output(
+    result: Result<(Result<Value, Error>, Vec<String>), Error>,
+) -> (Result<Value, Error>, Vec<String>) {
+    result.unwrap_or_else(|error| (Err(error), Vec::new()))
 }
 
 /// Runs `source` with the reference interpreter, without compiling it, and

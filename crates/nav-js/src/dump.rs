@@ -382,6 +382,7 @@ impl Printer<'_> {
                     .collect();
                 format!("closure {name} [{}]", captures.join(", "))
             }
+            ExprKind::Global(global) => global.name().to_owned(),
             ExprKind::FunctionObject { spec, .. } => {
                 let name = self
                     .specs

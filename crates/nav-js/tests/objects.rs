@@ -295,11 +295,11 @@ fn errors_match_javascript() {
         assert_eq!(actual, message, "{source}");
     }
     for source in [
-        "let o = {}; o.toString;",
+        "let o = {}; o.toLocaleString;",
         "let o = {}; o.__proto__;",
-        "let a = []; a.push;",
-        "\"a\".charAt;",
-        "(1).toFixed;",
+        "let a = []; a.keys;",
+        "\"a\".localeCompare;",
+        "(1).toPrecision;",
         "let o = {}; o.valueOf = 1;",
         "let a = [1]; a.length = 0;",
         "\"\\uD83D\\uDE00\"[0];",

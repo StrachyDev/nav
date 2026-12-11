@@ -40,6 +40,16 @@ const cases = [
   "function twice(f) { return (x) => f(f(x)); } twice((x) => x + '!')('a')",
   "let compose = (f, g) => (x) => f(g(x)); compose((x) => x + 1, (x) => x * 2)(5)",
   "const memo = {}; const get = (k) => memo[k] === undefined ? (memo[k] = k * 2) : memo[k]; get(2) + get(2)",
+  // Arrow functions end their expression, across lines too.
+  "const f = () => { return 1 }\n(2); typeof f",
+  "const f = () => {}\n[1].forEach((x) => x); typeof f",
+  "let f = x => y => x + y\nf(1)(2)",
+  "let g = (a) => a\n+ 1; g(1)",
+  "let c = true; let h = c ? (x) => 1 : (y) => 2; h()",
+  "let f = (a, b) => a + b, g = 3; f(1, 2) + g",
+  "let k = 1; k = x => x; typeof k",
+  "let r = (() => 1)\n(); r",
+  "let x = (y) => y\n(1); typeof x",
   // Arguments.
   "let f = (a, b) => '' + a + b; f(1)",
   "let f = (a) => a; f(1, 2, 3)",

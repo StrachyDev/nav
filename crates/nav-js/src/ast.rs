@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use crate::builtins::Global;
 use crate::value::Value;
 
 /// Index of a function in [`Script::functions`].
@@ -180,6 +181,8 @@ pub(crate) enum Expr {
     Var(Var),
     /// The object of a function declared at the top level of the script.
     FunctionRef(FuncId),
+    /// A global the engine provides: `Math`, `JSON`, `console`, `Object`...
+    Global(Global),
     /// `function () {}` or `() => {}`: creates a closure.
     Function(FuncId),
     /// `this`; `var` is set by the resolver. Outside strict mode, a `this`

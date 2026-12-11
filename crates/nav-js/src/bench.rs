@@ -179,6 +179,15 @@ pub fn workloads() -> Vec<Workload> {
              total;",
         ),
         (
+            "library",
+            "const data = [];\n\
+             for (let i = 0; i < 5000; i++) data.push((i * 7919) % 1000);\n\
+             const sorted = data.slice().sort((a, b) => a - b);\n\
+             const total = data.map((x) => x * 2).filter((x) => x % 3 === 0).reduce((a, b) => a + b, 0);\n\
+             const text = JSON.stringify(sorted.slice(0, 100));\n\
+             total + JSON.parse(text).length + sorted[2500];",
+        ),
+        (
             "union-loop",
             "let acc = 0;\n\
              let hits = 0;\n\

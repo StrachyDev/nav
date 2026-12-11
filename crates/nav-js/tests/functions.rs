@@ -106,7 +106,8 @@ fn the_global_object_and_wrappers_are_unsupported() {
         "function f() {} f.prototype;",
         "let f = () => 1; f.call = 1;",
         "let f = () => 1; f.constructor;",
-        "let f = () => 1; f.hasOwnProperty('x');",
+        "Object.prototype.x = 1;",
+        "Array.prototype.last = function () { return 1; };",
     ];
     for source in cases {
         let result = three_ways(source);

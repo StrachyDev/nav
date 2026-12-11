@@ -16,7 +16,7 @@ fn failed_runs_free_their_objects() {
         // Cycles, then the step limit.
         "let keep = []; let i = 0; while (true) { let c = {}; c.c = c; keep[i % 10] = c; i++; }",
         // Cycles, then a construct that is not supported yet.
-        "let a = [1]; a[1] = a; a.push;",
+        "let a = [1]; a[1] = a; a.toLocaleString;",
         // Cycles, then a string that grows too long.
         "let a = {}; a.self = a; let s = \"x\"; for (let i = 0; i < 40; i++) s = s + s;",
     ];

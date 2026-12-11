@@ -630,7 +630,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ | Socle (M6a, M6b) | inférence, monomorphisation, code natif numérique | l'idée de `dream.md` validée |
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
-| 3 | Bibliothèque de base | `Math`, méthodes des chaînes et tableaux, `JSON`, `console` | le code utilitaire courant |
+| ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | 4 | Reste de la syntaxe | `try`/`catch`, `==`, `var`, classes, templates, déstructuration | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
@@ -860,6 +860,12 @@ Vérification :
 - piège trouvé : le nom d'une fonction liée (`bound bound … f`), recopié à
   chaque `bind`, rendait 100 000 `bind` quadratiques (74 s en debug) ; il est
   maintenant construit à la lecture (1,8 s) ;
+- défaut trouvé à la relecture : une fonction fléchée était lue comme un
+  opérande, si bien que `const f = () => {}` suivi d'une ligne `(2)` l'appelait
+  et que `a || () => 1` était accepté. Elle est maintenant une expression
+  d'affectation entière, comme dans la grammaire ; les programmes générés,
+  tous sur une ligne avec des points-virgules, ne pouvaient pas le voir, d'où
+  des cas multilignes ajoutés à la table ;
 - limite connue : le résultat d'un script est la valeur de sa dernière
   instruction-expression de premier niveau, comme l'annonce l'API, alors que
   l'`eval` de JavaScript compte aussi celles des boucles et des blocs ; les
@@ -869,6 +875,106 @@ Mesures release, médiane de 7 exécutions : le chemin numérique est intact
 (`fib` ×101, `numeric-loop` ×30, `collatz` ×31). Nouvelle charge `closures` :
 31 ms, ×1,0 par rapport à la référence, 40 000 objets alloués, pic de 7,
 aucune fuite.
+
+### M6e — bibliothèque de base (étape 3)
+
+Ajouté, sous forme d'objets fonctions comme ceux du script :
+
+- `Math` : toutes les fonctions et constantes. Celles que la norme définit
+  exactement (`round`, `max`, `pow`, `hypot`…) suivent ses cas particuliers au
+  bit près ; les transcendantes (`sin`, `exp`, `log`…) sont « approchées par
+  l'implémentation » selon la norme et utilisent celles de Rust, qui peuvent
+  différer de V8 au dernier bit ;
+- chaînes : `slice`, `substring`, `split`, `indexOf`, `includes`,
+  `replace`/`replaceAll` (motif chaîne, avec `$&`, `` $` ``, `$'`, `$$` ou une
+  fonction), `padStart`, `repeat`, `trim`, `toUpperCase`, `at`, `charCodeAt`,
+  `codePointAt`… Les index comptent des unités UTF-16 comme en JavaScript ;
+  une moitié de paire de substitution isolée est refusée, car les chaînes du
+  moteur sont en UTF-8 ;
+- tableaux : `map`, `filter`, `reduce`, `forEach`, `find*`, `some`, `every`,
+  `sort`, `push`/`pop`/`shift`/`unshift`, `splice`, `slice`, `concat`,
+  `join`, `flat`, `flatMap`, `includes`, `indexOf`, `toSorted`, `with`…,
+  `Array.isArray`, `Array.of`, `Array.from`, `Array(n)` ;
+- `Object.keys`, `values`, `entries`, `assign`, `fromEntries`,
+  `hasOwnProperty` ; nombres : `toFixed`, `toString(base)`, `parseInt`,
+  `parseFloat`, `Number.isInteger`… ; `String()`, `Number()`, `Boolean()` ;
+- `JSON.parse` (avec `reviver`) et `JSON.stringify` (remplaçant, indentation,
+  `toJSON`), avec les messages d'erreur de V8, y compris la description d'une
+  structure circulaire ;
+- `console.log`, `info`, `warn`, `error` : la sortie suit `util.format` et
+  `util.inspect` de Node.js (objets sur une ligne s'ils tiennent en 80
+  colonnes, longs tableaux en colonnes, cycles marqués), un format que la
+  norme Console laisse à l'hôte. `Program::run_with_output` et
+  `nav-js run` la rendent ; `nav-js batch` l'écrit en lignes `log`.
+
+Là où la norme laisse le choix au moteur, l'algorithme est celui de V8 pour
+que les résultats soient identiques : chiffres de `toString(base)` et de
+`parseInt` au-delà de 2^53, et surtout le tri, porté pas à pas depuis le
+TimSort de V8 : avec une comparaison incohérente (`(a, b) => a - b` sur des
+types mélangés), l'ordre obtenu et le nombre d'appels de la comparaison sont
+ceux de Node.js.
+
+Conception :
+
+- une méthode héritée n'est rangée dans aucun objet prototype : une lecture
+  de propriété qui ne trouve rien en propre demande au module `builtins` la
+  méthode de ce nom pour ce genre de valeur. `Math`, `JSON` et `console` sont
+  des objets dont les membres intégrés sont trouvés de la même façon, si bien
+  qu'un script peut les remplacer (`Math.max = …`) et qu'ils ne sont pas
+  énumérés ; les prototypes des constructeurs se lisent
+  (`Object.prototype.toString.call(x)`) mais ne se modifient pas, puisque
+  les valeurs qui en héritent ne verraient pas le changement ;
+- les noms globaux sont résolus par la passe de résolution quand aucune
+  variable ne les déclare ;
+- une fonction intégrée qui reçoit une fonction (`map`, `sort`, `replace`…)
+  la rappelle par l'interprète courant, comptée et limitée comme tout appel ;
+  elle lit la longueur une fois et chaque élément quand elle l'atteint, comme
+  le veut la norme quand le rappel modifie le tableau ;
+- un tableau prolongé au-delà de sa fin a des trous, que la plupart des
+  méthodes sautent : il est marqué, et ces méthodes le refusent plutôt que de
+  visiter les trous comme des `undefined`.
+
+Robustesse face aux scripts hostiles :
+
+- le travail d'une fonction intégrée compte dans la limite de pas, à raison
+  d'un pas pour 64 octets ou éléments du receveur, des arguments et du
+  résultat, et d'un pas par comparaison de tri ; la recherche de sous-chaîne
+  est linéaire (Knuth-Morris-Pratt), sans quoi une seule recherche de 4 Mio
+  dans 8 Mio aurait duré des heures ;
+- la récursion de `JSON.stringify` et du `reviver` de `JSON.parse`, qui
+  peuvent rappeler le script (`toJSON`), partage le budget de profondeur de
+  l'interprète : testé en debug avec 400 niveaux de `toJSON` imbriqués sur un
+  objet de 1 000 niveaux, l'exécution s'arrête sur une limite ;
+- les tailles sont vérifiées avant de construire (`"…".split("")` sur 8 Mio
+  s'arrête avant d'allouer 8 millions de chaînes) ;
+- les clés d'un tableau à trous (`Object.keys(Array(3))`,
+  `hasOwnProperty`, `Object.assign`) sont refusées, puisque la place des trous
+  n'est pas suivie.
+
+Défaut trouvé en route, présent depuis l'étape 1 : les clés entières d'un
+objet doivent venir d'abord, en ordre croissant (`{b: 1, 1: 2}` énumère `1`
+puis `b`) ; elles suivaient l'ordre d'insertion. Corrigé à l'insertion, ce
+qui donne l'ordre juste à `Object.keys`, `JSON.stringify` et au rendu.
+
+Vérification :
+
+- 272 programmes calculés par Node.js (`tests/data/gen-library.js`), chacun
+  exécuté dans un contexte neuf pour qu'aucun ne modifie les objets intégrés
+  du suivant, comparés sur le résultat et sur chaque ligne affichée ;
+- 45 tris de 5 à 3 000 éléments, cohérents et incohérents
+  (`tests/data/gen-sort.js`) : même ordre et même nombre de comparaisons que
+  Node.js ; hors tests, 300 tris identiques aussi ;
+- 300 programmes aléatoires dans les tests, et 2 000 comparés à Node.js hors
+  tests (`tests/data/gen-library-programs.js`) : 2 000 identiques, sorties de
+  `console.log` comprises. Avant le portage du TimSort, 6 différaient, tous
+  sur des tris à comparaison incohérente.
+
+Mesures release, médiane de 7 exécutions : nouvelle charge `library`
+(5 000 nombres triés, `map`/`filter`/`reduce`, `JSON` aller-retour) en
+24 ms, 0,8× la référence ; V8 la fait en 1,8 ms au premier lancement et
+1,2 ms à chaud, 14 à 20 fois plus vite. Le code qui appelle la bibliothèque
+reste interprété, chaque appel de méthode passant par une recherche de
+propriété : c'est le travail de l'étape 7.
 
 ## 6. Invariants
 
@@ -899,8 +1005,9 @@ aucune fuite.
 | 2026-12-11 | `b4a2e53` | M1f | `LayoutBox` partage `Arc<ComputedStyle>` : 936→136 o | layout 91→76 Mo et 128→117 Mo ; restyle 91→77 Mo et 128→118 Mo ; pic CLI 118→100 Mo et 144→134 Mo ; rendu identique |
 | 2026-12-11 | `10b3088` | M6a | Crate `nav-js` : inférence par signature d'appel, IR typé, réutilisation des spécialisations chaîne, `nav-js bench` | répartition dynamique −100 % sur 6 charges monomorphes, −81 % sur la charge à union ; temps 0,92× à 1,09× (interprète contre interprète) ; compilation 12 à 30 µs |
 | 2026-12-11 | `10b3088` | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
-| 2026-12-11 | — | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
-| 2026-12-11 | — | M6d | Fonctions comme valeurs : fermetures en cellules comptées, `this`, `call`/`apply`/`bind`, passe de résolution des noms | 2 000 programmes à fermetures identiques à Node.js ; `closures` : pic 7 objets, aucune fuite ; `fib` toujours ×101 |
+| 2026-12-11 | `5b9266c` | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
+| 2026-12-11 | `331d640` | M6d | Fonctions comme valeurs : fermetures en cellules comptées, `this`, `call`/`apply`/`bind`, passe de résolution des noms | 2 000 programmes à fermetures identiques à Node.js ; `closures` : pic 7 objets, aucune fuite ; `fib` toujours ×101 |
+| 2026-12-11 | — | M6e | Bibliothèque de base : `Math`, chaînes, tableaux, `Object`, nombres, `JSON`, `console`, TimSort de V8 | 272 cas et 2 000 programmes aléatoires identiques à Node.js, tris incohérents compris ; `library` 24 ms (V8 1,8 ms) |
 
 ## 8. Questions ouvertes
 

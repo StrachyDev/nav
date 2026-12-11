@@ -117,9 +117,10 @@ nav/
 │       ├── src/main.rs
 │       ├── src/{lexer,parser,ast,resolve}.rs
 │       ├── src/{types,infer,ir,reuse}.rs
-│       ├── src/{value,heap,builtins,number,runtime,reference,exec}.rs
+│       ├── src/{value,heap,number,runtime,reference,exec}.rs
+│       ├── src/builtins/{mod,function,object,array,sort,string,number,math,json,console}.rs
 │       ├── src/{dump,bench}.rs
-│       └── tests/{compile,conversions,differential,objects,functions,leaks,native}.rs
+│       └── tests/{compile,conversions,differential,objects,functions,library,leaks,native}.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -286,7 +287,7 @@ sont écrits sur la sortie d'erreur.
 
 ### `nav-js`
 
-Compilateur JavaScript expérimental (étapes M6a à M6d de
+Compilateur JavaScript expérimental (étapes M6a à M6e de
 [`compilation.md`](compilation.md)), isolé du moteur : aucune crate ne dépend
 de lui et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
 JavaScript dans les pages.
@@ -315,8 +316,10 @@ l'autorise, pour exécuter le code machine généré par Cranelift.
   comptés par références et libérés dès leur dernière référence, avec une
   passe de cycles ; sémantique des propriétés d'ECMAScript pour les objets
   ordinaires, les tableaux et les fonctions ;
-- `builtins` : fonctions intégrées (`call`, `apply`, `bind`, `toString`),
-  objets fonctions comme les autres ;
+- `builtins` : fonctions intégrées et objets globaux (`Math`, `JSON`,
+  `console`, `Object`, `Array`, `String`, `Number`…), un sous-module par
+  domaine ; les méthodes héritées sont trouvées par nom plutôt que rangées
+  dans des prototypes, et le tri est le TimSort de V8 porté pas à pas ;
 - `native` : code machine Cranelift pour les spécialisations dont toutes les
   valeurs sont des nombres, des booléens, `undefined` ou `null` ; les autres
   restent interprétées ;

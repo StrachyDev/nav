@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nav_js::bench::{self, Measurement, Workload};
-use nav_js::{Limits, Value, compile, evaluate};
+use nav_js::{Limits, Value, compile, evaluate_with_output};
 
 const USAGE: &str = "usage:
   nav-js dump <file.js>                print the specialisations of a script
@@ -72,31 +72,40 @@ fn dump(workload: Workload) -> Result<(), String> {
 fn run(workload: Workload) -> Result<(), String> {
     let program =
         compile(&workload.source).map_err(|error| format!("{}:{error}", workload.name))?;
-    let value = program
-        .run(Limits::default())
-        .map_err(|error| format!("{}: {error}", workload.name))?;
+    let (result, output) = program.run_with_output(Limits::default());
+    for line in output {
+        println!("{line}");
+    }
+    let value = result.map_err(|error| format!("{}: {error}", workload.name))?;
     println!("{value}");
     Ok(())
 }
 
-/// Runs many scripts in one process, for comparisons with another engine:
-/// `ok<TAB>value` or `error<TAB>kind<TAB>message` per script.
-/// Runs every script three ways: compiled with machine code, compiled and
+/// Runs many scripts in one process, for comparisons with another engine.
+/// Every script runs three ways: compiled with machine code, compiled and
 /// interpreted with every type checked, and with the reference interpreter.
-/// Prints the result they agree on, or `mismatch` with all three.
+/// Prints what they agree on, the lines the script logged as `log<TAB>line`
+/// then `ok<TAB>value` or `error<TAB>kind<TAB>message`, or `mismatch` with
+/// all three results.
 fn batch(workload: Workload) -> Result<(), String> {
     let text = workload.source.replace("\r\n", "\n");
     for source in text.split("\n//---\n") {
         let limits = Limits::default();
-        let (native, typed) = match compile(source) {
-            Ok(program) => (program.run(limits), program.interpret(limits)),
-            Err(error) => (Err(error.clone()), Err(error)),
+        let (native, typed, output) = match compile(source) {
+            Ok(program) => {
+                let (native, output) = program.run_with_output(limits);
+                (native, program.interpret(limits), output)
+            }
+            Err(error) => (Err(error.clone()), Err(error), Vec::new()),
         };
-        let reference = evaluate(source, limits);
+        let (reference, reference_output) = evaluate_with_output(source, limits);
         let native = describe(&native);
         let typed = describe(&typed);
         let reference = describe(&reference);
-        if native == typed && typed == reference {
+        if native == typed && typed == reference && output == reference_output {
+            for line in output {
+                println!("log\t{line}");
+            }
             println!("{native}");
         } else {
             println!("mismatch\tnative {native}\ttyped {typed}\treference {reference}");

@@ -317,6 +317,13 @@ impl Typer<'_> {
             Expr::Var(var) => self.read(*var),
             Expr::FunctionRef(func) | Expr::Function(func) => self.function_value(*func),
             Expr::This { .. } => TypeSet::ANY,
+            Expr::Global(global) => {
+                if global.is_namespace() {
+                    TypeSet::OBJECT
+                } else {
+                    TypeSet::FUNCTION
+                }
+            }
             Expr::Assign { target, op, value } => {
                 let value = self.expr(value);
                 let Some(var) = target.var else {
