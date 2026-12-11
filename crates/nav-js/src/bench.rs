@@ -197,6 +197,19 @@ pub fn workloads() -> Vec<Workload> {
              }\n\
              hits;",
         ),
+        (
+            // The jobs run after the top-level code, whose value is the
+            // result: the last job checks the sum and would fail the run.
+            "promises",
+            "let p = Promise.resolve(0);\n\
+             for (let i = 0; i < 10000; i++) { p = p.then((v) => v + 1); }\n\
+             const all = [];\n\
+             for (let i = 0; i < 5000; i++) { all.push(new Promise((r) => r(i)).then((v) => v * 2)); }\n\
+             Promise.all([p, Promise.all(all)]).then((pair) => {\n\
+               if (pair[0] + pair[1].length !== 15000) throw new Error(\"wrong\");\n\
+             });\n\
+             all.length;",
+        ),
     ]
     .into_iter()
     .map(|(name, source)| Workload {

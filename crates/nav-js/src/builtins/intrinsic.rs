@@ -131,10 +131,17 @@ fn iterate(value: &JsValue, live: bool, kind: IterKind, text: &str) -> Result<Js
                 .collect();
             Ok(JsValue::Object(heap::new_array(points)?))
         }
-        JsValue::Object(object) if heap::internal_kind(object).is_some() => Err(Error::new(
-            ErrorKind::Unsupported,
-            "iterating this kind of object is not supported yet",
-        )),
+        JsValue::Object(object)
+            if matches!(
+                heap::internal_kind(object),
+                Some(heap::Internal::Map | heap::Internal::Set)
+            ) =>
+        {
+            Err(Error::new(
+                ErrorKind::Unsupported,
+                "iterating this kind of object is not supported yet",
+            ))
+        }
         other => Err(not_iterable(other, kind, text)),
     }
 }

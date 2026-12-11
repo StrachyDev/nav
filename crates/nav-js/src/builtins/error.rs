@@ -25,10 +25,11 @@ pub(crate) enum ErrorType {
     ReferenceError,
     EvalError,
     UriError,
+    AggregateError,
 }
 
 impl ErrorType {
-    pub(crate) const ALL: [ErrorType; 7] = [
+    pub(crate) const ALL: [ErrorType; 8] = [
         Self::Error,
         Self::TypeError,
         Self::RangeError,
@@ -36,6 +37,7 @@ impl ErrorType {
         Self::ReferenceError,
         Self::EvalError,
         Self::UriError,
+        Self::AggregateError,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -47,6 +49,7 @@ impl ErrorType {
             Self::ReferenceError => "ReferenceError",
             Self::EvalError => "EvalError",
             Self::UriError => "URIError",
+            Self::AggregateError => "AggregateError",
         }
     }
 
@@ -59,6 +62,7 @@ impl ErrorType {
             Self::ReferenceError => Builtin::ReferenceErrorConstructor,
             Self::EvalError => Builtin::EvalErrorConstructor,
             Self::UriError => Builtin::UriErrorConstructor,
+            Self::AggregateError => Builtin::AggregateErrorConstructor,
         }
     }
 
@@ -77,6 +81,7 @@ impl ErrorType {
             Self::ReferenceError => Global::ReferenceErrorPrototype,
             Self::EvalError => Global::EvalErrorPrototype,
             Self::UriError => Global::UriErrorPrototype,
+            Self::AggregateError => Global::AggregateErrorPrototype,
         }
     }
 
@@ -106,6 +111,24 @@ pub(super) fn prototype_member(kind: ErrorType, name: &str) -> Option<Member> {
 pub(crate) fn make_error(kind: ErrorType, message: &str) -> Result<JsValue, Error> {
     let object = create(kind, Some(Arc::from(message)), None)?;
     Ok(JsValue::Object(object))
+}
+
+/// A new `AggregateError` with `message` and the array of `errors`, as
+/// `Promise.any` rejects with.
+pub(super) fn aggregate_error(message: &str, errors: Vec<JsValue>) -> Result<JsValue, Error> {
+    let object = create(ErrorType::AggregateError, Some(Arc::from(message)), None)?;
+    define_errors(&object, errors)?;
+    Ok(JsValue::Object(object))
+}
+
+/// The `errors` of an `AggregateError`: an own array, not enumerable.
+fn define_errors(object: &ObjectRef, errors: Vec<JsValue>) -> Result<(), Error> {
+    let errors = JsValue::Object(heap::new_array(errors)?);
+    heap::define_own(
+        object,
+        &PropertyKey::Name(Arc::from("errors")),
+        hidden(errors),
+    )
 }
 
 fn hidden(value: JsValue) -> Definition {
@@ -247,12 +270,14 @@ pub(super) fn construct(
     cx: &mut Args<'_>,
     proto: Option<ObjectRef>,
 ) -> Result<JsValue, Error> {
-    let message = match cx.arg(0) {
+    // `AggregateError(errors, message, options)` takes the list first.
+    let first = usize::from(kind == ErrorType::AggregateError);
+    let message = match cx.arg(first) {
         JsValue::Undefined => None,
         message => Some(value::to_js_string(&message)?),
     };
     let object = create(kind, message, proto)?;
-    let options = cx.arg(1);
+    let options = cx.arg(first + 1);
     if options.as_object().is_some() && heap::has_in(&JsValue::string("cause"), &options)? {
         let cause = cx.get(&options, &PropertyKey::Name(Arc::from("cause")))?;
         heap::define_own(
@@ -260,6 +285,11 @@ pub(super) fn construct(
             &PropertyKey::Name(Arc::from("cause")),
             hidden(cause),
         )?;
+    }
+    if kind == ErrorType::AggregateError {
+        let errors = cx.arg(0);
+        let errors = super::promise::iterate_to_list(cx.invoke, &errors)?;
+        define_errors(&object, errors)?;
     }
     Ok(JsValue::Object(object))
 }

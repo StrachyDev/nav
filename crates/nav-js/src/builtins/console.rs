@@ -14,7 +14,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::{Args, Builtin};
+use super::{Args, Builtin, Global, Settled};
 use crate::heap::{self, ObjectRef, PropertyKey};
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
@@ -251,11 +251,20 @@ impl Inspector {
         let is_array = heap::is_array(value);
         let function = matches!(value, JsValue::Function(_));
         let mut keys = heap::own_keys(object)?;
+        if let Some(settled) = super::settled(object) {
+            return self.promise(object, value, keys, settled, depth);
+        }
+        // `Promise.prototype` has its tag, and no property a script can add.
+        if heap::namespace_of(object) == Some(Global::PromisePrototype) {
+            return Ok("Object [Promise] {}".to_owned());
+        }
         // An error shows its stack, then what its stack does not say.
         let mut hidden_cause = false;
+        let mut hidden_errors = false;
         let error_base = if heap::is_error(object) {
-            let (base, cause) = self.error(object, &mut keys)?;
+            let (base, cause, errors) = self.error(object, &mut keys)?;
             hidden_cause = cause;
+            hidden_errors = errors;
             if keys.is_empty() {
                 return Ok(base);
             }
@@ -280,6 +289,20 @@ impl Inspector {
         if function && named_keys.is_empty() {
             return Ok(base);
         }
+        let length = if is_array {
+            heap::array_length(object)
+        } else {
+            0
+        };
+        // Empty, it shows whole at any depth.
+        if !function && named_keys.is_empty() && length == 0 {
+            let empty = if is_array { "[]" } else { "{}" };
+            return Ok(if base.is_empty() {
+                empty.to_owned()
+            } else {
+                format!("{base} {empty}")
+            });
+        }
         if depth > DEPTH {
             return Ok(if is_array {
                 "[Array]".to_owned()
@@ -287,19 +310,6 @@ impl Inspector {
                 base
             } else {
                 "[Object]".to_owned()
-            });
-        }
-        let length = if is_array {
-            heap::array_length(object)
-        } else {
-            0
-        };
-        if !function && named_keys.is_empty() && length == 0 {
-            let empty = if is_array { "[]" } else { "{}" };
-            return Ok(if base.is_empty() {
-                empty.to_owned()
-            } else {
-                format!("{base} {empty}")
             });
         }
         self.current_depth = depth;
@@ -324,8 +334,10 @@ impl Inspector {
                         self.value(&element, depth + 1)?
                     }
                 };
-                let label = if hidden_cause && &**key == "cause" {
-                    "[cause]".to_owned()
+                let label = if (hidden_cause && &**key == "cause")
+                    || (hidden_errors && &**key == "errors")
+                {
+                    format!("[{key}]")
                 } else {
                     key_text(key)
                 };
@@ -363,9 +375,13 @@ impl Inspector {
 
     /// `formatError`: the stack, named after the constructor when it is not,
     /// in brackets when it has no frames, indented like its container.
-    /// Removes from `keys` what the stack shows, and adds `cause`: whether
-    /// that one is not enumerable comes back.
-    fn error(&self, object: &ObjectRef, keys: &mut Vec<Arc<str>>) -> Result<(String, bool), Error> {
+    /// Removes from `keys` what the stack shows, and adds `cause` and an
+    /// array of `errors`: whether each is not enumerable comes back.
+    fn error(
+        &self,
+        object: &ObjectRef,
+        keys: &mut Vec<Arc<str>>,
+    ) -> Result<(String, bool, bool), Error> {
         let value = JsValue::Object(object.clone());
         let read = |name: &str| -> Result<JsValue, Error> {
             match heap::lookup(&value, &PropertyKey::Name(Arc::from(name)))? {
@@ -408,6 +424,23 @@ impl Inspector {
                 .any(|key| &**key == "cause");
             keys.push(Arc::from("cause"));
         }
+        // The errors an `AggregateError` gathers.
+        let mut hidden_errors = false;
+        let errors = match heap::lookup(&value, &PropertyKey::Name(Arc::from("errors")))? {
+            heap::Found::Value(errors) => errors,
+            heap::Found::Getter(_) => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "showing an error whose errors are a getter is not supported yet",
+                ));
+            }
+        };
+        if heap::is_array(&errors) && !keys.iter().any(|key| &**key == "errors") {
+            hidden_errors = heap::own_property_names(object)?
+                .iter()
+                .any(|key| &**key == "errors");
+            keys.push(Arc::from("errors"));
+        }
         let constructor = heap::constructor_name(object)?;
         stack = improve_stack(stack, constructor.as_deref(), &name);
         // Brackets around a stack without frames, after the message.
@@ -425,7 +458,107 @@ impl Inspector {
         if self.indentation > 0 {
             stack = stack.replace('\n', &format!("\n{}", " ".repeat(self.indentation)));
         }
-        Ok((stack, hidden_cause))
+        Ok((stack, hidden_cause, hidden_errors))
+    }
+
+    /// `formatPromise`: its state, then its own properties, after the
+    /// prefix `getPrefix` gives (`Promise`, or the constructor its chain
+    /// names, with the tag when that differs).
+    fn promise(
+        &mut self,
+        object: &ObjectRef,
+        value: &JsValue,
+        keys: Vec<Arc<str>>,
+        settled: Settled,
+        depth: usize,
+    ) -> Result<String, Error> {
+        let id = address(object);
+        let constructor = heap::constructor_name(object)?;
+        // `Symbol.toStringTag`, which only `Promise.prototype` defines.
+        let promise_prototype = heap::global(Global::PromisePrototype)?;
+        let mut tagged = false;
+        let mut current = heap::prototype_of(value)?;
+        for _ in 0..10_000 {
+            let JsValue::Object(proto) = &current else {
+                break;
+            };
+            if promise_prototype
+                .as_object()
+                .is_some_and(|prototype| prototype.ptr_eq(proto))
+            {
+                tagged = true;
+                break;
+            }
+            current = heap::prototype_of(&current)?;
+        }
+        let tag = if tagged { "Promise" } else { "" };
+        let prefix = |fallback: &str| match constructor.as_deref() {
+            None if !tag.is_empty() && tag != fallback => {
+                format!("[{fallback}: null prototype] [{tag}] ")
+            }
+            None => format!("[{fallback}: null prototype] "),
+            Some(name) if !tag.is_empty() && name != tag => format!("{name} [{tag}] "),
+            Some(name) => format!("{name} "),
+        };
+        // An object whose constructor is `Object` shows as a plain object.
+        let plain = constructor.as_deref() == Some("Object");
+        let open = if plain {
+            if tag.is_empty() {
+                "{".to_owned()
+            } else {
+                format!("{}{{", prefix("Object"))
+            }
+        } else {
+            format!("{}{{", prefix("Promise"))
+        };
+        if plain && keys.is_empty() {
+            return Ok(format!("{open}}}"));
+        }
+        if depth > DEPTH {
+            let name = prefix("Object");
+            let name = name.trim_end();
+            return Ok(if constructor.is_some() {
+                format!("[{name}]")
+            } else {
+                name.to_owned()
+            });
+        }
+        self.current_depth = depth;
+        self.path.push(id);
+        self.indentation += 2;
+        let mut output = Vec::new();
+        let result = (|| -> Result<(), Error> {
+            if !plain {
+                output.push(match &settled {
+                    Settled::Pending => "<pending>".to_owned(),
+                    Settled::Fulfilled(result) => self.value(result, depth + 1)?,
+                    Settled::Rejected(reason) => {
+                        format!("<rejected> {}", self.value(reason, depth + 1)?)
+                    }
+                });
+            }
+            for key in &keys {
+                let shown = match heap::own_accessor(object, key) {
+                    Some((true, true)) => "[Getter/Setter]".to_owned(),
+                    Some((true, false)) => "[Getter]".to_owned(),
+                    Some(_) => "[Setter]".to_owned(),
+                    None => {
+                        let element = heap::get(value, &PropertyKey::from_name(key.clone()))?;
+                        self.value(&element, depth + 1)?
+                    }
+                };
+                output.push(format!("{}: {shown}", key_text(key)));
+            }
+            Ok(())
+        })();
+        self.indentation -= 2;
+        self.path.pop();
+        result?;
+        let mut text = self.reduce(output, "", &open, "}", false, false, value, 0, depth)?;
+        if let Some((_, number)) = self.circular.iter().find(|(other, _)| *other == id) {
+            text = format!("<ref *{number}> {text}");
+        }
+        Ok(text)
     }
 
     /// `reduceToSingleString`: one line when it fits, else one entry per
