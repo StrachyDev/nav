@@ -532,8 +532,8 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
         if name.starts_with("--") {
             return Ok(vec![ParsedDeclaration {
                 declaration: Declaration::Custom(Box::new(CustomDeclaration {
-                    name: name.as_ref().to_owned(),
-                    value,
+                    name: Arc::from(name.as_ref()),
+                    value: Arc::from(value),
                 })),
                 important,
             }]);
@@ -548,8 +548,8 @@ impl<'i> DeclarationParser<'i> for DeclarationBlockParser {
         if contains_var_function(&value) || (!relative_font && contains_rem_unit(&value)) {
             return Ok(vec![ParsedDeclaration {
                 declaration: Declaration::Pending(Box::new(CustomDeclaration {
-                    name: name.as_ref().to_owned(),
-                    value,
+                    name: Arc::from(name.as_ref()),
+                    value: Arc::from(value),
                 })),
                 important,
             }]);

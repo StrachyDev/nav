@@ -857,18 +857,18 @@ pub(crate) fn apply_math(op: MathOp, values: &[f32]) -> f32 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CustomProperties {
     parent: Option<Arc<Self>>,
-    own: HashMap<String, String>,
+    own: HashMap<Arc<str>, Arc<str>>,
 }
 
 impl CustomProperties {
     fn get(&self, name: &str) -> Option<&str> {
         self.own
             .get(name)
-            .map(String::as_str)
+            .map(Arc::as_ref)
             .or_else(|| self.parent.as_deref().and_then(|parent| parent.get(name)))
     }
 
-    fn insert(&mut self, name: String, value: String) {
+    fn insert(&mut self, name: Arc<str>, value: Arc<str>) {
         self.own.insert(name, value);
     }
 }
@@ -1300,28 +1300,31 @@ impl ComputedStyle {
             }
             Declaration::Order(value) => self.order = *value,
             Declaration::Custom(custom) => {
-                let name = &custom.name;
-                let value = &custom.value;
-                if self.custom_properties.get(name) != Some(value.as_str()) {
+                let name = custom.name.as_ref();
+                let value = custom.value.as_ref();
+                if self.custom_properties.get(name) != Some(value) {
                     // Inherited maps are shared with the parent style. When the
                     // map is shared, add a small local layer instead of cloning
                     // the whole inherited table: `--tw-*`-style stylesheets can
                     // define thousands of variables on the root, and copying
                     // them into every element that overrides one is costly.
                     if let Some(props) = Arc::get_mut(&mut self.custom_properties) {
-                        props.insert(name.clone(), value.clone());
+                        props.insert(Arc::clone(&custom.name), Arc::clone(&custom.value));
                     } else {
                         let parent = Arc::clone(&self.custom_properties);
                         self.custom_properties = Arc::new(CustomProperties {
                             parent: Some(parent),
-                            own: HashMap::from([(name.clone(), value.clone())]),
+                            own: HashMap::from([(
+                                Arc::clone(&custom.name),
+                                Arc::clone(&custom.value),
+                            )]),
                         });
                     }
                 }
             }
             Declaration::Pending(custom) => {
-                let name = &custom.name;
-                let value = &custom.value;
+                let name = custom.name.as_ref();
+                let value = custom.value.as_ref();
                 let Some(resolved) = substitute_vars(value, &self.custom_properties, 0) else {
                     return;
                 };
@@ -1458,8 +1461,8 @@ pub(crate) enum Declaration {
 /// small; it is also the only variant that owns two strings.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CustomDeclaration {
-    pub(crate) name: String,
-    pub(crate) value: String,
+    pub(crate) name: Arc<str>,
+    pub(crate) value: Arc<str>,
 }
 
 /// Replaces `var(--name[, fallback])` references in `value`.

@@ -2,14 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use nav_dom::Element;
 
 use crate::selector::{Selector, SelectorKey};
-use crate::style::Declaration;
+use crate::style::{CustomDeclaration, Declaration};
 use crate::stylesheet::{MediaCondition, Origin, StyleRule, StyleSheet, user_agent_stylesheet};
 
 /// A compiled CSS program used by the cascade and by later edits.
@@ -182,6 +182,8 @@ struct ProgramBuilder {
     declarations: Vec<CompiledDeclaration>,
     media: Vec<MediaCondition>,
     sources: Vec<Arc<str>>,
+    /// Shared strings for the raw custom-property declarations.
+    strings: HashSet<Arc<str>>,
 }
 
 impl ProgramBuilder {
@@ -210,6 +212,17 @@ impl ProgramBuilder {
         index
     }
 
+    /// Shares equal custom-property names and values across the program.
+    ///
+    /// The interner only lives while compiling; the arenas keep the `Arc`s.
+    fn intern(&mut self, value: Arc<str>) -> Arc<str> {
+        if let Some(existing) = self.strings.get(value.as_ref()) {
+            return Arc::clone(existing);
+        }
+        self.strings.insert(Arc::clone(&value));
+        value
+    }
+
     fn push_rules(
         &mut self,
         source: u32,
@@ -222,15 +235,30 @@ impl ProgramBuilder {
             let selector_end = self.selectors.len();
 
             let declaration_start = self.declarations.len();
-            self.declarations
-                .extend(
-                    rule.declarations
-                        .into_iter()
-                        .map(|parsed| CompiledDeclaration {
-                            declaration: parsed.declaration,
-                            important: parsed.important,
-                        }),
-                );
+            for parsed in rule.declarations {
+                let important = parsed.important;
+                let declaration = match parsed.declaration {
+                    Declaration::Custom(custom) => {
+                        let CustomDeclaration { name, value } = *custom;
+                        Declaration::Custom(Box::new(CustomDeclaration {
+                            name: self.intern(name),
+                            value: self.intern(value),
+                        }))
+                    }
+                    Declaration::Pending(custom) => {
+                        let CustomDeclaration { name, value } = *custom;
+                        Declaration::Pending(Box::new(CustomDeclaration {
+                            name: self.intern(name),
+                            value: self.intern(value),
+                        }))
+                    }
+                    declaration => declaration,
+                };
+                self.declarations.push(CompiledDeclaration {
+                    declaration,
+                    important,
+                });
+            }
             let declaration_end = self.declarations.len();
 
             let media_start = self.media.len();
