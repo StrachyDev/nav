@@ -43,7 +43,7 @@ use cranelift_module::{FuncId as CodeId, Linkage, Module, default_libcall_names}
 
 use crate::ast::{ArithOp, CompareOp, LogicalOp, SCRIPT};
 use crate::infer::SpecId;
-use crate::ir::{Expr, ExprKind, Spec, Stmt, Target, visit, walk_exprs};
+use crate::ir::{Expr, ExprKind, Spec, Stmt, Target, visit, walk_exprs, walk_stmts};
 use crate::types::{Kind, TypeSet};
 use crate::value::{JsValue, Value};
 use crate::{Error, ErrorKind};
@@ -416,8 +416,26 @@ fn eligible(specs: &[Spec]) -> Vec<bool> {
     }
 }
 
+/// The statements [`Codegen::stmt`] compiles: plain loops, without labels.
+fn stmt_supported(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::While {
+            test_first, labels, ..
+        } => *test_first && labels.is_empty(),
+        Stmt::For { labels, .. } => labels.is_empty(),
+        Stmt::Switch { .. } | Stmt::Labeled { .. } => false,
+        Stmt::Break(label) | Stmt::Continue(label) => label.is_none(),
+        _ => true,
+    }
+}
+
 fn locally_eligible(spec: &Spec) -> bool {
     if spec.uses_closures() {
+        return false;
+    }
+    let mut statements = true;
+    walk_stmts(&spec.body, &mut |stmt| statements &= stmt_supported(stmt));
+    if !statements {
         return false;
     }
     if spec
@@ -449,10 +467,15 @@ fn supported(expr: &Expr) -> bool {
         ExprKind::Increment { from, .. } => *from == Some(Kind::Number),
         ExprKind::Same { kind, .. } => !kind.becomes_string(),
         ExprKind::Convert { to, from, .. } => *to != Target::String && !from.becomes_string(),
-        ExprKind::Logical { test, .. } => test.is_some_and(|kind| !kind.becomes_string()),
+        ExprKind::Logical { op, test, .. } => {
+            *op != LogicalOp::Nullish && test.is_some_and(|kind| !kind.becomes_string())
+        }
+        ExprKind::Arith { op, .. } => matches!(
+            op,
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div | ArithOp::Rem
+        ),
         ExprKind::Local(_)
         | ExprKind::Assign { .. }
-        | ExprKind::Arith { .. }
         | ExprKind::NumberCompare { .. }
         | ExprKind::Negate(_)
         | ExprKind::Not(_)
@@ -466,6 +489,11 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::IncrementPlace { .. }
         | ExprKind::Closure { .. }
         | ExprKind::Global(_)
+        | ExprKind::Unbound(_)
+        | ExprKind::Sequence(_)
+        | ExprKind::OptionalChain(_)
+        | ExprKind::Optional(_)
+        | ExprKind::Delete { .. }
         | ExprKind::FunctionObject { .. }
         | ExprKind::This { .. }
         | ExprKind::CallValue { .. }
@@ -729,7 +757,10 @@ impl Codegen<'_, '_> {
                 self.builder.ins().jump(merge, &[]);
                 self.builder.switch_to_block(merge);
             }
-            Stmt::While { condition, body } => {
+            Stmt::Switch { .. } | Stmt::Labeled { .. } => return Err(unsupported()),
+            Stmt::While {
+                condition, body, ..
+            } => {
                 let header = self.builder.create_block();
                 let body_block = self.builder.create_block();
                 let done = self.builder.create_block();
@@ -792,11 +823,11 @@ impl Codegen<'_, '_> {
                 self.jump(exit, result);
                 self.fresh_block();
             }
-            Stmt::Break | Stmt::Continue => {
+            Stmt::Break(_) | Stmt::Continue(_) => {
                 let Some(&(continue_block, break_block)) = self.loops.last() else {
                     return Err(internal("`break` or `continue` outside a loop"));
                 };
-                let target = if matches!(stmt, Stmt::Break) {
+                let target = if matches!(stmt, Stmt::Break(_)) {
                     break_block
                 } else {
                     continue_block
@@ -891,6 +922,7 @@ impl Codegen<'_, '_> {
                         let call = self.builder.ins().call(fmod, &[left, right]);
                         self.builder.inst_results(call)[0]
                     }
+                    _ => return Err(unsupported()),
                 }
             }
             ExprKind::NumberCompare { op, left, right } => {
@@ -1042,6 +1074,7 @@ impl Codegen<'_, '_> {
         let kept = match op {
             LogicalOp::And => left.ty,
             LogicalOp::Or => left.ty.without(Kind::Undefined).without(Kind::Null),
+            LogicalOp::Nullish => return Err(unsupported()),
         };
         let value = if kept.is_empty() {
             self.zero(repr)
@@ -1063,6 +1096,7 @@ impl Codegen<'_, '_> {
                 .builder
                 .ins()
                 .brif(truthy, merge, &keep, right_block, &[]),
+            LogicalOp::Nullish => return Err(unsupported()),
         };
         self.builder.switch_to_block(right_block);
         let value = self.expr_as(right, repr)?;

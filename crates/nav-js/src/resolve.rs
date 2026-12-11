@@ -27,9 +27,11 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    Capture, Expr, FuncId, Function, FunctionKind, Ident, Key, LocalId, SCRIPT, Script, Stmt, Var,
+    Capture, Expr, FuncId, Function, FunctionKind, Ident, Key, LocalId, SCRIPT, Script, Stmt,
+    UnaryOp, Var,
 };
 use crate::builtins::Global;
+use crate::parser::UNSUPPORTED_GLOBALS;
 use crate::{Error, ErrorKind};
 
 pub(crate) fn resolve(script: &mut Script, source: &str) -> Result<(), Error> {
@@ -77,6 +79,45 @@ enum Found {
     Var(Var),
     Function(FuncId),
     Global(Global),
+    /// Declared nowhere: reading it throws.
+    Unbound,
+}
+
+/// The names `var` declares in `stmts`, outside nested functions.
+fn var_names(stmts: &[Stmt], names: &mut Vec<(Arc<str>, usize)>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Var(declared) => {
+                for (ident, _) in declared {
+                    if !names.iter().any(|(name, _)| *name == ident.name) {
+                        names.push((Arc::clone(&ident.name), ident.offset));
+                    }
+                }
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                var_names(then, names);
+                var_names(otherwise, names);
+            }
+            Stmt::While { body, .. }
+            | Stmt::Block(body)
+            | Stmt::Sequence(body)
+            | Stmt::Labeled { body, .. } => {
+                var_names(body, names);
+            }
+            Stmt::For { init, body, .. } => {
+                var_names(init, names);
+                var_names(body, names);
+            }
+            Stmt::Switch { cases, .. } => {
+                for (_, body) in cases {
+                    var_names(body, names);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Resolver<'a> {
@@ -171,12 +212,46 @@ impl Resolver<'_> {
                 initialized: true,
             });
         }
-        self.statements(body)
+        // `var` declarations belong to the whole function, initialised to
+        // `undefined` on entry; a parameter of the same name is the same
+        // variable.
+        let mut names = Vec::new();
+        var_names(body, &mut names);
+        let mut vars = Vec::new();
+        for (var, offset) in names {
+            let existing = self
+                .scope()?
+                .bindings
+                .iter()
+                .any(|binding| binding.name == var);
+            if existing {
+                continue;
+            }
+            let local = self.new_local(id, Arc::clone(&var))?;
+            self.scope()?.bindings.push(Binding {
+                name: Arc::clone(&var),
+                target: Target::Local(local),
+                constant: false,
+                initialized: true,
+            });
+            vars.push((local, var, offset));
+        }
+        self.statements_with(body, vars)
     }
 
     /// Resolves a list of statements in a scope opened by the caller.
     fn statements(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), Error> {
-        let mut declared = Vec::new();
+        self.statements_with(stmts, Vec::new())
+    }
+
+    /// Like [`Resolver::statements`], with the `var` slots of a function
+    /// body, which get cells and `undefined` before anything runs.
+    fn statements_with(
+        &mut self,
+        stmts: &mut Vec<Stmt>,
+        vars: Vec<(LocalId, Arc<str>, usize)>,
+    ) -> Result<(), Error> {
+        let mut declared: Vec<LocalId> = vars.iter().map(|(local, _, _)| *local).collect();
         let mut hoisted = Vec::new();
         for stmt in stmts.iter() {
             self.predeclare(stmt, &mut declared, &mut hoisted)?;
@@ -195,6 +270,17 @@ impl Resolver<'_> {
             prologue.push(Stmt::Enter {
                 locals: declared,
                 global,
+            });
+        }
+        for (local, name, offset) in vars {
+            prologue.push(Stmt::Declare {
+                target: Ident {
+                    name,
+                    offset,
+                    var: Some(Var::Local(local)),
+                },
+                constant: false,
+                init: Some(Expr::Literal(crate::value::Value::Undefined)),
             });
         }
         for (local, func, offset) in hoisted {
@@ -334,6 +420,38 @@ impl Resolver<'_> {
             }
             Stmt::FunctionDecl { func, .. } => self.function(*func),
             Stmt::Enter { .. } => Ok(()),
+            Stmt::Var(declared) => {
+                for (target, init) in declared {
+                    if let Some(init) = init {
+                        self.expr(init)?;
+                    }
+                    // A `let` of the same name in an enclosing block would
+                    // catch the assignment: JavaScript rejects that.
+                    let var = self.assignable(&target.name, target.offset)?;
+                    if !self.is_function_var(&target.name) {
+                        return Err(self.error(
+                            ErrorKind::Syntax,
+                            format!("Identifier '{}' has already been declared", target.name),
+                            target.offset,
+                        ));
+                    }
+                    target.var = Some(var);
+                }
+                Ok(())
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                locals,
+            } => {
+                self.expr(discriminant)?;
+                self.frame()?.scopes.push(Scope::default());
+                let result = self.switch_cases(cases);
+                self.frame()?.scopes.pop();
+                *locals = result?;
+                Ok(())
+            }
+            Stmt::Labeled { body, .. } => self.block(body),
             Stmt::If {
                 condition,
                 then,
@@ -343,7 +461,9 @@ impl Resolver<'_> {
                 self.block(then)?;
                 self.block(otherwise)
             }
-            Stmt::While { condition, body } => {
+            Stmt::While {
+                condition, body, ..
+            } => {
                 self.expr(condition)?;
                 self.block(body)
             }
@@ -353,6 +473,7 @@ impl Resolver<'_> {
                 update,
                 body,
                 per_iteration,
+                ..
             } => {
                 self.frame()?.scopes.push(Scope::default());
                 let result = self.for_parts(init, condition, update, body);
@@ -374,7 +495,7 @@ impl Resolver<'_> {
                 Some(value) => self.expr(value),
                 None => Ok(()),
             },
-            Stmt::Break | Stmt::Continue => Ok(()),
+            Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
             Stmt::Block(body) => self.block(body),
             Stmt::Sequence(stmts) => {
                 for stmt in stmts {
@@ -383,6 +504,52 @@ impl Resolver<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// The cases of a switch, in their shared scope; returns the variables
+    /// they declare, without the cells of `var` and functions.
+    fn switch_cases(
+        &mut self,
+        cases: &mut [(Option<Expr>, Vec<Stmt>)],
+    ) -> Result<Vec<LocalId>, Error> {
+        let mut declared = Vec::new();
+        let mut hoisted = Vec::new();
+        for (_, body) in cases.iter() {
+            for stmt in body {
+                self.predeclare(stmt, &mut declared, &mut hoisted)?;
+            }
+        }
+        if !hoisted.is_empty() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "functions declared in a switch are not supported",
+            ));
+        }
+        for (test, body) in cases.iter_mut() {
+            if let Some(test) = test {
+                self.expr(test)?;
+            }
+            for stmt in body.iter_mut() {
+                self.stmt(stmt)?;
+            }
+        }
+        Ok(declared)
+    }
+
+    /// Whether `name`, as seen from here, is the function's `var` (or
+    /// parameter) rather than a `let` of an enclosing block.
+    fn is_function_var(&self, name: &str) -> bool {
+        let Some(frame) = self.stack.last() else {
+            return false;
+        };
+        for (index, scope) in frame.scopes.iter().enumerate().rev() {
+            if scope.bindings.iter().any(|binding| &*binding.name == name) {
+                // The function scope is the second; the first holds the name
+                // of a named function expression.
+                return index <= 1;
+            }
+        }
+        false
     }
 
     /// The parts of a `for` loop, in the loop's scope; returns the variables
@@ -414,14 +581,41 @@ impl Resolver<'_> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<(), Error> {
         match expr {
-            Expr::Literal(_) | Expr::Var(_) | Expr::FunctionRef(_) | Expr::Global(_) => Ok(()),
+            Expr::Literal(_)
+            | Expr::Var(_)
+            | Expr::FunctionRef(_)
+            | Expr::Global(_)
+            | Expr::Unbound(_) => Ok(()),
             Expr::Name(ident) => {
                 *expr = match self.lookup(&ident.name, ident.offset)? {
                     (Found::Var(var), _) => Expr::Var(var),
                     (Found::Function(func), _) => Expr::FunctionRef(func),
                     (Found::Global(global), _) => Expr::Global(global),
+                    (Found::Unbound, _) => Expr::Unbound(Arc::clone(&ident.name)),
                 };
                 Ok(())
+            }
+            // `typeof x` of an undeclared `x` is `"undefined"`, not an error.
+            Expr::Unary {
+                op: UnaryOp::Typeof,
+                operand,
+            } if matches!(&**operand, Expr::Name(_)) => {
+                self.expr(operand)?;
+                if matches!(&**operand, Expr::Unbound(_)) {
+                    *expr = Expr::Literal(crate::value::Value::string("undefined"));
+                }
+                Ok(())
+            }
+            Expr::Sequence(exprs) => {
+                for expr in exprs {
+                    self.expr(expr)?;
+                }
+                Ok(())
+            }
+            Expr::OptionalChain(inner) | Expr::Optional(inner) => self.expr(inner),
+            Expr::Delete { object, key, .. } => {
+                self.expr(object)?;
+                self.key(key)
             }
             Expr::Function(func) => self.function(*func),
             Expr::This {
@@ -540,6 +734,11 @@ impl Resolver<'_> {
                 format!("assigning the global `{name}` is not supported yet"),
                 offset,
             )),
+            (Found::Unbound, _) => Err(self.error(
+                ErrorKind::Unsupported,
+                format!("`{name}` is not declared; assigning it would create a global, which is not supported"),
+                offset,
+            )),
         }
     }
 
@@ -593,11 +792,14 @@ impl Resolver<'_> {
         if let Some(global) = Global::from_name(name) {
             return Ok((Found::Global(global), false));
         }
-        Err(self.error(
-            ErrorKind::Unsupported,
-            format!("`{name}` is not declared; this global is not supported yet"),
-            offset,
-        ))
+        if UNSUPPORTED_GLOBALS.contains(&name) {
+            return Err(self.error(
+                ErrorKind::Unsupported,
+                format!("the global `{name}` is not supported yet"),
+                offset,
+            ));
+        }
+        Ok((Found::Unbound, false))
     }
 
     /// Makes slot `local` of the function at `owner_depth` reachable from the

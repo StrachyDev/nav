@@ -4,16 +4,42 @@
 
 //! Pieces shared by the two interpreters.
 
+use std::sync::Arc;
+
 use crate::heap::MemoryStats;
 use crate::value::{JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
 
-/// How a statement ended.
+/// How a statement ended; `break` and `continue` carry their label.
 pub(crate) enum Flow {
     Normal,
-    Break,
-    Continue,
+    Break(Option<Arc<str>>),
+    Continue(Option<Arc<str>>),
     Return(JsValue),
+}
+
+/// What a loop does with how its body ended.
+pub(crate) enum LoopStep {
+    /// Go on with the next iteration.
+    Next,
+    /// Leave the loop normally.
+    Exit,
+    /// Leave the loop with this flow, for an outer statement.
+    Propagate(Flow),
+}
+
+impl Flow {
+    /// The effect of this flow out of a loop body, for a loop with these
+    /// labels.
+    pub(crate) fn in_loop(self, labels: &[Arc<str>]) -> LoopStep {
+        match self {
+            Flow::Normal | Flow::Continue(None) => LoopStep::Next,
+            Flow::Break(None) => LoopStep::Exit,
+            Flow::Continue(Some(label)) if labels.contains(&label) => LoopStep::Next,
+            Flow::Break(Some(label)) if labels.contains(&label) => LoopStep::Exit,
+            other => LoopStep::Propagate(other),
+        }
+    }
 }
 
 /// Operations executed, split by whether they had to look at the type of a

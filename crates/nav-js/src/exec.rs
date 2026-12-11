@@ -23,7 +23,7 @@ use crate::heap::{self, Callable, ObjectRef};
 use crate::infer::SpecId;
 use crate::ir::{DynamicOp, Expr, ExprKind, Place, PropKey, Spec, Stmt, Target};
 use crate::native::{self, NativeCode, NativeContext};
-use crate::runtime::{Counters, Flow, Outcome};
+use crate::runtime::{Counters, Flow, LoopStep, Outcome};
 use crate::types::{Kind, TypeSet};
 use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
@@ -260,13 +260,23 @@ impl<'a> Machine<'a> {
                 };
                 return self.block(branch, frame);
             }
-            Stmt::While { condition, body } => {
-                while self.boolean(condition, frame)? {
+            Stmt::While {
+                condition,
+                body,
+                test_first,
+                labels,
+            } => {
+                let mut first = true;
+                loop {
+                    if (*test_first || !first) && !self.boolean(condition, frame)? {
+                        break;
+                    }
+                    first = false;
                     self.limits.tick(&mut self.steps)?;
-                    match self.block(body, frame)? {
-                        Flow::Break => break,
-                        Flow::Return(result) => return Ok(Flow::Return(result)),
-                        Flow::Normal | Flow::Continue => {}
+                    match self.block(body, frame)?.in_loop(labels) {
+                        LoopStep::Next => {}
+                        LoopStep::Exit => break,
+                        LoopStep::Propagate(flow) => return Ok(flow),
                     }
                 }
             }
@@ -276,6 +286,7 @@ impl<'a> Machine<'a> {
                 update,
                 body,
                 per_iteration,
+                labels,
             } => {
                 self.block(init, frame)?;
                 self.copy_cells(per_iteration, frame)?;
@@ -286,10 +297,10 @@ impl<'a> Machine<'a> {
                         break;
                     }
                     self.limits.tick(&mut self.steps)?;
-                    match self.block(body, frame)? {
-                        Flow::Break => break,
-                        Flow::Return(result) => return Ok(Flow::Return(result)),
-                        Flow::Normal | Flow::Continue => {}
+                    match self.block(body, frame)?.in_loop(labels) {
+                        LoopStep::Next => {}
+                        LoopStep::Exit => break,
+                        LoopStep::Propagate(flow) => return Ok(flow),
                     }
                     self.copy_cells(per_iteration, frame)?;
                     if let Some(update) = update {
@@ -297,9 +308,42 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                locals,
+            } => {
+                let value = self.eval(discriminant, frame)?;
+                self.enter(locals, false, frame)?;
+                let mut start = None;
+                for (index, (test, _)) in cases.iter().enumerate() {
+                    if let Some(test) = test
+                        && value::strict_equals(&value, &self.eval(test, frame)?)
+                    {
+                        start = Some(index);
+                        break;
+                    }
+                }
+                let start = start.or_else(|| cases.iter().position(|(test, _)| test.is_none()));
+                if let Some(start) = start {
+                    for (_, body) in &cases[start..] {
+                        match self.block(body, frame)? {
+                            Flow::Normal => {}
+                            Flow::Break(None) => return Ok(Flow::Normal),
+                            other => return Ok(other),
+                        }
+                    }
+                }
+            }
+            Stmt::Labeled { label, body } => {
+                return Ok(match self.block(body, frame)? {
+                    Flow::Break(Some(other)) if other == *label => Flow::Normal,
+                    other => other,
+                });
+            }
             Stmt::Return(value) => return Ok(Flow::Return(self.eval(value, frame)?)),
-            Stmt::Break => return Ok(Flow::Break),
-            Stmt::Continue => return Ok(Flow::Continue),
+            Stmt::Break(label) => return Ok(Flow::Break(label.clone())),
+            Stmt::Continue(label) => return Ok(Flow::Continue(label.clone())),
         }
         Ok(Flow::Normal)
     }
@@ -332,6 +376,17 @@ impl<'a> Machine<'a> {
         let result = self.eval_expr(expr, frame);
         self.nesting -= 1;
         result
+    }
+
+    /// Counts the copy a concatenation made against the step limit: a
+    /// long string built by repeated `+=` costs in proportion to its size.
+    fn charge_string(&mut self, value: &JsValue) -> Result<(), Error> {
+        if let JsValue::String(text) = value
+            && text.len() > builtins::WORK_PER_STEP * 16
+        {
+            Invoke::charge(self, text.len())?;
+        }
+        Ok(())
     }
 
     fn nest(&mut self) -> Result<(), Error> {
@@ -394,7 +449,9 @@ impl<'a> Machine<'a> {
                 let left = self.string(left, frame)?;
                 let right = self.string(right, frame)?;
                 self.counters.typed += 1;
-                JsValue::String(value::concat(&left, &right)?)
+                let result = JsValue::String(value::concat(&left, &right)?);
+                self.charge_string(&result)?;
+                result
             }
             ExprKind::NumberCompare { op, left, right } => {
                 let left = self.number(left, frame)?;
@@ -470,10 +527,10 @@ impl<'a> Machine<'a> {
                     }
                     None => self.counters.dynamic += 1,
                 }
-                let truthy = value::to_boolean(&left);
                 let short_circuit = match op {
-                    LogicalOp::And => !truthy,
-                    LogicalOp::Or => truthy,
+                    LogicalOp::And => !value::to_boolean(&left),
+                    LogicalOp::Or => value::to_boolean(&left),
+                    LogicalOp::Nullish => !matches!(left, JsValue::Undefined | JsValue::Null),
                 };
                 if short_circuit {
                     left
@@ -536,6 +593,28 @@ impl<'a> Machine<'a> {
             ExprKind::CallValue { .. } | ExprKind::CallMethod { .. } => {
                 self.eval_call(&expr.kind, frame)?
             }
+            ExprKind::Unbound(name) => return Err(unbound(name)),
+            ExprKind::Sequence(exprs) => {
+                let mut result = JsValue::Undefined;
+                for expr in exprs {
+                    result = self.eval(expr, frame)?;
+                }
+                result
+            }
+            ExprKind::OptionalChain(inner) => {
+                self.chain(inner, frame)?.unwrap_or(JsValue::Undefined)
+            }
+            ExprKind::Optional(inner) => self.eval(inner, frame)?,
+            ExprKind::Delete {
+                object,
+                key,
+                strict,
+            } => {
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                self.counters.dynamic += 1;
+                JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
+            }
             ExprKind::Unreachable(operands) => {
                 for operand in operands {
                     self.eval(operand, frame)?;
@@ -591,6 +670,7 @@ impl<'a> Machine<'a> {
                         let old = heap::get(&receiver, &heap::property_key(&key)?)?;
                         let right = self.eval(operand, frame)?;
                         let result = value::binary_arith(*op, &old, &right)?;
+                        self.charge_string(&result)?;
                         heap::set(
                             &receiver,
                             &heap::property_key(&key)?,
@@ -642,11 +722,20 @@ impl<'a> Machine<'a> {
         }
         self.counters.dynamic += 1;
         Ok(match (op, values.as_slice()) {
-            (DynamicOp::Add, [a, b]) => value::add(a, b)?,
+            (DynamicOp::Add, [a, b]) => {
+                let result = value::add(a, b)?;
+                self.charge_string(&result)?;
+                result
+            }
             (DynamicOp::Compare(op), [a, b]) => JsValue::Boolean(value::compare(op, a, b)?),
             (DynamicOp::StrictEquals { negate }, [a, b]) => {
                 JsValue::Boolean(value::strict_equals(a, b) != negate)
             }
+            (DynamicOp::LooseEquals { negate }, [a, b]) => {
+                JsValue::Boolean(value::loose_equals(a, b)? != negate)
+            }
+            (DynamicOp::In, [key, object]) => JsValue::Boolean(heap::has_in(key, object)?),
+            (DynamicOp::ToString, [a]) => JsValue::String(value::to_js_string(a)?),
             (DynamicOp::ToNumber, [a]) => JsValue::Number(value::to_number(a)?),
             (DynamicOp::ToBoolean, [a]) => JsValue::Boolean(value::to_boolean(a)),
             (DynamicOp::Typeof, [a]) => JsValue::string(value::type_of(a)),
@@ -710,7 +799,7 @@ impl<'a> Machine<'a> {
         self.depth -= 1;
         let result = match flow? {
             Flow::Return(result) => result,
-            Flow::Normal | Flow::Break | Flow::Continue => JsValue::Undefined,
+            Flow::Normal | Flow::Break(_) | Flow::Continue(_) => JsValue::Undefined,
         };
         if self.verify && !spec.ret.contains(result.kind()) {
             return Err(mismatch(spec.ret, &result, "a return value"));
@@ -756,18 +845,85 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// `callee(args)` and `object[key](args)`.
+    /// Evaluates the inside of an optional chain: `None` when a `?.` found
+    /// `null` or `undefined`, which ends the whole chain.
     #[inline(never)]
-    fn eval_call(&mut self, kind: &ExprKind, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
-        let (callee, this, args, text) = match kind {
-            ExprKind::CallValue { callee, args, text } => {
-                (self.eval(callee, frame)?, JsValue::Undefined, args, text)
+    fn chain(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<Option<JsValue>, Error> {
+        match &expr.kind {
+            ExprKind::Optional(inner) => Ok(self
+                .chain(inner, frame)?
+                .filter(|value| !matches!(value, JsValue::Undefined | JsValue::Null))),
+            ExprKind::GetProp { object, key } => {
+                let Some(receiver) = self.chain(object, frame)? else {
+                    return Ok(None);
+                };
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                self.counters.dynamic += 1;
+                Ok(Some(heap::get(&receiver, &key)?))
             }
             ExprKind::CallMethod {
                 object,
                 key,
                 args,
                 text,
+                optional,
+            } => {
+                let Some(receiver) = self.chain(object, frame)? else {
+                    return Ok(None);
+                };
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                let callee = heap::get(&receiver, &key)?;
+                if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
+                    return Ok(None);
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, frame)?);
+                }
+                self.counters.dynamic += 1;
+                Ok(Some(self.call_value(callee, receiver, values, text)?))
+            }
+            ExprKind::CallValue {
+                callee,
+                args,
+                text,
+                optional,
+            } => {
+                let Some(callee) = self.chain(callee, frame)? else {
+                    return Ok(None);
+                };
+                if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
+                    return Ok(None);
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(arg, frame)?);
+                }
+                self.counters.dynamic += 1;
+                Ok(Some(self.call_value(
+                    callee,
+                    JsValue::Undefined,
+                    values,
+                    text,
+                )?))
+            }
+            _ => Ok(Some(self.eval(expr, frame)?)),
+        }
+    }
+
+    /// `callee(args)` and `object[key](args)`.
+    #[inline(never)]
+    fn eval_call(&mut self, kind: &ExprKind, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+        let (callee, this, args, text) = match kind {
+            ExprKind::CallValue {
+                callee, args, text, ..
+            } => (self.eval(callee, frame)?, JsValue::Undefined, args, text),
+            ExprKind::CallMethod {
+                object,
+                key,
+                args,
+                text,
+                ..
             } => {
                 let receiver = self.eval(object, frame)?;
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
@@ -867,6 +1023,14 @@ impl<'a> Machine<'a> {
         }
         Ok(())
     }
+}
+
+/// The error of reading a name declared nowhere.
+fn unbound(name: &str) -> Error {
+    Error::new(
+        ErrorKind::Uncaught,
+        format!("ReferenceError: {name} is not defined"),
+    )
 }
 
 /// Outside strict mode, a `this` that is not an object is replaced by the

@@ -631,7 +631,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
-| 4 | Reste de la syntaxe | `try`/`catch`, `==`, `var`, classes, templates, déstructuration | du code écrit comme sur le web |
+| ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` ; reste : prototypes et accesseurs, `try`/`catch`, classes, déstructuration, étalement, paramètres par défaut, `for…of` | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
@@ -976,6 +976,56 @@ Mesures release, médiane de 7 exécutions : nouvelle charge `library`
 reste interprété, chaque appel de méthode passant par une recherche de
 propriété : c'est le travail de l'étape 7.
 
+### M6f — opérateurs et instructions (étape 4a)
+
+Ajouté :
+
+- opérateurs : `==` et `!=` (conversions de la norme, objets par leur
+  primitive), `**` (associatif à droite, refusé après un opérateur unaire sans
+  parenthèses comme le veut la grammaire), `&`, `|`, `^`, `~`, `<<`, `>>`,
+  `>>>` sur 32 bits, leurs formes composées, `??`, `??=`, `||=`, `&&=` (qui
+  n'affectent que si nécessaire), le chaînage optionnel `?.` (accès, index et
+  appel, toute la chaîne s'arrêtant au premier `null` ou `undefined`),
+  l'opérateur virgule, `void`, `in` (méthodes intégrées comprises :
+  `"push" in []`) et `delete` ;
+- gabarits `` `a${x}b` `` avec substitutions imbriquées, sauts de ligne
+  normalisés comme en JavaScript ; les gabarits étiquetés restent refusés ;
+- instructions : `do … while`, `switch` (cases à portée commune, passage d'un
+  cas au suivant, `default` à n'importe quelle place), étiquettes avec
+  `break` et `continue` étiquetés, vérifiées comme le fait V8 ;
+- `var` : remontée en tête de fonction, initialisée à `undefined`, même
+  variable qu'un paramètre de même nom, refusée si un `let` de bloc
+  l'intercepterait (erreur de syntaxe en JavaScript) ;
+- un nom déclaré nulle part lève à l'exécution la `ReferenceError` de
+  JavaScript, et `typeof` d'un tel nom donne `"undefined"`. Les globales
+  standard ou du navigateur que le moteur n'a pas encore (`Map`, `Promise`,
+  `Date`, `window`, `document`, `setTimeout`…) restent refusées, même sous
+  `typeof`, pour qu'une détection de fonctionnalité ne prenne jamais en
+  silence la mauvaise branche.
+
+Les nouvelles constructions s'appuient sur les anciennes quand la sémantique
+est identique : `~x` est `x ^ -1`, un gabarit est une concaténation de
+chaînes avec conversion explicite de chaque substitution (qui se compile donc
+comme `+` typé), `a ??= b` est `a ?? (a = b)`. Le reste est une instruction ou
+une expression des deux interprètes ; le code natif les refuse encore et
+reste limité aux boucles simples.
+
+Vérification :
+
+- 207 programmes calculés par Node.js (`tests/data/gen-syntax.js`), dont des
+  programmes sur plusieurs lignes, sans points-virgules et avec commentaires ;
+- 300 programmes aléatoires dans les tests, et 2 000 comparés à Node.js hors
+  tests (`tests/data/gen-syntax-programs.js`), avec une mise en page tirée au
+  hasard entre points-virgules, sauts de ligne et commentaires : 1 999
+  identiques, erreurs de syntaxe comprises. Le dernier atteint notre limite
+  de pas là où V8 atteint sa longueur maximale de chaîne ;
+- ce programme a révélé qu'une concaténation de longues chaînes ne coûtait
+  qu'un pas : `s += x` répété recopie toute la chaîne à chaque fois, et la
+  limite ne protégeait pas. La copie compte maintenant en proportion de sa
+  taille. Une représentation en corde, qui rendrait `+=` constant comme dans
+  V8, est notée pour l'étape 7 ;
+- les quatre comparaisons précédentes restent à zéro écart, `fib` à ×99.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1007,7 +1057,8 @@ propriété : c'est le travail de l'étape 7.
 | 2026-12-11 | `10b3088` | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
 | 2026-12-11 | `5b9266c` | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
 | 2026-12-11 | `331d640` | M6d | Fonctions comme valeurs : fermetures en cellules comptées, `this`, `call`/`apply`/`bind`, passe de résolution des noms | 2 000 programmes à fermetures identiques à Node.js ; `closures` : pic 7 objets, aucune fuite ; `fib` toujours ×101 |
-| 2026-12-11 | — | M6e | Bibliothèque de base : `Math`, chaînes, tableaux, `Object`, nombres, `JSON`, `console`, TimSort de V8 | 272 cas et 2 000 programmes aléatoires identiques à Node.js, tris incohérents compris ; `library` 24 ms (V8 1,8 ms) |
+| 2026-12-11 | `bf5a597` | M6e | Bibliothèque de base : `Math`, chaînes, tableaux, `Object`, nombres, `JSON`, `console`, TimSort de V8 | 272 cas et 2 000 programmes aléatoires identiques à Node.js, tris incohérents compris ; `library` 24 ms (V8 1,8 ms) |
+| 2026-12-11 | — | M6f | Opérateurs (`==`, `**`, bit à bit, `??`, `?.`), gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete` | 207 cas et 1 999 programmes aléatoires sur 2 000 identiques à Node.js (le dernier : limite de pas contre longueur de chaîne) ; concaténations longues facturées aux pas |
 
 ## 8. Questions ouvertes
 

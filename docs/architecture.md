@@ -120,7 +120,7 @@ nav/
 │       ├── src/{value,heap,number,runtime,reference,exec}.rs
 │       ├── src/builtins/{mod,function,object,array,sort,string,number,math,json,console}.rs
 │       ├── src/{dump,bench}.rs
-│       └── tests/{compile,conversions,differential,objects,functions,library,leaks,native}.rs
+│       └── tests/{compile,conversions,differential,objects,functions,library,syntax,leaks,native}.rs
 ├── docs/
 └── scripts/check.sh
 ```
@@ -287,7 +287,7 @@ sont écrits sur la sortie d'erreur.
 
 ### `nav-js`
 
-Compilateur JavaScript expérimental (étapes M6a à M6e de
+Compilateur JavaScript expérimental (étapes M6a à M6f de
 [`compilation.md`](compilation.md)), isolé du moteur : aucune crate ne dépend
 de lui et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
 JavaScript dans les pages.

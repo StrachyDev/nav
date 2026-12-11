@@ -184,6 +184,9 @@ const BOOLEAN_INHERITED: &[&str] = &["constructor", "toString", "valueOf"];
 /// strict mode, that the engine does not provide yet.
 const FUNCTION_INHERITED: &[&str] = &["arguments", "caller", "constructor"];
 
+/// The methods of `Function.prototype` the engine provides.
+const FUNCTION_METHODS: &[&str] = &["apply", "bind", "call", "toString"];
+
 /// Returns whether a plain object inherits `name`; object literals may not
 /// use these names as keys yet.
 pub(crate) fn is_inherited_by_objects(name: &str) -> bool {
@@ -660,6 +663,104 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
         Class::Namespace(global) => builtins::namespace_member(global, &name).is_some(),
         Class::Object | Class::Cell => false,
     })
+}
+
+/// `key in object`: own or inherited, built-in methods included.
+pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
+    let Some(target) = object.as_object() else {
+        return Err(type_error(format!(
+            "Cannot use 'in' operator to search for '{}' in {}",
+            value::to_js_string(key)?,
+            value::to_js_string(object)?
+        )));
+    };
+    let key = property_key(key)?;
+    if has_own(target, &key)? {
+        return Ok(true);
+    }
+    let lists: &[&[&str]] = match target.class() {
+        Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
+        Class::Function => &[FUNCTION_INHERITED, FUNCTION_METHODS, OBJECT_INHERITED],
+        Class::Namespace(Global::ArrayPrototype) => &[ARRAY_INHERITED, OBJECT_INHERITED],
+        Class::Namespace(Global::StringPrototype) => &[STRING_INHERITED, OBJECT_INHERITED],
+        Class::Namespace(Global::NumberPrototype) => &[NUMBER_INHERITED, OBJECT_INHERITED],
+        Class::Namespace(Global::BooleanPrototype) => &[BOOLEAN_INHERITED, OBJECT_INHERITED],
+        Class::Namespace(Global::FunctionPrototype) => {
+            &[FUNCTION_INHERITED, FUNCTION_METHODS, OBJECT_INHERITED]
+        }
+        Class::Object | Class::Cell | Class::Namespace(_) => &[OBJECT_INHERITED],
+    };
+    Ok(inherited(lists, &key))
+}
+
+/// `delete receiver[key]`: whether the property is gone; outside strict
+/// mode, `false` for one that cannot be deleted.
+pub(crate) fn delete_property(
+    receiver: &JsValue,
+    key: &PropertyKey,
+    strict: bool,
+) -> Result<bool, Error> {
+    let refuse = |what: &str| {
+        if strict {
+            Err(type_error(format!(
+                "Cannot delete property '{key}' of {what}"
+            )))
+        } else {
+            Ok(false)
+        }
+    };
+    match receiver {
+        JsValue::Undefined | JsValue::Null => Err(type_error(
+            "Cannot convert undefined or null to object".to_owned(),
+        )),
+        JsValue::String(text) => {
+            let fixed = match key {
+                PropertyKey::Name(name) => &**name == "length",
+                PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
+            };
+            if fixed {
+                refuse("[object String]")
+            } else {
+                Ok(true)
+            }
+        }
+        JsValue::Number(_) | JsValue::Boolean(_) => Ok(true),
+        JsValue::Object(object) | JsValue::Function(object) => {
+            let class = object.class();
+            let name = key.name();
+            match class {
+                Class::Array if &*name == "length" => return refuse("[object Array]"),
+                Class::Function if matches!(&*name, "length" | "name" | "prototype") => {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!("deleting the `{name}` of a function is not supported"),
+                    ));
+                }
+                // The constants of `Math` cannot be deleted.
+                Class::Namespace(global)
+                    if !strict
+                        && matches!(
+                            builtins::namespace_member(global, &name),
+                            Some(Member::Number(_))
+                        ) =>
+                {
+                    return Ok(false);
+                }
+                Class::Namespace(global) if builtins::namespace_member(global, &name).is_some() => {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!(
+                            "deleting a built-in member of `{}` is not supported",
+                            global.name()
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+            delete(object, key)?;
+            Ok(true)
+        }
+    }
 }
 
 fn is_constructor(builtin: Builtin) -> bool {

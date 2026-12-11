@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    ArithOp, BinaryOp, CompareOp, Expr, FuncId, Function, FunctionKind, Ident, Key, LogicalOp,
-    SCRIPT, Script, Stmt, UnaryOp,
+    ArithOp, BinaryOp, Cases, CompareOp, Expr, FuncId, Function, FunctionKind, Ident, Key,
+    LogicalOp, SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::heap;
 use crate::lexer::{Lexed, Token, tokenize};
@@ -81,10 +81,125 @@ const RESERVED: &[&str] = &[
 /// Names a declaration may not bind in the subset.
 const PROTECTED: &[&str] = &["undefined", "NaN", "Infinity", "eval", "arguments"];
 
-const UNSUPPORTED_BINARY: &[&str] = &["==", "!=", "**", "&", "|", "^", "<<", ">>", ">>>", "??"];
-
-const UNSUPPORTED_ASSIGNMENT: &[&str] = &[
-    "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=",
+/// Globals of JavaScript or of browsers that the engine does not provide:
+/// using one is unsupported, even in `typeof`, so that feature detection
+/// never silently takes the wrong branch.
+pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
+    "AggregateError",
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "DataView",
+    "Date",
+    "Error",
+    "EvalError",
+    "FinalizationRegistry",
+    "Float32Array",
+    "Float64Array",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Intl",
+    "Map",
+    "Promise",
+    "Proxy",
+    "RangeError",
+    "ReferenceError",
+    "Reflect",
+    "RegExp",
+    "Set",
+    "SharedArrayBuffer",
+    "Symbol",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
+    "escape",
+    "eval",
+    "globalThis",
+    "unescape",
+    "Iterator",
+    "alert",
+    "atob",
+    "btoa",
+    "cancelAnimationFrame",
+    "clearInterval",
+    "clearTimeout",
+    "close",
+    "confirm",
+    "crypto",
+    "customElements",
+    "document",
+    "fetch",
+    "frames",
+    "getComputedStyle",
+    "history",
+    "indexedDB",
+    "localStorage",
+    "location",
+    "matchMedia",
+    "navigator",
+    "open",
+    "parent",
+    "performance",
+    "postMessage",
+    "process",
+    "prompt",
+    "queueMicrotask",
+    "requestAnimationFrame",
+    "require",
+    "screen",
+    "self",
+    "sessionStorage",
+    "setInterval",
+    "setTimeout",
+    "structuredClone",
+    "top",
+    "window",
+    "Worker",
+    "XMLHttpRequest",
+    "WebSocket",
+    "Event",
+    "EventTarget",
+    "CustomEvent",
+    "HTMLElement",
+    "Element",
+    "Node",
+    "URL",
+    "URLSearchParams",
+    "FormData",
+    "Headers",
+    "Request",
+    "Response",
+    "Blob",
+    "File",
+    "FileReader",
+    "Image",
+    "Audio",
+    "AbortController",
+    "TextEncoder",
+    "TextDecoder",
+    "MutationObserver",
+    "IntersectionObserver",
+    "ResizeObserver",
+    "module",
+    "exports",
+    "define",
+    "Buffer",
+    "global",
+    "arguments",
 ];
 
 pub(crate) fn parse(source: &str) -> Result<Script, Error> {
@@ -98,6 +213,7 @@ pub(crate) fn parse(source: &str) -> Result<Script, Error> {
         functions: Vec::new(),
         context: Context::new(false, false),
         depth: 0,
+        no_in: false,
     };
     parser.script()
 }
@@ -127,6 +243,10 @@ type Params = Vec<(Arc<str>, usize)>;
 /// The function being parsed.
 struct Context {
     loops: usize,
+    /// Switches entered: an unlabelled `break` may leave them.
+    switches: usize,
+    /// The labels in scope, and whether each names a loop.
+    labels: Vec<(Arc<str>, bool)>,
     /// Blocks and branches entered: functions may only be declared outside
     /// them.
     nested: usize,
@@ -138,6 +258,8 @@ impl Context {
     fn new(in_function: bool, strict: bool) -> Self {
         Self {
             loops: 0,
+            switches: 0,
+            labels: Vec::new(),
             nested: 0,
             in_function,
             strict,
@@ -153,6 +275,9 @@ struct Parser<'a> {
     functions: Vec<Option<Function>>,
     context: Context,
     depth: usize,
+    /// Set while parsing the initialiser of a `for` loop, where `in` would
+    /// start a `for...in` loop rather than be an operator.
+    no_in: bool,
 }
 
 fn assignment_operator(punct: &str) -> Option<Option<ArithOp>> {
@@ -163,6 +288,23 @@ fn assignment_operator(punct: &str) -> Option<Option<ArithOp>> {
         "*=" => Some(Some(ArithOp::Mul)),
         "/=" => Some(Some(ArithOp::Div)),
         "%=" => Some(Some(ArithOp::Rem)),
+        "**=" => Some(Some(ArithOp::Pow)),
+        "&=" => Some(Some(ArithOp::BitAnd)),
+        "|=" => Some(Some(ArithOp::BitOr)),
+        "^=" => Some(Some(ArithOp::BitXor)),
+        "<<=" => Some(Some(ArithOp::Shl)),
+        ">>=" => Some(Some(ArithOp::Shr)),
+        ">>>=" => Some(Some(ArithOp::UShr)),
+        _ => None,
+    }
+}
+
+/// `&&=`, `||=` and `??=`: the operator they short-circuit with.
+fn logical_assignment(punct: &str) -> Option<LogicalOp> {
+    match punct {
+        "&&=" => Some(LogicalOp::And),
+        "||=" => Some(LogicalOp::Or),
+        "??=" => Some(LogicalOp::Nullish),
         _ => None,
     }
 }
@@ -201,19 +343,19 @@ fn callee_text(expr: &Expr) -> String {
         Expr::Member { object, key } => member_text(object, key),
         Expr::CallValue { callee, .. } => format!("{}(...)", callee_text(callee)),
         Expr::CallMethod { object, key, .. } => format!("{}(...)", member_text(object, key)),
+        Expr::OptionalChain(inner) => callee_text(inner),
         Expr::Binary { op, left, right } => {
             let op = match op {
-                BinaryOp::Arith(ArithOp::Add) => "+",
-                BinaryOp::Arith(ArithOp::Sub) => "-",
-                BinaryOp::Arith(ArithOp::Mul) => "*",
-                BinaryOp::Arith(ArithOp::Div) => "/",
-                BinaryOp::Arith(ArithOp::Rem) => "%",
+                BinaryOp::Arith(op) => op.symbol(),
                 BinaryOp::Compare(CompareOp::Lt) => "<",
                 BinaryOp::Compare(CompareOp::Gt) => ">",
                 BinaryOp::Compare(CompareOp::Le) => "<=",
                 BinaryOp::Compare(CompareOp::Ge) => ">=",
                 BinaryOp::StrictEq => "===",
                 BinaryOp::StrictNe => "!==",
+                BinaryOp::LooseEq => "==",
+                BinaryOp::LooseNe => "!=",
+                BinaryOp::In => "in",
             };
             format!("({} {op} {})", callee_text(left), callee_text(right))
         }
@@ -221,6 +363,7 @@ fn callee_text(expr: &Expr) -> String {
             let op = match op {
                 LogicalOp::And => "&&",
                 LogicalOp::Or => "||",
+                LogicalOp::Nullish => "??",
             };
             format!("({} {op} {})", callee_text(left), callee_text(right))
         }
@@ -237,6 +380,8 @@ fn callee_text(expr: &Expr) -> String {
                 UnaryOp::Plus => "+",
                 UnaryOp::Not => "!",
                 UnaryOp::Typeof => "typeof ",
+                UnaryOp::Void => "void ",
+                UnaryOp::ToString => "",
             };
             format!("({op}{})", callee_text(operand))
         }
@@ -251,7 +396,17 @@ fn callee_text(expr: &Expr) -> String {
 }
 
 fn member_text(object: &Expr, key: &Key) -> String {
-    let object = callee_text(object);
+    // `a?.b` keeps its `?.` in V8's text.
+    let (object, dot) = match object {
+        Expr::Optional(inner) => (callee_text(inner), "?."),
+        other => (callee_text(other), "."),
+    };
+    if dot == "?." {
+        return match key {
+            Key::Static(name) => format!("{object}?.{name}"),
+            Key::Computed(key) => format!("{object}?.[{}]", callee_text(key)),
+        };
+    }
     match key {
         Key::Static(name) => format!("{object}.{name}"),
         Key::Computed(key) => match &**key {
@@ -358,6 +513,7 @@ impl Parser<'_> {
             Token::String(_) => "a string".to_owned(),
             Token::Ident(name) => format!("`{name}`"),
             Token::Punct(punct) => format!("`{punct}`"),
+            Token::Template { .. } => "a template".to_owned(),
             Token::Eof => "the end of the input".to_owned(),
         }
     }
@@ -671,11 +827,20 @@ impl Parser<'_> {
                 Ok(declaration)
             }
             Some("var") => {
-                Err(self.unsupported("`var` declarations are not supported; use `let` or `const`"))
+                let declaration = self.declaration()?;
+                self.semicolon()?;
+                Ok(declaration)
             }
             Some("if") => self.if_statement(),
-            Some("while") => self.while_statement(),
-            Some("for") => self.for_statement(),
+            Some("while") => self.while_statement(Vec::new()),
+            Some("do") => self.do_statement(Vec::new()),
+            Some("for") => self.for_statement(Vec::new()),
+            Some("switch") => self.switch_statement(),
+            _ if matches!(self.token(), Token::Ident(name) if !RESERVED.contains(&&**name))
+                && self.punct_at(self.pos + 1) == Some(":") =>
+            {
+                self.labeled_statement()
+            }
             Some("return") => self.return_statement(),
             Some("break") => self.jump_statement(true),
             Some("continue") => self.jump_statement(false),
@@ -684,9 +849,8 @@ impl Parser<'_> {
                 Err(self.unsupported("async functions are not supported yet"))
             }
             Some(
-                word @ ("do" | "switch" | "try" | "throw" | "class" | "import" | "export" | "with"
-                | "debugger"),
-            ) => Err(self.unsupported(format!("`{word}` statements are not supported"))),
+                word @ ("try" | "throw" | "class" | "import" | "export" | "with" | "debugger"),
+            ) => Err(self.unsupported(format!("`{word}` statements are not supported yet"))),
             _ => self.expression_statement(),
         }
     }
@@ -739,7 +903,31 @@ impl Parser<'_> {
 
     fn declaration(&mut self) -> Result<Stmt, Error> {
         let constant = self.is_word("const");
+        let var = self.is_word("var");
         self.advance();
+        if var {
+            let mut declared = Vec::new();
+            loop {
+                if self.is_punct("[") || self.is_punct("{") {
+                    return Err(
+                        self.unsupported("destructuring declarations are not supported yet")
+                    );
+                }
+                let (name, offset) = self.binding_name()?;
+                let init = if self.eat_punct("=") {
+                    let value = self.assignment()?;
+                    self.name_function(&value, &name);
+                    Some(value)
+                } else {
+                    None
+                };
+                declared.push((Ident::new(name, offset), init));
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            return Ok(Stmt::Var(declared));
+        }
         let mut declared = Vec::new();
         loop {
             if self.is_punct("[") || self.is_punct("{") {
@@ -794,13 +982,39 @@ impl Parser<'_> {
         })
     }
 
-    fn while_statement(&mut self) -> Result<Stmt, Error> {
+    fn while_statement(&mut self, labels: Vec<Arc<str>>) -> Result<Stmt, Error> {
         self.advance();
         self.expect_punct("(")?;
         let condition = self.expression()?;
         self.expect_punct(")")?;
         let body = self.loop_body()?;
-        Ok(Stmt::While { condition, body })
+        Ok(Stmt::While {
+            condition,
+            body,
+            test_first: true,
+            labels,
+        })
+    }
+
+    fn do_statement(&mut self, labels: Vec<Arc<str>>) -> Result<Stmt, Error> {
+        self.advance();
+        let body = self.loop_body()?;
+        if !self.is_word("while") {
+            return Err(self.syntax(format!("expected `while`, found {}", self.describe())));
+        }
+        self.advance();
+        self.expect_punct("(")?;
+        let condition = self.expression()?;
+        self.expect_punct(")")?;
+        // A semicolon is inserted after `do ... while (...)` even on the
+        // same line.
+        self.eat_punct(";");
+        Ok(Stmt::While {
+            condition,
+            body,
+            test_first: false,
+            labels,
+        })
     }
 
     fn loop_body(&mut self) -> Result<Vec<Stmt>, Error> {
@@ -810,30 +1024,135 @@ impl Parser<'_> {
         body
     }
 
-    fn for_statement(&mut self) -> Result<Stmt, Error> {
+    /// `label: statement`; labels before a loop become the loop's own.
+    fn labeled_statement(&mut self) -> Result<Stmt, Error> {
+        let mut labels: Vec<Arc<str>> = Vec::new();
+        while let Token::Ident(name) = self.token()
+            && !RESERVED.contains(&&**name)
+            && self.punct_at(self.pos + 1) == Some(":")
+        {
+            let name: Arc<str> = Arc::from(&**name);
+            if labels.contains(&name) || self.context.labels.iter().any(|(other, _)| *other == name)
+            {
+                return Err(self.syntax(format!("Label '{name}' has already been declared")));
+            }
+            labels.push(name);
+            self.advance();
+            self.advance();
+        }
+        let is_loop = self.is_word("while") || self.is_word("do") || self.is_word("for");
+        let depth = self.context.labels.len();
+        self.context
+            .labels
+            .extend(labels.iter().map(|label| (Arc::clone(label), is_loop)));
+        let result = if self.is_word("while") {
+            self.while_statement(labels.clone())
+        } else if self.is_word("do") {
+            self.do_statement(labels.clone())
+        } else if self.is_word("for") {
+            self.for_statement(labels.clone())
+        } else if self.is_word("function") {
+            Err(self.unsupported("labelled function declarations are not supported"))
+        } else {
+            self.context.nested += 1;
+            let body = self.substatement();
+            self.context.nested -= 1;
+            body.map(|body| {
+                labels
+                    .iter()
+                    .rev()
+                    .fold(body, |body, label| {
+                        vec![Stmt::Labeled {
+                            label: Arc::clone(label),
+                            body,
+                        }]
+                    })
+                    .pop()
+                    .unwrap_or(Stmt::Block(Vec::new()))
+            })
+        };
+        self.context.labels.truncate(depth);
+        result
+    }
+
+    fn switch_statement(&mut self) -> Result<Stmt, Error> {
+        self.advance();
+        self.expect_punct("(")?;
+        let discriminant = self.expression()?;
+        self.expect_punct(")")?;
+        self.expect_punct("{")?;
+        self.context.switches += 1;
+        self.context.nested += 1;
+        let cases = self.switch_cases();
+        self.context.nested -= 1;
+        self.context.switches -= 1;
+        Ok(Stmt::Switch {
+            discriminant,
+            cases: cases?,
+            locals: Vec::new(),
+        })
+    }
+
+    fn switch_cases(&mut self) -> Result<Cases, Error> {
+        let mut cases = Vec::new();
+        let mut seen_default = false;
+        while !self.eat_punct("}") {
+            let test = if self.is_word("case") {
+                self.advance();
+                let test = self.expression()?;
+                Some(test)
+            } else if self.is_word("default") {
+                if seen_default {
+                    return Err(self.syntax("More than one default clause in switch statement"));
+                }
+                seen_default = true;
+                self.advance();
+                None
+            } else {
+                return Err(self.syntax(format!(
+                    "expected `case` or `default`, found {}",
+                    self.describe()
+                )));
+            };
+            self.expect_punct(":")?;
+            let mut body = Vec::new();
+            while !self.is_word("case") && !self.is_word("default") && !self.is_punct("}") {
+                if self.at_eof() {
+                    return Err(self.syntax("expected `}` before the end of the input"));
+                }
+                body.push(self.statement()?);
+            }
+            cases.push((test, body));
+        }
+        Ok(cases)
+    }
+
+    fn for_statement(&mut self, labels: Vec<Arc<str>>) -> Result<Stmt, Error> {
         self.advance();
         if self.is_word("await") {
             return Err(self.unsupported("`for await` loops are not supported"));
         }
         self.expect_punct("(")?;
-        self.for_rest()
+        self.for_rest(labels)
     }
 
-    fn for_rest(&mut self) -> Result<Stmt, Error> {
+    fn for_rest(&mut self, labels: Vec<Arc<str>>) -> Result<Stmt, Error> {
         let init = if self.eat_punct(";") {
             Vec::new()
         } else {
-            let init = if self.is_word("let") || self.is_word("const") {
-                flatten(self.declaration()?)
-            } else if self.is_word("var") {
-                return Err(
-                    self.unsupported("`var` declarations are not supported; use `let` or `const`")
-                );
+            self.no_in = true;
+            let init = if self.is_word("let") || self.is_word("const") || self.is_word("var") {
+                self.declaration().map(flatten)
             } else {
-                vec![Stmt::Expr(self.expression()?)]
+                self.expression()
+                    .map(|expression| vec![Stmt::Expr(expression)])
             };
+            self.no_in = false;
+            let init = init?;
             if self.is_word("of") || self.is_word("in") {
-                return Err(self.unsupported("`for...in` and `for...of` loops are not supported"));
+                return Err(
+                    self.unsupported("`for...in` and `for...of` loops are not supported yet")
+                );
             }
             self.expect_punct(";")?;
             init
@@ -857,6 +1176,7 @@ impl Parser<'_> {
             update,
             body,
             per_iteration: Vec::new(),
+            labels,
         })
     }
 
@@ -876,26 +1196,48 @@ impl Parser<'_> {
     }
 
     fn jump_statement(&mut self, is_break: bool) -> Result<Stmt, Error> {
-        let word = if is_break { "break" } else { "continue" };
-        if self.context.loops == 0 {
-            return Err(self.syntax(format!("`{word}` is only allowed inside a loop")));
-        }
         self.advance();
-        if matches!(self.token(), Token::Ident(_)) && !self.newline_before() {
-            return Err(self.unsupported("labels are not supported"));
+        let label = match self.token() {
+            Token::Ident(name) if !self.newline_before() && !RESERVED.contains(&&**name) => {
+                let name: Arc<str> = Arc::from(&**name);
+                let Some(&(_, is_loop)) = self
+                    .context
+                    .labels
+                    .iter()
+                    .rev()
+                    .find(|(other, _)| *other == name)
+                else {
+                    return Err(self.syntax(format!("Undefined label '{name}'")));
+                };
+                if !is_break && !is_loop {
+                    return Err(self.syntax(format!(
+                        "Illegal continue statement: '{name}' does not denote an iteration statement"
+                    )));
+                }
+                self.advance();
+                Some(name)
+            }
+            _ => None,
+        };
+        if label.is_none() {
+            let allowed = self.context.loops > 0 || (is_break && self.context.switches > 0);
+            if !allowed {
+                return Err(self.syntax(if is_break {
+                    "Illegal break statement"
+                } else {
+                    "Illegal continue statement: no surrounding iteration statement"
+                }));
+            }
         }
         self.semicolon()?;
         Ok(if is_break {
-            Stmt::Break
+            Stmt::Break(label)
         } else {
-            Stmt::Continue
+            Stmt::Continue(label)
         })
     }
 
     fn expression_statement(&mut self) -> Result<Stmt, Error> {
-        if matches!(self.token(), Token::Ident(_)) && self.punct_at(self.pos + 1) == Some(":") {
-            return Err(self.unsupported("labels are not supported"));
-        }
         let expression = self.expression()?;
         self.semicolon()?;
         Ok(Stmt::Expr(expression))
@@ -914,11 +1256,15 @@ impl Parser<'_> {
     // Expressions, from the lowest precedence to the highest.
 
     fn expression(&mut self) -> Result<Expr, Error> {
-        let expression = self.assignment()?;
-        if self.is_punct(",") {
-            return Err(self.unsupported("the comma operator is not supported"));
+        let first = self.assignment()?;
+        if !self.is_punct(",") {
+            return Ok(first);
         }
-        Ok(expression)
+        let mut expressions = vec![first];
+        while self.eat_punct(",") {
+            expressions.push(self.assignment()?);
+        }
+        Ok(Expr::Sequence(expressions))
     }
 
     fn assignment(&mut self) -> Result<Expr, Error> {
@@ -935,7 +1281,8 @@ impl Parser<'_> {
             return self.arrow_function();
         }
         if let Token::Ident(name) = self.token()
-            && let Some(op) = self.punct_at(self.pos + 1).and_then(assignment_operator)
+            && let Some(punct) = self.punct_at(self.pos + 1)
+            && (assignment_operator(punct).is_some() || logical_assignment(punct).is_some())
         {
             let name = name.clone();
             let offset = self.offset();
@@ -949,6 +1296,18 @@ impl Parser<'_> {
             self.advance();
             let value = self.assignment()?;
             let name: Arc<str> = Arc::from(&*name);
+            if let Some(op) = logical_assignment(punct) {
+                // `a ??= b` assigns only when `a` is nullish.
+                self.name_function(&value, &name);
+                let read = Expr::Name(Ident::new(Arc::clone(&name), offset));
+                let write = Expr::Assign {
+                    target: Ident::new(name, offset),
+                    op: None,
+                    value: Box::new(value),
+                };
+                return Ok(logical(op, read, write));
+            }
+            let op = assignment_operator(punct).flatten();
             if op.is_none() {
                 self.name_function(&value, &name);
             }
@@ -959,13 +1318,13 @@ impl Parser<'_> {
             });
         }
         let expression = self.conditional()?;
-        let assign = match self.token() {
-            Token::Punct(punct) => assignment_operator(punct),
-            _ => None,
+        let Token::Punct(punct) = self.token() else {
+            return Ok(expression);
         };
-        if let Some(op) = assign {
+        let punct = *punct;
+        if let Some(op) = assignment_operator(punct) {
             let Expr::Member { object, key } = expression else {
-                return Err(self.syntax("invalid assignment target"));
+                return Err(self.syntax("Invalid left-hand side in assignment"));
             };
             self.advance();
             let value = self.assignment()?;
@@ -977,20 +1336,64 @@ impl Parser<'_> {
                 strict: self.context.strict,
             });
         }
-        if let Token::Punct(punct) = self.token()
-            && UNSUPPORTED_ASSIGNMENT.contains(punct)
-        {
-            return Err(self.unsupported(format!("operator `{punct}` is not supported")));
+        if let Some(op) = logical_assignment(punct) {
+            let Expr::Member { object, key } = expression else {
+                return Err(self.syntax("Invalid left-hand side in assignment"));
+            };
+            // `o.k ??= v` reads `o` and `k` once; repeating them is exact only
+            // when they are plain names or constants.
+            let simple =
+                |expr: &Expr| matches!(expr, Expr::Name(_) | Expr::This { .. } | Expr::Literal(_));
+            let key_simple = match &key {
+                Key::Static(_) => true,
+                Key::Computed(key) => simple(key),
+            };
+            if !simple(&object) || !key_simple {
+                return Err(self.unsupported(
+                    "a logical assignment to a property of a complex expression is not supported yet",
+                ));
+            }
+            self.advance();
+            let value = self.assignment()?;
+            let copy = |expr: &Expr| match expr {
+                Expr::Name(ident) => Expr::Name(Ident::new(Arc::clone(&ident.name), ident.offset)),
+                Expr::This { offset, strict, .. } => Expr::This {
+                    offset: *offset,
+                    var: None,
+                    strict: *strict,
+                },
+                Expr::Literal(value) => Expr::Literal(value.clone()),
+                _ => Expr::Literal(Value::Undefined),
+            };
+            let read = Expr::Member {
+                object: Box::new(copy(&object)),
+                key: match &key {
+                    Key::Static(name) => Key::Static(Arc::clone(name)),
+                    Key::Computed(key) => Key::Computed(Box::new(copy(key))),
+                },
+            };
+            let write = Expr::AssignMember {
+                object,
+                key,
+                op: None,
+                value: Box::new(value),
+                strict: self.context.strict,
+            };
+            return Ok(logical(op, read, write));
         }
         Ok(expression)
     }
 
     fn conditional(&mut self) -> Result<Expr, Error> {
-        let condition = self.logical_or()?;
+        let condition = self.short_circuit()?;
         if !self.eat_punct("?") {
             return Ok(condition);
         }
-        let then = self.assignment()?;
+        // `in` is an operator again inside the branches.
+        let no_in = std::mem::replace(&mut self.no_in, false);
+        let then = self.assignment();
+        self.no_in = no_in;
+        let then = then?;
         self.expect_punct(":")?;
         let otherwise = self.assignment()?;
         Ok(Expr::Conditional {
@@ -1000,27 +1403,79 @@ impl Parser<'_> {
         })
     }
 
-    fn logical_or(&mut self) -> Result<Expr, Error> {
-        let mut left = self.logical_and()?;
+    /// `||` and `&&` chains, or a `??` chain: the two cannot mix without
+    /// parentheses.
+    fn short_circuit(&mut self) -> Result<Expr, Error> {
+        let first = self.bitwise(0)?;
+        if self.is_punct("??") {
+            let mut left = first;
+            let mut levels = 0;
+            while self.eat_punct("??") {
+                let right = self.bitwise(0)?;
+                self.enter()?;
+                levels += 1;
+                left = logical(LogicalOp::Nullish, left, right);
+            }
+            self.depth -= levels;
+            if self.is_punct("||") || self.is_punct("&&") {
+                return Err(self.syntax(format!("Unexpected token '{}'", self.describe_raw())));
+            }
+            return Ok(left);
+        }
+        let mut left = self.logical_and_rest(first)?;
         let mut levels = 0;
         while self.eat_punct("||") {
-            let right = self.logical_and()?;
+            let first = self.bitwise(0)?;
+            let right = self.logical_and_rest(first)?;
             self.enter()?;
             levels += 1;
             left = logical(LogicalOp::Or, left, right);
         }
         self.depth -= levels;
+        if self.is_punct("??") {
+            return Err(self.syntax("Unexpected token '??'"));
+        }
         Ok(left)
     }
 
-    fn logical_and(&mut self) -> Result<Expr, Error> {
-        let mut left = self.equality()?;
+    fn logical_and_rest(&mut self, first: Expr) -> Result<Expr, Error> {
+        let mut left = first;
         let mut levels = 0;
         while self.eat_punct("&&") {
-            let right = self.equality()?;
+            let right = self.bitwise(0)?;
             self.enter()?;
             levels += 1;
             left = logical(LogicalOp::And, left, right);
+        }
+        self.depth -= levels;
+        Ok(left)
+    }
+
+    fn describe_raw(&self) -> String {
+        match self.token() {
+            Token::Punct(punct) => (*punct).to_owned(),
+            Token::Ident(name) => name.to_string(),
+            _ => self.describe(),
+        }
+    }
+
+    /// `|`, `^` and `&`, loosest first, then equality.
+    fn bitwise(&mut self, level: usize) -> Result<Expr, Error> {
+        const LEVELS: [(&str, ArithOp); 3] = [
+            ("|", ArithOp::BitOr),
+            ("^", ArithOp::BitXor),
+            ("&", ArithOp::BitAnd),
+        ];
+        let Some(&(symbol, op)) = LEVELS.get(level) else {
+            return self.equality();
+        };
+        let mut left = self.bitwise(level + 1)?;
+        let mut levels = 0;
+        while self.eat_punct(symbol) {
+            let right = self.bitwise(level + 1)?;
+            self.enter()?;
+            levels += 1;
+            left = binary(BinaryOp::Arith(op), left, right);
         }
         self.depth -= levels;
         Ok(left)
@@ -1030,13 +1485,14 @@ impl Parser<'_> {
         let mut left = self.relational()?;
         let mut levels = 0;
         loop {
-            let op = if self.eat_punct("===") {
-                BinaryOp::StrictEq
-            } else if self.eat_punct("!==") {
-                BinaryOp::StrictNe
-            } else {
-                break;
+            let op = match self.token() {
+                Token::Punct("===") => BinaryOp::StrictEq,
+                Token::Punct("!==") => BinaryOp::StrictNe,
+                Token::Punct("==") => BinaryOp::LooseEq,
+                Token::Punct("!=") => BinaryOp::LooseNe,
+                _ => break,
             };
+            self.advance();
             let right = self.relational()?;
             self.enter()?;
             levels += 1;
@@ -1047,21 +1503,45 @@ impl Parser<'_> {
     }
 
     fn relational(&mut self) -> Result<Expr, Error> {
+        let mut left = self.shift()?;
+        let mut levels = 0;
+        loop {
+            let op = match self.token() {
+                Token::Punct("<") => BinaryOp::Compare(CompareOp::Lt),
+                Token::Punct(">") => BinaryOp::Compare(CompareOp::Gt),
+                Token::Punct("<=") => BinaryOp::Compare(CompareOp::Le),
+                Token::Punct(">=") => BinaryOp::Compare(CompareOp::Ge),
+                Token::Ident(word) if &**word == "in" && !self.no_in => BinaryOp::In,
+                Token::Ident(word) if &**word == "instanceof" => {
+                    return Err(self.unsupported("`instanceof` is not supported yet"));
+                }
+                _ => break,
+            };
+            self.advance();
+            let right = self.shift()?;
+            self.enter()?;
+            levels += 1;
+            left = binary(op, left, right);
+        }
+        self.depth -= levels;
+        Ok(left)
+    }
+
+    fn shift(&mut self) -> Result<Expr, Error> {
         let mut left = self.additive()?;
         let mut levels = 0;
         loop {
             let op = match self.token() {
-                Token::Punct("<") => CompareOp::Lt,
-                Token::Punct(">") => CompareOp::Gt,
-                Token::Punct("<=") => CompareOp::Le,
-                Token::Punct(">=") => CompareOp::Ge,
+                Token::Punct("<<") => ArithOp::Shl,
+                Token::Punct(">>") => ArithOp::Shr,
+                Token::Punct(">>>") => ArithOp::UShr,
                 _ => break,
             };
             self.advance();
             let right = self.additive()?;
             self.enter()?;
             levels += 1;
-            left = binary(BinaryOp::Compare(op), left, right);
+            left = binary(BinaryOp::Arith(op), left, right);
         }
         self.depth -= levels;
         Ok(left)
@@ -1087,7 +1567,7 @@ impl Parser<'_> {
     }
 
     fn multiplicative(&mut self) -> Result<Expr, Error> {
-        let mut left = self.unary()?;
+        let mut left = self.exponent()?;
         let mut levels = 0;
         loop {
             let op = match self.token() {
@@ -1097,28 +1577,34 @@ impl Parser<'_> {
                 _ => break,
             };
             self.advance();
-            let right = self.unary()?;
+            let right = self.exponent()?;
             self.enter()?;
             levels += 1;
             left = binary(BinaryOp::Arith(op), left, right);
-        }
-        // Any binary operator met here, at the tightest level, is one the
-        // subset does not have.
-        if let Some(op) = self.unsupported_operator() {
-            return Err(self.unsupported(format!("operator `{op}` is not supported")));
         }
         self.depth -= levels;
         Ok(left)
     }
 
-    fn unsupported_operator(&self) -> Option<String> {
-        match self.token() {
-            Token::Punct(punct) if UNSUPPORTED_BINARY.contains(punct) => Some((*punct).to_owned()),
-            Token::Ident(word) if &**word == "in" || &**word == "instanceof" => {
-                Some(word.to_string())
-            }
-            _ => None,
+    /// `a ** b`, right-associative; a unary operator before it needs
+    /// parentheses.
+    fn exponent(&mut self) -> Result<Expr, Error> {
+        let unary_operator = matches!(self.token(), Token::Punct("!" | "-" | "+" | "~"))
+            || matches!(self.token(), Token::Ident(word) if matches!(&**word, "typeof" | "void" | "delete"));
+        let base = self.unary()?;
+        if !self.is_punct("**") {
+            return Ok(base);
         }
+        if unary_operator {
+            return Err(self.syntax(
+                "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence",
+            ));
+        }
+        self.advance();
+        self.enter()?;
+        let exponent = self.exponent();
+        self.leave();
+        Ok(binary(BinaryOp::Arith(ArithOp::Pow), base, exponent?))
     }
 
     fn unary(&mut self) -> Result<Expr, Error> {
@@ -1129,11 +1615,42 @@ impl Parser<'_> {
     }
 
     fn unary_inner(&mut self) -> Result<Expr, Error> {
+        if self.eat_punct("~") {
+            // `~x` is `x ^ -1`: the same conversions in the same order.
+            let operand = self.unary()?;
+            return Ok(binary(
+                BinaryOp::Arith(ArithOp::BitXor),
+                operand,
+                Expr::Literal(Value::Number(-1.0)),
+            ));
+        }
+        if self.is_word("delete") {
+            let offset = self.offset();
+            self.advance();
+            return match self.unary()? {
+                Expr::Member { object, key } => Ok(Expr::Delete {
+                    object,
+                    key,
+                    strict: self.context.strict,
+                }),
+                Expr::Name(_) if self.context.strict => Err(self.error_at(
+                    ErrorKind::Syntax,
+                    "Delete of an unqualified identifier in strict mode.",
+                    offset,
+                )),
+                _ => Err(self.error_at(
+                    ErrorKind::Unsupported,
+                    "`delete` of something other than a property is not supported",
+                    offset,
+                )),
+            };
+        }
         let op = match self.token() {
             Token::Punct("!") => Some(UnaryOp::Not),
             Token::Punct("-") => Some(UnaryOp::Minus),
             Token::Punct("+") => Some(UnaryOp::Plus),
             Token::Ident(word) if &**word == "typeof" => Some(UnaryOp::Typeof),
+            Token::Ident(word) if &**word == "void" => Some(UnaryOp::Void),
             _ => None,
         };
         if let Some(op) = op {
@@ -1152,11 +1669,8 @@ impl Parser<'_> {
             return self.update(operand, increment, true, offset);
         }
         match self.token() {
-            Token::Punct("~") => return Err(self.unsupported("operator `~` is not supported")),
-            Token::Ident(word)
-                if matches!(&**word, "void" | "delete" | "await" | "new" | "yield") =>
-            {
-                return Err(self.unsupported(format!("`{word}` is not supported")));
+            Token::Ident(word) if matches!(&**word, "await" | "new" | "yield") => {
+                return Err(self.unsupported(format!("`{word}` is not supported yet")));
             }
             _ => {}
         }
@@ -1168,13 +1682,17 @@ impl Parser<'_> {
         let mut expression = self.primary()?;
         // Each access and call nests one level, like a parenthesis.
         let mut accesses = 0;
-        let result = self.accesses(&mut expression, &mut accesses);
+        let mut optional = false;
+        let result = self.accesses(&mut expression, &mut accesses, &mut optional);
         self.depth -= accesses;
         result?;
-        if self.is_punct("?.") {
-            return Err(self.unsupported("optional chaining is not supported yet"));
+        if optional {
+            expression = Expr::OptionalChain(Box::new(expression));
         }
         if (self.is_punct("++") || self.is_punct("--")) && !self.newline_before() {
+            if optional {
+                return Err(self.syntax("Invalid left-hand side expression in postfix operation"));
+            }
             let increment = self.is_punct("++");
             self.advance();
             return self.update(expression, increment, false, offset);
@@ -1182,10 +1700,22 @@ impl Parser<'_> {
         Ok(expression)
     }
 
-    /// Parses `.name`, `[key]` and `(arguments)` after `expression`.
-    fn accesses(&mut self, expression: &mut Expr, accesses: &mut usize) -> Result<(), Error> {
+    /// Parses `.name`, `[key]`, `(arguments)` and their `?.` forms after
+    /// `expression`; `optional` tells whether a `?.` was met.
+    fn accesses(
+        &mut self,
+        expression: &mut Expr,
+        accesses: &mut usize,
+        optional: &mut bool,
+    ) -> Result<(), Error> {
         loop {
-            let key = if self.eat_punct(".") {
+            let chained = self.is_punct("?.");
+            if chained {
+                self.advance();
+                *optional = true;
+            }
+            let key = if (chained && matches!(self.token(), Token::Ident(_))) || self.eat_punct(".")
+            {
                 let name = match self.token() {
                     // Any identifier name, keywords included: `o.if`.
                     Token::Ident(name) => Arc::from(&**name),
@@ -1202,12 +1732,18 @@ impl Parser<'_> {
                 self.advance();
                 Key::Static(name)
             } else if self.eat_punct("[") {
-                let key = self.expression()?;
+                let no_in = std::mem::replace(&mut self.no_in, false);
+                let key = self.expression();
+                self.no_in = no_in;
+                let key = key?;
                 self.expect_punct("]")?;
                 Key::Computed(Box::new(key))
             } else if self.is_punct("(") {
                 self.advance();
-                let args = self.arguments()?;
+                let no_in = std::mem::replace(&mut self.no_in, false);
+                let args = self.arguments();
+                self.no_in = no_in;
+                let args = args?;
                 self.enter()?;
                 *accesses += 1;
                 let callee = std::mem::replace(expression, Expr::Literal(Value::Undefined));
@@ -1218,20 +1754,34 @@ impl Parser<'_> {
                         key,
                         args,
                         text,
+                        optional: chained,
                     },
                     callee => Expr::CallValue {
                         callee: Box::new(callee),
                         args,
                         text,
+                        optional: chained,
                     },
                 };
                 continue;
+            } else if matches!(self.token(), Token::Template { head: true, .. }) {
+                if *optional {
+                    return Err(self.syntax("Invalid tagged template on optional chain"));
+                }
+                return Err(self.unsupported("tagged templates are not supported yet"));
+            } else if chained {
+                return Err(self.syntax(format!("Unexpected token {}", self.describe())));
             } else {
                 return Ok(());
             };
             self.enter()?;
             *accesses += 1;
             let object = std::mem::replace(expression, Expr::Literal(Value::Undefined));
+            let object = if chained {
+                Expr::Optional(Box::new(object))
+            } else {
+                object
+            };
             *expression = Expr::Member {
                 object: Box::new(object),
                 key,
@@ -1404,6 +1954,7 @@ impl Parser<'_> {
             }
             Token::Punct("[") => self.array_literal(),
             Token::Punct("{") => self.object_literal(),
+            Token::Template { .. } => self.template(),
             Token::Punct(punct) => Err(self.syntax(format!("unexpected `{punct}`"))),
             Token::Eof => Err(self.syntax("unexpected end of input")),
             Token::Ident(word) => match &*word {
@@ -1472,6 +2023,62 @@ impl Parser<'_> {
                 }
             },
         }
+    }
+
+    /// A template literal: its text and the strings of its substitutions,
+    /// concatenated.
+    fn template(&mut self) -> Result<Expr, Error> {
+        let Token::Template { cooked, tail, .. } = self.token().clone() else {
+            return Err(self.error(ErrorKind::Internal, "not a template"));
+        };
+        self.advance();
+        let mut result = Expr::Literal(Value::String(Arc::from(&*cooked)));
+        let mut finished = tail;
+        let mut levels = 0;
+        let outcome = (|| -> Result<(), Error> {
+            while !finished {
+                let no_in = std::mem::replace(&mut self.no_in, false);
+                let substitution = self.expression();
+                self.no_in = no_in;
+                let substitution = Expr::Unary {
+                    op: UnaryOp::ToString,
+                    operand: Box::new(substitution?),
+                };
+                let Token::Template {
+                    cooked,
+                    head: false,
+                    tail,
+                } = self.token().clone()
+                else {
+                    return Err(self.syntax(format!(
+                        "expected `}}` in a template, found {}",
+                        self.describe()
+                    )));
+                };
+                self.advance();
+                self.enter()?;
+                levels += 1;
+                let joined = binary(
+                    BinaryOp::Arith(ArithOp::Add),
+                    std::mem::replace(&mut result, Expr::Literal(Value::Undefined)),
+                    substitution,
+                );
+                result = if cooked.is_empty() {
+                    joined
+                } else {
+                    binary(
+                        BinaryOp::Arith(ArithOp::Add),
+                        joined,
+                        Expr::Literal(Value::String(Arc::from(&*cooked))),
+                    )
+                };
+                finished = tail;
+            }
+            Ok(())
+        })();
+        self.depth -= levels;
+        outcome?;
+        Ok(result)
     }
 
     /// A name read as a value; the three global constants cannot be

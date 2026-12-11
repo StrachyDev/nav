@@ -128,8 +128,44 @@ impl Printer<'_> {
                 }
                 let _ = writeln!(out, "{indent}}}");
             }
-            Stmt::While { condition, body } => {
-                let _ = writeln!(out, "{indent}while {} {{", self.expr(condition));
+            Stmt::While {
+                condition,
+                body,
+                test_first,
+                labels,
+            } => {
+                let labels: String = labels.iter().map(|label| format!("{label}: ")).collect();
+                if *test_first {
+                    let _ = writeln!(out, "{indent}{labels}while {} {{", self.expr(condition));
+                    self.stmts(out, body, depth + 1);
+                    let _ = writeln!(out, "{indent}}}");
+                } else {
+                    let _ = writeln!(out, "{indent}{labels}do {{");
+                    self.stmts(out, body, depth + 1);
+                    let _ = writeln!(out, "{indent}}} while {}", self.expr(condition));
+                }
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                ..
+            } => {
+                let _ = writeln!(out, "{indent}switch {} {{", self.expr(discriminant));
+                for (test, body) in cases {
+                    match test {
+                        Some(test) => {
+                            let _ = writeln!(out, "{indent}case {}:", self.expr(test));
+                        }
+                        None => {
+                            let _ = writeln!(out, "{indent}default:");
+                        }
+                    }
+                    self.stmts(out, body, depth + 1);
+                }
+                let _ = writeln!(out, "{indent}}}");
+            }
+            Stmt::Labeled { label, body } => {
+                let _ = writeln!(out, "{indent}{label}: {{");
                 self.stmts(out, body, depth + 1);
                 let _ = writeln!(out, "{indent}}}");
             }
@@ -160,11 +196,19 @@ impl Printer<'_> {
             Stmt::Return(value) => {
                 let _ = writeln!(out, "{indent}return {}", self.expr(value));
             }
-            Stmt::Break => {
-                let _ = writeln!(out, "{indent}break");
+            Stmt::Break(label) => {
+                let label = label
+                    .as_ref()
+                    .map(|label| format!(" {label}"))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "{indent}break{label}");
             }
-            Stmt::Continue => {
-                let _ = writeln!(out, "{indent}continue");
+            Stmt::Continue(label) => {
+                let label = label
+                    .as_ref()
+                    .map(|label| format!(" {label}"))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "{indent}continue{label}");
             }
         }
     }
@@ -383,6 +427,13 @@ impl Printer<'_> {
                 format!("closure {name} [{}]", captures.join(", "))
             }
             ExprKind::Global(global) => global.name().to_owned(),
+            ExprKind::Unbound(name) => format!("unbound({name})"),
+            ExprKind::Sequence(exprs) => format!("seq({})", self.list(exprs)),
+            ExprKind::OptionalChain(inner) => format!("chain({})", self.expr(inner)),
+            ExprKind::Optional(inner) => format!("{}?", self.expr(inner)),
+            ExprKind::Delete { object, key, .. } => {
+                format!("delete({}, {})", self.expr(object), self.key(key))
+            }
             ExprKind::FunctionObject { spec, .. } => {
                 let name = self
                     .specs

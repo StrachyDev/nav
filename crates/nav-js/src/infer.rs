@@ -239,6 +239,30 @@ impl Typer<'_> {
                 }
             }
             Stmt::FunctionDecl { .. } | Stmt::Enter { .. } => {}
+            Stmt::Var(declared) => {
+                for (target, init) in declared {
+                    if let Some(init) = init {
+                        let ty = self.expr(init);
+                        if let Some(var) = target.var {
+                            self.assign(var, ty);
+                        }
+                    }
+                }
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                ..
+            } => {
+                self.expr(discriminant);
+                for (test, body) in cases {
+                    if let Some(test) = test {
+                        self.expr(test);
+                    }
+                    self.block(body);
+                }
+            }
+            Stmt::Labeled { body, .. } => self.block(body),
             Stmt::If {
                 condition,
                 then,
@@ -248,7 +272,9 @@ impl Typer<'_> {
                 self.block(then);
                 self.block(otherwise);
             }
-            Stmt::While { condition, body } => {
+            Stmt::While {
+                condition, body, ..
+            } => {
                 self.expr(condition);
                 self.block(body);
             }
@@ -275,7 +301,7 @@ impl Typer<'_> {
                 };
                 *self.ret = self.ret.union(ty);
             }
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::Block(body) | Stmt::Sequence(body) => self.block(body),
         }
     }
@@ -317,6 +343,30 @@ impl Typer<'_> {
             Expr::Var(var) => self.read(*var),
             Expr::FunctionRef(func) | Expr::Function(func) => self.function_value(*func),
             Expr::This { .. } => TypeSet::ANY,
+            Expr::Unbound(_) => TypeSet::EMPTY,
+            Expr::Sequence(exprs) => {
+                let mut ty = TypeSet::UNDEFINED;
+                let mut reached = true;
+                for expr in exprs {
+                    ty = self.expr(expr);
+                    reached &= !ty.is_empty();
+                }
+                if reached { ty } else { TypeSet::EMPTY }
+            }
+            Expr::OptionalChain(inner) => {
+                let ty = self.expr(inner);
+                ty.union(TypeSet::UNDEFINED)
+            }
+            Expr::Optional(inner) => {
+                let ty = self.expr(inner);
+                ty.without(crate::types::Kind::Undefined)
+                    .without(crate::types::Kind::Null)
+            }
+            Expr::Delete { object, key, .. } => {
+                let object = self.expr(object);
+                let key = self.key(key);
+                types::boolean_result(&[object, key])
+            }
             Expr::Global(global) => {
                 if global.is_namespace() {
                     TypeSet::OBJECT

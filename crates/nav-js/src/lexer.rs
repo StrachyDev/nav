@@ -17,6 +17,13 @@ pub(crate) enum Token {
     /// An identifier or a keyword; the parser tells them apart.
     Ident(Box<str>),
     Punct(&'static str),
+    /// A piece of a template literal, cooked: `head` when it starts at the
+    /// backquote, `tail` when it ends at one; in between, a `${...}`.
+    Template {
+        cooked: Box<str>,
+        head: bool,
+        tail: bool,
+    },
     Eof,
 }
 
@@ -46,6 +53,8 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<Lexed>, Error> {
         pos: 0,
         newline: false,
         tokens: Vec::new(),
+        braces: 0,
+        substitutions: Vec::new(),
     };
     lexer.run()?;
     Ok(lexer.tokens)
@@ -83,6 +92,10 @@ struct Lexer<'a> {
     pos: usize,
     newline: bool,
     tokens: Vec<Lexed>,
+    /// Braces open outside template literals.
+    braces: usize,
+    /// For each `${` open, the brace depth at which its `}` closes it.
+    substitutions: Vec<usize>,
 }
 
 impl Lexer<'_> {
@@ -121,11 +134,12 @@ impl Lexer<'_> {
             } else if is_identifier_start(ch) {
                 self.identifier(start)?
             } else if ch == '`' {
-                return Err(self.error(
-                    ErrorKind::Unsupported,
-                    "template literals are not supported",
-                    start,
-                ));
+                self.pos += 1;
+                self.template(start, true)?
+            } else if ch == '}' && self.substitutions.last() == Some(&self.braces) {
+                self.substitutions.pop();
+                self.pos += 1;
+                self.template(start, false)?
             } else if is_unsupported_identifier_char(ch) {
                 return Err(self.error(
                     ErrorKind::Unsupported,
@@ -412,6 +426,44 @@ impl Lexer<'_> {
         Some(value)
     }
 
+    /// The cooked text of a template piece, after its backquote or `}`,
+    /// through the next backquote or `${`.
+    fn template(&mut self, start: usize, head: bool) -> Result<Token, Error> {
+        let mut text = String::new();
+        loop {
+            match self.bump() {
+                None => {
+                    return Err(self.error(ErrorKind::Syntax, "unterminated template", start));
+                }
+                Some('`') => {
+                    return Ok(Token::Template {
+                        cooked: text.into(),
+                        head,
+                        tail: true,
+                    });
+                }
+                Some('$') if self.peek() == Some('{') => {
+                    self.pos += 1;
+                    self.substitutions.push(self.braces);
+                    return Ok(Token::Template {
+                        cooked: text.into(),
+                        head,
+                        tail: false,
+                    });
+                }
+                Some('\\') => self.escape(&mut text, start)?,
+                // Line breaks are kept, `\r\n` and `\r` as `\n`.
+                Some('\r') => {
+                    if self.peek() == Some('\n') {
+                        self.pos += 1;
+                    }
+                    text.push('\n');
+                }
+                Some(ch) => text.push(ch),
+            }
+        }
+    }
+
     fn punctuator(&mut self, ch: char, start: usize) -> Result<Token, Error> {
         let rest = &self.source[self.pos..];
         for &punct in PUNCTUATORS {
@@ -424,6 +476,11 @@ impl Lexer<'_> {
                 continue;
             }
             self.pos += punct.len();
+            match punct {
+                "{" => self.braces += 1,
+                "}" => self.braces = self.braces.saturating_sub(1),
+                _ => {}
+            }
             return Ok(Token::Punct(punct));
         }
         Err(self.error(

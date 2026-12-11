@@ -20,6 +20,9 @@ pub(crate) type FuncId = usize;
 /// Index of a variable slot in its function; parameters come first.
 pub(crate) type LocalId = usize;
 
+/// The cases of a `switch`: the test, `None` for `default`, and the body.
+pub(crate) type Cases = Vec<(Option<Expr>, Vec<Stmt>)>;
+
 /// The top-level code of the script is function 0.
 pub(crate) const SCRIPT: FuncId = 0;
 
@@ -145,14 +148,21 @@ pub(crate) enum Stmt {
         locals: Vec<LocalId>,
         global: bool,
     },
+    /// `var a = 1, b;`: the resolver declares the names in the function
+    /// and turns the initialisers into assignments.
+    Var(Vec<(Ident, Option<Expr>)>),
     If {
         condition: Expr,
         then: Vec<Stmt>,
         otherwise: Vec<Stmt>,
     },
+    /// `while`, or `do ... while` when `test_first` is false. `labels`
+    /// are the labels written directly before the loop.
     While {
         condition: Expr,
         body: Vec<Stmt>,
+        test_first: bool,
+        labels: Vec<Arc<str>>,
     },
     For {
         init: Vec<Stmt>,
@@ -162,10 +172,26 @@ pub(crate) enum Stmt {
         /// The variables declared by `init`: each iteration gets its own
         /// copy, so closures made in the body keep that iteration's value.
         per_iteration: Vec<LocalId>,
+        labels: Vec<Arc<str>>,
+    },
+    /// `switch`: the cases share one scope; `test` is `None` for
+    /// `default`.
+    Switch {
+        discriminant: Expr,
+        cases: Cases,
+        /// The variables the cases declare; set by the resolver, which
+        /// gives them fresh cells after the discriminant is evaluated.
+        locals: Vec<LocalId>,
+    },
+    /// A labelled statement that is not a loop: `break label` leaves it.
+    Labeled {
+        label: Arc<str>,
+        body: Vec<Stmt>,
     },
     Return(Option<Expr>),
-    Break,
-    Continue,
+    /// `break`, with its label when it has one.
+    Break(Option<Arc<str>>),
+    Continue(Option<Arc<str>>),
     /// `{ ... }`: a scope.
     Block(Vec<Stmt>),
     /// Statements that are not a scope, such as `let a = 1, b = 2`.
@@ -179,6 +205,22 @@ pub(crate) enum Expr {
     Name(Ident),
     /// A resolved variable.
     Var(Var),
+    /// A name declared nowhere, which is not a global the engine knows:
+    /// reading it throws a `ReferenceError`.
+    Unbound(Arc<str>),
+    /// `a, b`: every expression in order, the value of the last.
+    Sequence(Vec<Expr>),
+    /// `a?.b.c`: the chain whose evaluation stops, giving `undefined`, at an
+    /// [`Expr::Optional`] that finds `null` or `undefined`.
+    OptionalChain(Box<Expr>),
+    /// The value before `?.` in an optional chain.
+    Optional(Box<Expr>),
+    /// `delete object[key]`.
+    Delete {
+        object: Box<Expr>,
+        key: Key,
+        strict: bool,
+    },
     /// The object of a function declared at the top level of the script.
     FunctionRef(FuncId),
     /// A global the engine provides: `Math`, `JSON`, `console`, `Object`...
@@ -235,6 +277,8 @@ pub(crate) enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
         text: Arc<str>,
+        /// `callee?.(args)`.
+        optional: bool,
     },
     /// `object.key(args)`: `this` is the object.
     CallMethod {
@@ -242,6 +286,8 @@ pub(crate) enum Expr {
         key: Key,
         args: Vec<Expr>,
         text: Arc<str>,
+        /// `object.key?.(args)`.
+        optional: bool,
     },
     /// `{key: value, ...}`, keys in source order.
     Object(Vec<(Arc<str>, Expr)>),
@@ -285,6 +331,9 @@ pub(crate) enum UnaryOp {
     Plus,
     Not,
     Typeof,
+    Void,
+    /// The conversion of a template literal's substitution.
+    ToString,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +343,13 @@ pub(crate) enum ArithOp {
     Mul,
     Div,
     Rem,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    UShr,
 }
 
 impl ArithOp {
@@ -304,6 +360,31 @@ impl ArithOp {
             Self::Mul => "mul",
             Self::Div => "div",
             Self::Rem => "rem",
+            Self::Pow => "pow",
+            Self::BitAnd => "and",
+            Self::BitOr => "or",
+            Self::BitXor => "xor",
+            Self::Shl => "shl",
+            Self::Shr => "shr",
+            Self::UShr => "ushr",
+        }
+    }
+
+    /// The operator as written.
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::Pow => "**",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+            Self::UShr => ">>>",
         }
     }
 }
@@ -333,12 +414,18 @@ pub(crate) enum BinaryOp {
     Compare(CompareOp),
     StrictEq,
     StrictNe,
+    LooseEq,
+    LooseNe,
+    /// `key in object`.
+    In,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LogicalOp {
     And,
     Or,
+    /// `??`.
+    Nullish,
 }
 
 impl LogicalOp {
@@ -346,6 +433,7 @@ impl LogicalOp {
         match self {
             Self::And => "and",
             Self::Or => "or",
+            Self::Nullish => "nullish",
         }
     }
 }
@@ -360,18 +448,25 @@ pub(crate) fn completes(stmts: &[Stmt]) -> bool {
 
 fn stmt_completes(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Return(_) | Stmt::Break | Stmt::Continue => false,
+        Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::If {
             then, otherwise, ..
         } => completes(then) || completes(otherwise),
         Stmt::Block(body) | Stmt::Sequence(body) => completes(body),
-        Stmt::While { condition, body } => !is_true(condition) || breaks(body),
+        // Conservative for `do ... while` too: a `continue` reaches the test.
+        Stmt::While {
+            condition, body, ..
+        } => !is_true(condition) || breaks(body),
         Stmt::For {
             condition, body, ..
         } => !condition.as_ref().is_none_or(is_true) || breaks(body),
-        Stmt::Expr(_) | Stmt::Declare { .. } | Stmt::FunctionDecl { .. } | Stmt::Enter { .. } => {
-            true
-        }
+        // Conservative: a switch or a labelled statement may complete.
+        Stmt::Switch { .. } | Stmt::Labeled { .. } => true,
+        Stmt::Expr(_)
+        | Stmt::Declare { .. }
+        | Stmt::Var(_)
+        | Stmt::FunctionDecl { .. }
+        | Stmt::Enter { .. } => true,
     }
 }
 
@@ -379,14 +474,34 @@ fn is_true(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(Value::Boolean(true)))
 }
 
-/// Returns whether `stmts` contain a `break` for the enclosing loop.
+/// Returns whether `stmts` may contain a `break` that leaves the enclosing
+/// loop: any `break` outside a nested loop or switch, and any labelled one.
 fn breaks(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
-        Stmt::Break => true,
+        Stmt::Break(_) => true,
         Stmt::If {
             then, otherwise, ..
         } => breaks(then) || breaks(otherwise),
-        Stmt::Block(body) | Stmt::Sequence(body) => breaks(body),
+        Stmt::Block(body) | Stmt::Sequence(body) | Stmt::Labeled { body, .. } => breaks(body),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => labeled_breaks(body),
+        Stmt::Switch { cases, .. } => cases.iter().any(|(_, body)| labeled_breaks(body)),
+        _ => false,
+    })
+}
+
+/// Returns whether `stmts` may contain a labelled `break`.
+fn labeled_breaks(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Break(Some(_)) => true,
+        Stmt::If {
+            then, otherwise, ..
+        } => labeled_breaks(then) || labeled_breaks(otherwise),
+        Stmt::Block(body)
+        | Stmt::Sequence(body)
+        | Stmt::Labeled { body, .. }
+        | Stmt::While { body, .. }
+        | Stmt::For { body, .. } => labeled_breaks(body),
+        Stmt::Switch { cases, .. } => cases.iter().any(|(_, body)| labeled_breaks(body)),
         _ => false,
     })
 }

@@ -90,7 +90,7 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
             }
             hypot(&numbers)
         }
-        Builtin::MathPow => pow(number(0)?, number(1)?),
+        Builtin::MathPow => value::pow(number(0)?, number(1)?),
         Builtin::MathAtan2 => number(0)?.atan2(number(1)?),
         Builtin::MathRandom => random(),
         unary => {
@@ -174,23 +174,6 @@ fn round(x: f64) -> f64 {
     let floor = x.floor();
     // `x - floor` is exact for these magnitudes.
     if x - floor >= 0.5 { floor + 1.0 } else { floor }
-}
-
-/// `Math.pow` and the cases where it differs from IEEE 754 `pow`.
-fn pow(base: f64, exponent: f64) -> f64 {
-    if exponent.is_nan() {
-        return f64::NAN;
-    }
-    if exponent == 0.0 {
-        return 1.0;
-    }
-    if base.is_nan() {
-        return f64::NAN;
-    }
-    if base.abs() == 1.0 && exponent.is_infinite() {
-        return f64::NAN;
-    }
-    base.powf(exponent)
 }
 
 /// `Math.hypot`: an infinity wins over NaN; the sum is scaled by the

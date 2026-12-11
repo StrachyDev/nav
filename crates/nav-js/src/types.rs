@@ -182,16 +182,20 @@ pub(crate) fn unary_result(op: UnaryOp, operand: TypeSet) -> TypeSet {
     match op {
         UnaryOp::Minus | UnaryOp::Plus => number_result(&[operand]),
         UnaryOp::Not => boolean_result(&[operand]),
-        UnaryOp::Typeof => reachable(&[operand], TypeSet::STRING),
+        UnaryOp::Typeof | UnaryOp::ToString => reachable(&[operand], TypeSet::STRING),
+        UnaryOp::Void => reachable(&[operand], TypeSet::UNDEFINED),
     }
 }
 
 pub(crate) fn binary_result(op: BinaryOp, left: TypeSet, right: TypeSet) -> TypeSet {
     match op {
         BinaryOp::Arith(op) => arith_result(op, left, right),
-        BinaryOp::Compare(_) | BinaryOp::StrictEq | BinaryOp::StrictNe => {
-            boolean_result(&[left, right])
-        }
+        BinaryOp::Compare(_)
+        | BinaryOp::StrictEq
+        | BinaryOp::StrictNe
+        | BinaryOp::LooseEq
+        | BinaryOp::LooseNe
+        | BinaryOp::In => boolean_result(&[left, right]),
     }
 }
 
@@ -207,6 +211,14 @@ pub(crate) fn logical_result(op: LogicalOp, left: TypeSet, right: TypeSet) -> Ty
             .without(Kind::Undefined)
             .without(Kind::Null)
             .union(right),
+        LogicalOp::Nullish => {
+            let present = left.without(Kind::Undefined).without(Kind::Null);
+            if present == left {
+                left
+            } else {
+                present.union(right)
+            }
+        }
     }
 }
 

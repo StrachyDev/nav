@@ -257,7 +257,7 @@ pub(crate) fn binary_arith(op: ArithOp, a: &JsValue, b: &JsValue) -> Result<JsVa
     }
 }
 
-/// `-`, `*`, `/` and `%` on numbers; `+` when both operands are numbers.
+/// The arithmetic operators on numbers; `+` when both operands are numbers.
 pub(crate) fn arithmetic(op: ArithOp, a: f64, b: f64) -> f64 {
     match op {
         ArithOp::Add => a + b,
@@ -266,7 +266,65 @@ pub(crate) fn arithmetic(op: ArithOp, a: f64, b: f64) -> f64 {
         ArithOp::Div => a / b,
         // Rust's `%` is `fmod`, like JavaScript: the sign follows the dividend.
         ArithOp::Rem => a % b,
+        ArithOp::Pow => pow(a, b),
+        ArithOp::BitAnd => f64::from(to_int32(a) & to_int32(b)),
+        ArithOp::BitOr => f64::from(to_int32(a) | to_int32(b)),
+        ArithOp::BitXor => f64::from(to_int32(a) ^ to_int32(b)),
+        ArithOp::Shl => f64::from(to_int32(a).wrapping_shl(to_uint32(b) & 31)),
+        ArithOp::Shr => f64::from(to_int32(a) >> (to_uint32(b) & 31)),
+        ArithOp::UShr => f64::from(to_uint32(a) >> (to_uint32(b) & 31)),
     }
+}
+
+/// `ToInt32`: the number modulo 2^32, as a signed integer.
+pub(crate) fn to_int32(number: f64) -> i32 {
+    to_uint32(number) as i32
+}
+
+/// `ToUint32`: the number modulo 2^32.
+pub(crate) fn to_uint32(number: f64) -> u32 {
+    if !number.is_finite() {
+        return 0;
+    }
+    number.trunc().rem_euclid(4_294_967_296.0) as u32
+}
+
+/// `**` and `Math.pow`, with the cases where they differ from IEEE 754
+/// `pow`.
+pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() {
+        return f64::NAN;
+    }
+    if exponent == 0.0 {
+        return 1.0;
+    }
+    if base.is_nan() {
+        return f64::NAN;
+    }
+    if base.abs() == 1.0 && exponent.is_infinite() {
+        return f64::NAN;
+    }
+    base.powf(exponent)
+}
+
+/// `==`: values of different types convert towards numbers, objects
+/// through their primitive.
+pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
+    Ok(match (a, b) {
+        _ if a.kind() == b.kind() => strict_equals(a, b),
+        (JsValue::Undefined | JsValue::Null, JsValue::Undefined | JsValue::Null) => true,
+        (JsValue::Number(a), JsValue::String(b)) => *a == string_to_number(b),
+        (JsValue::String(a), JsValue::Number(b)) => string_to_number(a) == *b,
+        (JsValue::Boolean(_), _) => loose_equals(&JsValue::Number(to_number(a)?), b)?,
+        (_, JsValue::Boolean(_)) => loose_equals(a, &JsValue::Number(to_number(b)?))?,
+        (JsValue::Number(_) | JsValue::String(_), JsValue::Object(_) | JsValue::Function(_)) => {
+            loose_equals(a, &to_primitive(b)?)?
+        }
+        (JsValue::Object(_) | JsValue::Function(_), JsValue::Number(_) | JsValue::String(_)) => {
+            loose_equals(&to_primitive(a)?, b)?
+        }
+        _ => false,
+    })
 }
 
 /// `<`, `>`, `<=` and `>=`: operands become primitives, and compare as

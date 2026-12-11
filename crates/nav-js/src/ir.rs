@@ -120,9 +120,12 @@ pub(crate) enum Stmt {
         then: Vec<Stmt>,
         otherwise: Vec<Stmt>,
     },
+    /// `while`, or `do ... while` when `test_first` is false.
     While {
         condition: Expr,
         body: Vec<Stmt>,
+        test_first: bool,
+        labels: Vec<Arc<str>>,
     },
     For {
         init: Vec<Stmt>,
@@ -131,10 +134,22 @@ pub(crate) enum Stmt {
         body: Vec<Stmt>,
         /// Captured slots copied into fresh cells before each update.
         per_iteration: Vec<usize>,
+        labels: Vec<Arc<str>>,
+    },
+    /// `switch`; `locals` are the captured slots of its cases, which get
+    /// fresh cells once the discriminant is known.
+    Switch {
+        discriminant: Expr,
+        cases: Vec<(Option<Expr>, Vec<Stmt>)>,
+        locals: Vec<usize>,
+    },
+    Labeled {
+        label: Arc<str>,
+        body: Vec<Stmt>,
     },
     Return(Expr),
-    Break,
-    Continue,
+    Break(Option<Arc<str>>),
+    Continue(Option<Arc<str>>),
 }
 
 /// An expression with the type of the values it produces.
@@ -174,9 +189,17 @@ impl Target {
 pub(crate) enum DynamicOp {
     Add,
     Compare(CompareOp),
-    StrictEquals { negate: bool },
+    StrictEquals {
+        negate: bool,
+    },
+    LooseEquals {
+        negate: bool,
+    },
+    /// `key in object`.
+    In,
     ToNumber,
     ToBoolean,
+    ToString,
     Typeof,
 }
 
@@ -187,8 +210,12 @@ impl DynamicOp {
             Self::Compare(op) => op.name(),
             Self::StrictEquals { negate: false } => "eq",
             Self::StrictEquals { negate: true } => "ne",
+            Self::LooseEquals { negate: false } => "loose_eq",
+            Self::LooseEquals { negate: true } => "loose_ne",
+            Self::In => "in",
             Self::ToNumber => "to_number",
             Self::ToBoolean => "to_boolean",
+            Self::ToString => "to_string",
             Self::Typeof => "typeof",
         }
     }
@@ -345,11 +372,12 @@ pub(crate) enum ExprKind {
         value: Box<Expr>,
         strict: bool,
     },
-    /// `callee(args)` with `this` undefined.
+    /// `callee(args)` with `this` undefined; `optional` for `callee?.()`.
     CallValue {
         callee: Box<Expr>,
         args: Vec<Expr>,
         text: Arc<str>,
+        optional: bool,
     },
     /// `object[key](args)` with `this` the object.
     CallMethod {
@@ -357,6 +385,21 @@ pub(crate) enum ExprKind {
         key: PropKey,
         args: Vec<Expr>,
         text: Arc<str>,
+        optional: bool,
+    },
+    /// Throws the `ReferenceError` of a name declared nowhere.
+    Unbound(Arc<str>),
+    /// Every expression in order; the value of the last.
+    Sequence(Vec<Expr>),
+    /// An optional chain: `undefined` when an [`ExprKind::Optional`] in it
+    /// finds `null` or `undefined`.
+    OptionalChain(Box<Expr>),
+    Optional(Box<Expr>),
+    /// `delete object[key]`.
+    Delete {
+        object: Box<Expr>,
+        key: PropKey,
+        strict: bool,
     },
 }
 
@@ -377,6 +420,7 @@ impl Expr {
             | ExprKind::IncrementPlace { .. }
             | ExprKind::Closure { .. }
             | ExprKind::Global(_)
+            | ExprKind::Unbound(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -389,6 +433,18 @@ impl Expr {
                 f(callee);
                 for arg in args {
                     f(arg);
+                }
+            }
+            ExprKind::Sequence(exprs) => {
+                for expr in exprs {
+                    f(expr);
+                }
+            }
+            ExprKind::OptionalChain(inner) | ExprKind::Optional(inner) => f(inner),
+            ExprKind::Delete { object, key, .. } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
                 }
             }
             ExprKind::CallMethod {
@@ -462,6 +518,7 @@ impl Expr {
             | ExprKind::IncrementPlace { .. }
             | ExprKind::Closure { .. }
             | ExprKind::Global(_)
+            | ExprKind::Unbound(_)
             | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
             | ExprKind::Store { value, .. }
@@ -474,6 +531,18 @@ impl Expr {
                 f(callee);
                 for arg in args {
                     f(arg);
+                }
+            }
+            ExprKind::Sequence(exprs) => {
+                for expr in exprs {
+                    f(expr);
+                }
+            }
+            ExprKind::OptionalChain(inner) | ExprKind::Optional(inner) => f(inner),
+            ExprKind::Delete { object, key, .. } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
                 }
             }
             ExprKind::CallMethod {
@@ -551,6 +620,7 @@ impl Expr {
                 | ExprKind::IncrementPlace { .. }
                 | ExprKind::CallValue { .. }
                 | ExprKind::CallMethod { .. }
+                | ExprKind::Delete { .. }
         )
     }
 }
@@ -577,18 +647,23 @@ pub(crate) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
                 walk_stmts(then, f);
                 walk_stmts(otherwise, f);
             }
-            Stmt::While { body, .. } => walk_stmts(body, f),
+            Stmt::While { body, .. } | Stmt::Labeled { body, .. } => walk_stmts(body, f),
             Stmt::For { init, body, .. } => {
                 walk_stmts(init, f);
                 walk_stmts(body, f);
+            }
+            Stmt::Switch { cases, .. } => {
+                for (_, body) in cases {
+                    walk_stmts(body, f);
+                }
             }
             Stmt::Expr { .. }
             | Stmt::Set { .. }
             | Stmt::Init { .. }
             | Stmt::Enter { .. }
             | Stmt::Return(_)
-            | Stmt::Break
-            | Stmt::Continue => {}
+            | Stmt::Break(_)
+            | Stmt::Continue(_) => {}
         }
     }
 }
@@ -610,10 +685,26 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 walk_exprs(then, f);
                 walk_exprs(otherwise, f);
             }
-            Stmt::While { condition, body } => {
+            Stmt::While {
+                condition, body, ..
+            } => {
                 f(condition);
                 walk_exprs(body, f);
             }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                ..
+            } => {
+                f(discriminant);
+                for (test, body) in cases {
+                    if let Some(test) = test {
+                        f(test);
+                    }
+                    walk_exprs(body, f);
+                }
+            }
+            Stmt::Labeled { body, .. } => walk_exprs(body, f),
             Stmt::For {
                 init,
                 condition,
@@ -630,7 +721,7 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 }
                 walk_exprs(body, f);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Enter { .. } => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Enter { .. } => {}
         }
     }
 }
@@ -651,10 +742,26 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 walk_exprs_mut(then, f);
                 walk_exprs_mut(otherwise, f);
             }
-            Stmt::While { condition, body } => {
+            Stmt::While {
+                condition, body, ..
+            } => {
                 f(condition);
                 walk_exprs_mut(body, f);
             }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                ..
+            } => {
+                f(discriminant);
+                for (test, body) in cases {
+                    if let Some(test) = test {
+                        f(test);
+                    }
+                    walk_exprs_mut(body, f);
+                }
+            }
+            Stmt::Labeled { body, .. } => walk_exprs_mut(body, f),
             Stmt::For {
                 init,
                 condition,
@@ -671,7 +778,7 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 }
                 walk_exprs_mut(body, f);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Enter { .. } => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Enter { .. } => {}
         }
     }
 }
@@ -861,8 +968,53 @@ impl Lowerer<'_> {
                 then: self.block(then, false)?,
                 otherwise: self.block(otherwise, false)?,
             }),
-            ast::Stmt::While { condition, body } => out.push(Stmt::While {
+            ast::Stmt::Var(declared) => {
+                for (target, init) in declared {
+                    let Some(init) = init else {
+                        continue;
+                    };
+                    let Some(var) = target.var else {
+                        return Err(internal("a `var` was not resolved"));
+                    };
+                    let value = self.expr(init)?;
+                    out.push(Stmt::Expr {
+                        value: self.store(var, value)?,
+                        record: false,
+                    });
+                }
+            }
+            ast::Stmt::While {
+                condition,
+                body,
+                test_first,
+                labels,
+            } => out.push(Stmt::While {
                 condition: to_boolean(self.expr(condition)?),
+                body: self.block(body, false)?,
+                test_first: *test_first,
+                labels: labels.clone(),
+            }),
+            ast::Stmt::Switch {
+                discriminant,
+                cases,
+                locals,
+            } => {
+                let discriminant = self.expr(discriminant)?;
+                let cases = cases
+                    .iter()
+                    .map(|(test, body)| {
+                        let test = test.as_ref().map(|test| self.expr(test)).transpose()?;
+                        Ok((test, self.block(body, false)?))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                out.push(Stmt::Switch {
+                    discriminant,
+                    cases,
+                    locals: self.captured_only(locals),
+                });
+            }
+            ast::Stmt::Labeled { label, body } => out.push(Stmt::Labeled {
+                label: Arc::clone(label),
                 body: self.block(body, false)?,
             }),
             ast::Stmt::For {
@@ -871,7 +1023,9 @@ impl Lowerer<'_> {
                 update,
                 body,
                 per_iteration,
+                labels,
             } => out.push(Stmt::For {
+                labels: labels.clone(),
                 per_iteration: self.captured_only(per_iteration),
                 init: self.block(init, false)?,
                 condition: condition
@@ -888,8 +1042,8 @@ impl Lowerer<'_> {
                 Some(value) => self.expr(value)?,
                 None => constant(Value::Undefined),
             })),
-            ast::Stmt::Break => out.push(Stmt::Break),
-            ast::Stmt::Continue => out.push(Stmt::Continue),
+            ast::Stmt::Break(label) => out.push(Stmt::Break(label.clone())),
+            ast::Stmt::Continue(label) => out.push(Stmt::Continue(label.clone())),
             // Names are resolved, so a block is only a sequence.
             ast::Stmt::Block(body) | ast::Stmt::Sequence(body) => {
                 for stmt in body {
@@ -978,6 +1132,24 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Assigns `value` to `var`.
+    fn store(&self, var: Var, value: Expr) -> Result<Expr, Error> {
+        let ty = value.ty;
+        let kind = match (self.place(var), var) {
+            (Some((place, name)), _) => ExprKind::Store {
+                place,
+                name,
+                value: Box::new(value),
+            },
+            (None, Var::Local(local)) => ExprKind::Assign {
+                local,
+                value: Box::new(value),
+            },
+            (None, _) => return Err(internal("a global is not a place")),
+        };
+        Ok(Expr { kind, ty })
+    }
+
     fn args(&self, args: &[ast::Expr]) -> Result<Vec<Expr>, Error> {
         args.iter().map(|arg| self.expr(arg)).collect()
     }
@@ -1025,20 +1197,58 @@ impl Lowerer<'_> {
                     None => value,
                     Some(op) => arith(*op, self.read(var), value),
                 };
-                let ty = value.ty;
-                let kind = match (self.place(var), var) {
-                    (Some((place, name)), _) => ExprKind::Store {
-                        place,
-                        name,
-                        value: Box::new(value),
-                    },
-                    (None, Var::Local(local)) => ExprKind::Assign {
-                        local,
-                        value: Box::new(value),
-                    },
-                    (None, _) => return Err(internal("a global is not a place")),
+                self.store(var, value)?
+            }
+            ast::Expr::Unbound(name) => Expr {
+                kind: ExprKind::Unbound(Arc::clone(name)),
+                ty: TypeSet::EMPTY,
+            },
+            ast::Expr::Sequence(exprs) => {
+                let exprs = exprs
+                    .iter()
+                    .map(|expr| self.expr(expr))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = if exprs.iter().any(|expr| expr.ty.is_empty()) {
+                    TypeSet::EMPTY
+                } else {
+                    exprs.last().map_or(TypeSet::UNDEFINED, |expr| expr.ty)
                 };
-                Expr { kind, ty }
+                Expr {
+                    kind: ExprKind::Sequence(exprs),
+                    ty,
+                }
+            }
+            ast::Expr::OptionalChain(inner) => {
+                let inner = self.expr(inner)?;
+                let ty = inner.ty.union(TypeSet::UNDEFINED);
+                Expr {
+                    kind: ExprKind::OptionalChain(Box::new(inner)),
+                    ty,
+                }
+            }
+            ast::Expr::Optional(inner) => {
+                let inner = self.expr(inner)?;
+                let ty = inner.ty.without(Kind::Undefined).without(Kind::Null);
+                Expr {
+                    kind: ExprKind::Optional(Box::new(inner)),
+                    ty,
+                }
+            }
+            ast::Expr::Delete {
+                object,
+                key,
+                strict,
+            } => {
+                let object = self.expr(object)?;
+                let (key, key_ty) = self.key(key)?;
+                Expr {
+                    ty: types::boolean_result(&[object.ty, key_ty]),
+                    kind: ExprKind::Delete {
+                        object: Box::new(object),
+                        key,
+                        strict: *strict,
+                    },
+                }
             }
             ast::Expr::Update {
                 target,
@@ -1071,7 +1281,12 @@ impl Lowerer<'_> {
                     (None, _) => return Err(internal("a global is not a place")),
                 }
             }
-            ast::Expr::CallValue { callee, args, text } => {
+            ast::Expr::CallValue {
+                callee,
+                args,
+                text,
+                optional,
+            } => {
                 let callee = self.expr(callee)?;
                 let args = self.args(args)?;
                 let types: Vec<TypeSet> = args.iter().map(|arg| arg.ty).collect();
@@ -1081,6 +1296,7 @@ impl Lowerer<'_> {
                         callee: Box::new(callee),
                         args,
                         text: Arc::clone(text),
+                        optional: *optional,
                     },
                 }
             }
@@ -1089,6 +1305,7 @@ impl Lowerer<'_> {
                 key,
                 args,
                 text,
+                optional,
             } => {
                 let object = self.expr(object)?;
                 let (key, key_ty) = self.key(key)?;
@@ -1102,6 +1319,7 @@ impl Lowerer<'_> {
                         key,
                         args,
                         text: Arc::clone(text),
+                        optional: *optional,
                     },
                 }
             }
@@ -1359,6 +1577,21 @@ fn unary(op: UnaryOp, operand: Expr) -> Expr {
         UnaryOp::Minus => boxed(ExprKind::Negate(Box::new(to_number(operand))), ty),
         UnaryOp::Plus => to_number(operand),
         UnaryOp::Not => boxed(ExprKind::Not(Box::new(to_boolean(operand))), ty),
+        UnaryOp::Void => {
+            let ty = if operand.ty.is_empty() {
+                TypeSet::EMPTY
+            } else {
+                TypeSet::UNDEFINED
+            };
+            Expr {
+                kind: ExprKind::Sequence(vec![operand, constant(Value::Undefined)]),
+                ty,
+            }
+        }
+        UnaryOp::ToString => match operand.ty.single() {
+            Some(kind) => to_string(operand, kind),
+            None => dynamic(DynamicOp::ToString, vec![operand], ty),
+        },
         UnaryOp::Typeof => match operand.ty.single() {
             Some(kind) => boxed(
                 ExprKind::TypeOf {
@@ -1378,6 +1611,21 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
         BinaryOp::Compare(op) => compare(op, left, right),
         BinaryOp::StrictEq => strict_equals(false, left, right),
         BinaryOp::StrictNe => strict_equals(true, left, right),
+        BinaryOp::LooseEq | BinaryOp::LooseNe => {
+            let negate = op == BinaryOp::LooseNe;
+            // Between values of one kind, `==` is `===`.
+            match (left.ty.single(), right.ty.single()) {
+                (Some(l), Some(r)) if l == r => strict_equals(negate, left, right),
+                _ => {
+                    let ty = types::boolean_result(&[left.ty, right.ty]);
+                    dynamic(DynamicOp::LooseEquals { negate }, vec![left, right], ty)
+                }
+            }
+        }
+        BinaryOp::In => {
+            let ty = types::boolean_result(&[left.ty, right.ty]);
+            dynamic(DynamicOp::In, vec![left, right], ty)
+        }
     }
 }
 
