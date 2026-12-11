@@ -635,7 +635,35 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
-| 8 | Vidéo | `<video>`, décodage, diffusion par morceaux | YouTube |
+| 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
+
+**Plan de l'étape 8, décidé le 11 décembre 2026 : le décodage est confié à
+FFmpeg, lancé comme un programme séparé.** Écrire nos propres démultiplexeurs
+et décodeurs n'est pas réaliste ; c'est la seule exception à « tout écrire
+nous-mêmes », qui vaut pour le moteur JavaScript. Le navigateur envoie les
+morceaux reçus (MP4 fragmenté ou WebM, tels que les fournit Media Source
+Extensions) à un processus `ffmpeg` et reçoit en retour les images
+décodées et l'audio en PCM, par des tubes. Ce choix plutôt que la liaison à
+`libavcodec` :
+
+- isolement : FFmpeg est du C qui lit des fichiers venus du web ; un plantage
+  ou une faille reste dans son processus, que l'on pourra restreindre, comme
+  Chrome et Firefox isolent leurs décodeurs ;
+- invariant 7 conservé : aucun `unsafe` ni FFI dans le workspace ;
+- licence : FFmpeg n'est pas lié au code de Nav, qui reste en MPL-2.0 (voir
+  `docs/licences.md`) ;
+- coût : une vidéo 1080p à 30 images/s fait passer environ 90 Mo/s de
+  YUV 4:2:0 par le tube, supportable ; la liaison directe reste possible si
+  une mesure montre un goulot.
+
+Codecs : seulement ceux sans redevance de brevets, VP9, AV1 et Opus, que
+YouTube sert aux navigateurs qui les annoncent ; H.264, HEVC et AAC sont
+refusés (`MediaSource.isTypeSupported` répond non) tant que la question des
+brevets n'est pas tranchée. Reste à écrire de notre côté : l'API Media
+Source Extensions et `<video>` côté JavaScript, la synchronisation de l'image
+et du son, la sortie audio (une petite dépendance, à choisir), et l'affichage
+des images dans le rendu. Le goulot pour YouTube reste son lecteur, un gros
+programme JavaScript qui demande les étapes 4 à 6 terminées.
 
 La progression se mesurera aussi avec test262, la suite de conformité
 officielle d'ECMAScript, dès que le moteur saura exécuter son harnais.

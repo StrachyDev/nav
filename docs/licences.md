@@ -58,6 +58,22 @@ licences des dépendances utilisées et étudiées pour la suite sont les suivan
 | `anyhow`, `arbitrary`, `gimli`, `hashbrown`, `heck`, `rustc-hash`, `fnv` | MIT OR Apache-2.0 | permissive |
 | Corpus `html5lib-tests` (données de test) | MIT | permissive |
 
+### FFmpeg, prévu pour la vidéo (étape 8)
+
+FFmpeg n'est pas une dépendance du workspace : Nav le lancera comme un
+programme séparé et lui parlera par des tubes, sans lier sa bibliothèque (voir
+`docs/compilation.md`, plan de l'étape 8). Sa licence ne s'étend donc pas au
+code de Nav. Elle compte pour le binaire `ffmpeg` lui-même si Nav le
+distribue :
+
+- compilé par défaut, FFmpeg est sous LGPL-2.1 ou ultérieure : le distribuer
+  oblige à fournir ou proposer son code source, avec les modifications ;
+- les options `--enable-gpl` (par exemple `libx264`) le font passer en GPL,
+  et `--enable-nonfree` le rend non redistribuable : Nav n'en a pas besoin
+  pour décoder, et un binaire distribué avec Nav sera compilé sans elles ;
+- les brevets sont une question distincte de la licence : seuls VP9, AV1 et
+  Opus, sans redevance, seront activés.
+
 Les licences peuvent changer selon les versions. Il faut vérifier les métadonnées
 de la version effectivement verrouillée dans `Cargo.lock`, pas seulement le nom
 du crate.
