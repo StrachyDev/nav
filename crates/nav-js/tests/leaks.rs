@@ -99,3 +99,95 @@ fn thrown_values_are_freed() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }
+
+#[test]
+fn promises_and_their_jobs_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // A promise whose reaction captures the promise, never settled.
+        (
+            "function f() { const p = new Promise(() => {}); p.then(() => p); } f(); 1;",
+            true,
+        ),
+        // The same, settled: the reaction ran and the cycle stays.
+        (
+            "function f() { const p = Promise.resolve(1); p.then(() => p); p.keep = p; } f(); 1;",
+            true,
+        ),
+        // A promise holding its own resolving functions.
+        (
+            "function f() { let r; const p = new Promise((res) => { r = res; }); p.r = r; } f(); 1;",
+            true,
+        ),
+        // A promise fulfilled with an object that holds it.
+        (
+            "function f() { const o = {}; const p = Promise.resolve(o); o.p = p; return p; } f().then((v) => v.p); 1;",
+            true,
+        ),
+        // Never-settled promises with many pending reactions.
+        (
+            "const p = new Promise(() => {}); for (let i = 0; i < 200; i++) { p.then(() => p); p.catch(() => {}); } 1;",
+            true,
+        ),
+        // Combinators, `finally` and thenables over cycles.
+        (
+            "function f() { const a = new Promise(() => {}); a.all = Promise.all([a, a]); a.any = Promise.any([a]); a.fin = a.finally(() => a); } f(); 1;",
+            true,
+        ),
+        (
+            "function f() { const t = { then(r) { t.r = r; r(t.p); } }; t.p = Promise.resolve(t); t.p.catch((e) => e); } f(); 1;",
+            true,
+        ),
+        (
+            "function f() { const w = Promise.withResolvers(); w.promise.w = w; Promise.allSettled([w.promise]).then((v) => v); } f(); 1;",
+            true,
+        ),
+        // Jobs still queued when the top-level code throws.
+        (
+            "function f() { const o = {}; o.o = o; Promise.resolve(o).then((v) => v); queueMicrotask(() => o); } f(); null.x;",
+            false,
+        ),
+        // Jobs still queued when a microtask throws.
+        (
+            "queueMicrotask(() => { throw 1; }); function f() { const o = {}; o.o = o; Promise.resolve(o).then((v) => v); } f();",
+            false,
+        ),
+        // Jobs that queue jobs until the step limit.
+        (
+            "function again() { const o = {}; o.o = o; o.p = Promise.resolve(o).then(again); } again();",
+            false,
+        ),
+        // Rejections never handled, one holding a cycle through its promise.
+        ("Promise.reject(1); 1;", false),
+        (
+            "function f() { const o = {}; o.self = o; o.p = Promise.reject(o); } f();",
+            false,
+        ),
+        // A rejection handled late, after jobs.
+        (
+            "const p = Promise.reject({}); p.keep = p; Promise.resolve().then(() => {}).then(() => { p.catch(() => 1); }); 1;",
+            true,
+        ),
+        // A chaining cycle.
+        (
+            "const p = Promise.resolve().then(() => p); p.catch((e) => e); 1;",
+            true,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}

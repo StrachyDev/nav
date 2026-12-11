@@ -429,6 +429,9 @@ struct Heap {
     /// What `console.log` printed during the run, and its size in bytes.
     output: RefCell<Vec<String>>,
     output_bytes: Cell<usize>,
+    /// The microtask queue and the rejections no handler took yet: roots of
+    /// the run, dropped with the built-ins.
+    microtasks: RefCell<builtins::Microtasks>,
     live: Cell<usize>,
     peak: Cell<usize>,
     allocated: Cell<u64>,
@@ -448,6 +451,7 @@ thread_local! {
             next_thrown: Cell::new(0),
             output: RefCell::new(Vec::new()),
             output_bytes: Cell::new(0),
+            microtasks: RefCell::new(builtins::Microtasks::new()),
             live: Cell::new(0),
             peak: Cell::new(0),
             allocated: Cell::new(0),
@@ -640,6 +644,15 @@ fn drop_builtins() {
     drop(builtins);
     let namespaces = HEAP.with(|heap| std::mem::take(&mut *heap.namespaces.borrow_mut()));
     drop(namespaces);
+    // The jobs a failed run left queued, and the rejections it left.
+    let microtasks = HEAP.with(|heap| std::mem::take(&mut *heap.microtasks.borrow_mut()));
+    drop(microtasks);
+}
+
+/// Runs `task` on the microtask queue of the run. It must not run script
+/// code nor drop values: what it removes is returned and dropped after.
+pub(crate) fn microtasks<T>(task: impl FnOnce(&mut builtins::Microtasks) -> T) -> T {
+    HEAP.with(|heap| task(&mut heap.microtasks.borrow_mut()))
 }
 
 /// Most bytes `console.log` may print in one run.
@@ -1085,6 +1098,32 @@ pub(crate) fn internal_kind(object: &ObjectRef) -> Option<Internal> {
     }
 }
 
+/// Element `index` of the internal state an object keeps in its elements,
+/// `undefined` past the end.
+pub(crate) fn internal_slot(object: &ObjectRef, index: usize) -> JsValue {
+    object
+        .0
+        .borrow()
+        .elements
+        .get(index)
+        .cloned()
+        .unwrap_or(JsValue::Undefined)
+}
+
+/// Replaces element `index` of the internal state of an object, extending
+/// it with `undefined` when it is shorter; the old value drops after the
+/// borrow.
+pub(crate) fn set_internal_slot(object: &ObjectRef, index: usize, value: JsValue) {
+    let previous = {
+        let mut inner = object.0.borrow_mut();
+        if inner.elements.len() <= index {
+            inner.elements.resize(index + 1, JsValue::Undefined);
+        }
+        std::mem::replace(&mut inner.elements[index], value)
+    };
+    drop(previous);
+}
+
 /// Whether `object` was made by an error constructor.
 pub(crate) fn is_error(object: &ObjectRef) -> bool {
     object.class() == Class::Error
@@ -1220,6 +1259,7 @@ fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::NumberConstructor
             | Builtin::BooleanConstructor
             | Builtin::FunctionConstructor
+            | Builtin::PromiseConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
@@ -2658,11 +2698,14 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
     active.push(object.address());
     let (class, properties, elements) = {
         let inner = object.0.borrow();
-        (
-            inner.class,
-            inner.properties.clone(),
-            inner.elements.clone(),
-        )
+        // Only an array's elements are values; other objects keep hidden
+        // state there (a promise's, an error's stack).
+        let elements = if inner.class == Class::Array {
+            inner.elements.clone()
+        } else {
+            Vec::new()
+        };
+        (inner.class, inner.properties.clone(), elements)
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),

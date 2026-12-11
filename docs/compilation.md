@@ -1160,6 +1160,180 @@ attrapent et sortent des blocs par tous les sauts
 identiques à Node.js ; des tests de fuite pour les cycles lancés, attrapés,
 tenus par `finally` ou remplacés. Les bancs ne bougent pas.
 
+### Promesses et microtâches
+
+Première moitié de l'étape 5 : les promesses et leur file de tâches, sur
+lesquelles `async`/`await` viendra s'appuyer (voir l'API interne plus bas).
+
+- `new Promise(exécuteur)` : `new` obligatoire, exécuteur appelé tout de
+  suite avec ses deux fonctions de résolution, qui partagent un drapeau
+  « déjà résolue » ; une exception de l'exécuteur rejette la promesse. Les
+  messages sont ceux de V8 (`Promise constructor cannot be invoked without
+  'new'`, `Promise resolver #<Object> is not a function`), le receveur nommé
+  comme V8 le nomme sans exécuter de code : `#<Object>`, `[object Array]`,
+  le texte source d'une fonction, celui d'une erreur.
+- `then`, `catch` (générique : il appelle le `then` de n'importe quel
+  objet), `finally` avec son passage exact de la valeur ou de la raison (un
+  rappel qui rend une promesse la fait attendre, un rappel qui lève remplace
+  la raison) ; `Promise.resolve`, `reject`, `all`, `allSettled`, `any`,
+  `race`, `withResolvers` et `try` (présent dans Node 24, donc fourni plutôt
+  que laissé à `undefined`) ; `AggregateError`, avec `errors` et le message
+  `All promises were rejected` ; `queueMicrotask`.
+- Ordre des tâches de la norme, celui de V8 : une `PromiseReactionJob` par
+  réaction, dans l'ordre d'inscription ; une `PromiseResolveThenableJob`
+  pour un objet doté d'un `then`, si bien que résoudre avec une promesse
+  coûte deux tâches de plus qu'avec une valeur ; `Promise.resolve(p)` rend
+  `p` quand `p.constructor === Promise` ; se résoudre avec soi-même rejette
+  avec `TypeError: Chaining cycle detected for promise #<Promise>` ; les
+  lectures observables (`then`, `constructor`, `Promise.resolve` dans les
+  combinateurs) passent par l'interprète, accesseurs compris.
+- Les combinateurs parcourent les tableaux, relus à chaque pas comme le fait
+  l'itérateur de tableau, et les chaînes, par point de code. Une valeur que
+  la norme ne sait pas itérer donne la `TypeError` exacte de V8 (`number 5
+  is not iterable (cannot read property Symbol(Symbol.iterator))`), en
+  rejet et non en exception, comme le veut la norme.
+- `console.log` suit Node.js : `Promise { 1 }`, `Promise { <pending> }`,
+  `Promise { <rejected> … }` (une erreur sur plusieurs lignes, indentée),
+  propriétés propres après l'état, `[Promise]` au-delà de la profondeur,
+  préfixe `[Promise: null prototype]` ou nom d'un autre constructeur,
+  `Object [Promise] {}` pour `Promise.prototype`, et `[errors]` caché d'une
+  `AggregateError`. `Object.prototype.toString` donne `[object Promise]`.
+
+Conception :
+
+- une promesse est un objet `Internal::Promise` dont les éléments tiennent
+  l'état, le résultat, des drapeaux (déjà résolue, `[[PromiseIsHandled]]`),
+  la clé de son rejet tant qu'aucun gestionnaire ne l'a pris, puis trois
+  valeurs par réaction (rappel de succès, rappel d'échec, promesse dérivée) :
+  le comptage de références et la passe de cycles voient tout ;
+- les fonctions que la norme crée avec un état caché (fonctions de
+  résolution, rappels de `finally`, fonctions d'élément des combinateurs)
+  sont des fonctions liées, sans nom, sur une fonction intégrée cachée :
+  l'état voyage comme `this` lié, qu'aucun script ne peut atteindre, et les
+  interprètes les appellent comme toute fonction liée, sans changement.
+  Leur `name`, `length`, texte source, `new` et `instanceof` sont ceux de
+  V8 ;
+- la file (`Microtasks`, dans `src/builtins/promise.rs`) vit dans le tas
+  du fil d'exécution, racine abandonnée par `drop_builtins`, avec les
+  raisons des rejets non pris ; une exécution qui échoue ne laisse donc
+  rien derrière elle ;
+- les deux interprètes la vident (`run_jobs`) une fois le code de premier
+  niveau terminé, juste avant `settle` et `end_run` : une ligne chacun.
+  Chaque tâche coûte un pas, si bien qu'une boucle de tâches sans fin, même
+  sans fonction du script (`p = p.then()` répété), finit sur la limite de
+  pas. La valeur de l'exécution reste celle du code de premier niveau.
+
+Fin d'exécution, choisie pour suivre `node` (défaut de Node 24 :
+`--unhandled-rejections=throw`), testable et peu surprenante pour qui lit la
+console d'un navigateur :
+
+1. une exception au premier niveau termine l'exécution ; les tâches en
+   attente ne s'exécutent pas, comme dans `node` ;
+2. une exception qui s'échappe d'un rappel de `queueMicrotask` termine
+   l'exécution aussitôt avec cette erreur : `node` s'arrête là, un
+   navigateur la signalerait puis continuerait, ce que le moteur, qui rend
+   un seul résultat, ne peut pas montrer ;
+3. une fois la file vide, s'il reste des promesses rejetées sans
+   gestionnaire, l'exécution échoue avec la raison de la première rejetée,
+   en `ErrorKind::Uncaught` et décrite comme une exception non rattrapée
+   (`TypeError: …`) : c'est le « Uncaught (in promise) » de la console d'un
+   navigateur. Un gestionnaire ajouté plus tard, mais avant que la file ne
+   se vide, compte, comme dans `node` et les navigateurs, qui ne signalent
+   qu'après le point de contrôle des microtâches.
+
+Piles : V8 ne donne aucun cadre à l'`AggregateError` de `Promise.any`, et
+une erreur que fait une tâche sans fonction du script en cours (le cycle
+d'une promesse résolue avec elle-même par sa propre réaction) n'en a pas
+dans `node` : le moteur fait de même, ce que `console.log` montre entre
+crochets.
+
+Refusé plutôt qu'approché :
+
+- les sous-classes et les constructeurs d'espèce : `Promise.resolve.call(F)`
+  avec un autre constructeur, un `constructor` qui hérite de
+  `Promise[Symbol.species]` ; ils exécuteraient un constructeur du script
+  pour chaque promesse dérivée. Les classes arrivant en parallèle, c'est le
+  point à reprendre ;
+- `queueMicrotask` appelé avec autre chose qu'une fonction, et
+  `new queueMicrotask` : Node.js et les navigateurs ne lèvent pas la même
+  erreur ; le texte source de `queueMicrotask` est celui d'une fonction
+  native, comme dans un navigateur ;
+- itérer autre chose qu'un tableau ou une chaîne (un objet qui hérite d'un
+  tableau, de `String.prototype`, ou d'un futur `Map`) : refusé tant que le
+  moteur n'a pas `Symbol.iterator`. Un objet dont la chaîne ne peut rien
+  rendre itérable lève l'erreur exacte de V8.
+
+Vérification :
+
+- l'oracle `tests/data/gen-promises.js` exécute chaque cas dans un royaume
+  neuf créé avec `vm.createContext(…, { microtaskMode: 'afterEvaluate' })` :
+  le royaume vide sa propre file juste après le script, si bien que chaque
+  ligne écrite par une tâche est capturée. Les rejets non pris remontent au
+  processus principal par son crochet `unhandledRejection`. Un royaume n'a
+  pas de `queueMicrotask` : l'oracle en installe un qui place une tâche dans
+  la file du royaume, au même rang que celui de Node.js, et dont l'exception
+  arrête l'enregistrement. `Error.prepareStackTrace`, dans le royaume, ôte
+  les cadres de Node.js et de l'oracle, qu'un processus `node` n'aurait pas ;
+- 368 cas, surtout d'ordre : journaux entrelacés de chaînes `then`
+  imbriquées, thenables (accesseurs, double résolution, exception après
+  résolution), `finally`, combinateurs, `queueMicrotask` mêlé aux tâches de
+  promesses, rejets traités tard ou jamais, affichages ;
+- 300 graphes de promesses aléatoires dont les rappels écrivent
+  (`tests/data/gen-promise-programs.js`) dans le dépôt, et 15 000 de plus
+  hors du dépôt, comparés avec `nav-js batch` : tous identiques à Node.js ;
+- l'oracle lui-même est vérifié : en mode `check`, le générateur exécute
+  aussi chaque programme dans son propre processus `node`, avec le vrai
+  `queueMicrotask` et la vraie fin d'exécution ; 300 programmes, aucun
+  écart ;
+- mémoire (`tests/leaks.rs`) : promesse dont la réaction capture la
+  promesse, promesses jamais résolues avec des réactions en attente,
+  fonctions de résolution tenues par leur promesse, combinateurs,
+  thenables, tâches en file quand le script lève, quand une microtâche lève
+  ou à la limite de pas, rejets jamais pris : aucun objet vivant après
+  chaque exécution. Retirer l'abandon de la file dans `drop_builtins` fait
+  échouer ces tests.
+
+Défauts trouvés en route, présents avant : `console.log` montrait `[Array]`
+ou `[Object]` pour un tableau ou un objet vide au-delà de la profondeur 2,
+où Node.js montre `[]` et `{}` (quatre des 5 000 premiers programmes
+aléatoires) ; le rendu d'un résultat montrait les éléments internes d'un
+objet qui n'est pas un tableau (la pile d'une erreur lue). Corrigés.
+
+API interne pour `await`, dans `crate::builtins::promise` :
+
+- `new_promise() -> Result<ObjectRef, Error>` : une promesse en attente,
+  celle d'une fonction `async` ;
+- `resolve(invoke, &promise, valeur)` et `reject(&promise, raison)` : ce que
+  font ses propres fonctions de résolution (sans effet une fois résolue ;
+  un thenable est suivi, deux tâches de plus) ;
+- `promise_resolve(invoke, valeur) -> Result<ObjectRef, Error>` :
+  `PromiseResolve(%Promise%, valeur)`, qui lit `constructor` ;
+- `perform_then(&promise, Handler, Handler, Option<&ObjectRef>)` :
+  `PerformPromiseThen`, avec `Handler::Function(valeur)` (une fonction ou
+  rien) ou `Handler::Continuation(id)` ; une continuation est rangée comme
+  un nombre dans la réaction, sans allocation ;
+- `Invoke::resume(&mut self, id, valeur, rejetée) -> Result<JsValue, Error>`,
+  que la tâche appelle pour une continuation ; l'implémentation par défaut
+  rend une erreur interne, chaque interprète la remplacera. Ce qu'elle rend
+  ou lève règle la promesse dérivée, s'il y en a une ;
+- `settled(&objet) -> Option<Settled>` : l'état d'une promesse.
+
+`await v` s'écrit alors `let p = promise_resolve(invoke, v)?;
+perform_then(&p, Handler::Continuation(id), Handler::Continuation(id),
+None)?;` puis la suspension : une tâche pour une promesse native, trois pour
+un thenable, comme V8. Les identifiants restent sous 2^53 ; les cadres
+suspendus que l'interprète garde sont des racines, à abandonner en fin
+d'exécution comme la file.
+
+Mesures release, médiane de 7 exécutions, binaires d'avant et d'après
+lancés en alternance trois fois sur la même machine : les onze charges
+existantes ne bougent pas au-delà du bruit (de −6 % à +3 %, ±2 % le plus
+souvent ; `fib` natif 0,454 → 0,457 ms). Nouvelle charge `promises`
+(10 000 `then` en chaîne, 5 000 promesses construites puis réunies par
+`Promise.all`, environ 20 000 tâches) : 66 ms pour la référence, 67 ms typé,
+70 ms avec le code natif, 70 000 objets alloués, pic 45 027, aucune fuite ;
+V8 la fait en 9,8 ms au premier lancement et 5,8 ms à chaud.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.

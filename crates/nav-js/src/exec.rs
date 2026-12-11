@@ -83,6 +83,8 @@ fn run_values(
         closure: None,
     };
     machine.block(&entry.body, &mut frame)?;
+    // The microtasks the script queued, after its top-level code.
+    builtins::run_jobs(&mut machine)?;
     Ok((machine.completion.to_value(), machine.counters))
 }
 

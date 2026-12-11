@@ -55,6 +55,8 @@ fn run_values(script: &Script, limits: Limits) -> Result<(Value, Counters), Erro
         closure: None,
     };
     machine.block(&entry.body, &mut frame, true)?;
+    // The microtasks the script queued, after its top-level code.
+    builtins::run_jobs(&mut machine)?;
     drop(frame);
     Ok((machine.completion.to_value(), machine.counters))
 }

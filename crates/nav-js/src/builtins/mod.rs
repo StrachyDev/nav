@@ -25,12 +25,15 @@ mod json;
 mod math;
 mod number;
 mod object;
+/// Also the internal API an `await` uses: see `docs/compilation.md`.
+pub(crate) mod promise;
 mod sort;
 mod string;
 
 use std::sync::Arc;
 
 pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
+pub(crate) use promise::{Microtasks, Settled, run_jobs, settled};
 
 use crate::heap::{self, MAX_ARRAY_LENGTH, PropertyKey};
 use crate::value::{self, JsValue};
@@ -228,6 +231,33 @@ builtins! {
     ConsoleWarn => "warn", 0, console;
     ConsoleError => "error", 0, console;
     ConsoleDebug => "debug", 0, console;
+
+    PromiseConstructor => "Promise", 1, promise;
+    PromiseThen => "then", 2, promise;
+    PromiseCatch => "catch", 1, promise;
+    PromiseFinally => "finally", 1, promise;
+    PromiseResolve => "resolve", 1, promise;
+    PromiseReject => "reject", 1, promise;
+    PromiseAll => "all", 1, promise;
+    PromiseAllSettled => "allSettled", 1, promise;
+    PromiseAny => "any", 1, promise;
+    PromiseRace => "race", 1, promise;
+    PromiseWithResolvers => "withResolvers", 0, promise;
+    PromiseTry => "try", 1, promise;
+    QueueMicrotask => "queueMicrotask", 1, promise;
+    // Hidden: the targets of the functions with internal state that
+    // `promise` makes, never reachable by scripts.
+    PromiseResolveFunction => "", 1, promise;
+    PromiseRejectFunction => "", 1, promise;
+    PromiseThenFinally => "", 1, promise;
+    PromiseCatchFinally => "", 1, promise;
+    PromiseValueThunk => "", 0, promise;
+    PromiseThrower => "", 0, promise;
+    PromiseAllResolveElement => "", 1, promise;
+    PromiseAllSettledResolveElement => "", 1, promise;
+    PromiseAllSettledRejectElement => "", 1, promise;
+    PromiseAnyRejectElement => "", 1, promise;
+    AggregateErrorConstructor => "AggregateError", 2, error;
 }
 
 /// The global names the engine provides.
@@ -268,6 +298,11 @@ pub(crate) enum Global {
     ReferenceErrorPrototype,
     EvalErrorPrototype,
     UriErrorPrototype,
+    Promise,
+    PromisePrototype,
+    QueueMicrotask,
+    AggregateError,
+    AggregateErrorPrototype,
 }
 
 impl Global {
@@ -293,6 +328,9 @@ impl Global {
             "ReferenceError" => Self::ReferenceError,
             "EvalError" => Self::EvalError,
             "URIError" => Self::UriError,
+            "Promise" => Self::Promise,
+            "queueMicrotask" => Self::QueueMicrotask,
+            "AggregateError" => Self::AggregateError,
             _ => return None,
         })
     }
@@ -332,6 +370,11 @@ impl Global {
             Self::ReferenceErrorPrototype => "ReferenceError.prototype",
             Self::EvalErrorPrototype => "EvalError.prototype",
             Self::UriErrorPrototype => "URIError.prototype",
+            Self::Promise => "Promise",
+            Self::PromisePrototype => "Promise.prototype",
+            Self::QueueMicrotask => "queueMicrotask",
+            Self::AggregateError => "AggregateError",
+            Self::AggregateErrorPrototype => "AggregateError.prototype",
         }
     }
 
@@ -344,6 +387,7 @@ impl Global {
             Self::NumberPrototype => Builtin::NumberConstructor,
             Self::BooleanPrototype => Builtin::BooleanConstructor,
             Self::FunctionPrototype => Builtin::FunctionConstructor,
+            Self::PromisePrototype => Builtin::PromiseConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -357,6 +401,7 @@ impl Global {
             Builtin::NumberConstructor => Self::NumberPrototype,
             Builtin::BooleanConstructor => Self::BooleanPrototype,
             Builtin::FunctionConstructor => Self::FunctionPrototype,
+            Builtin::PromiseConstructor => Self::PromisePrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -372,6 +417,7 @@ impl Global {
                 | Self::NumberPrototype
                 | Self::BooleanPrototype
                 | Self::FunctionPrototype
+                | Self::PromisePrototype
         ) || ErrorType::of_prototype(self).is_some()
     }
 
@@ -401,6 +447,9 @@ impl Global {
             Self::ReferenceError => Builtin::ReferenceErrorConstructor,
             Self::EvalError => Builtin::EvalErrorConstructor,
             Self::UriError => Builtin::UriErrorConstructor,
+            Self::Promise => Builtin::PromiseConstructor,
+            Self::QueueMicrotask => Builtin::QueueMicrotask,
+            Self::AggregateError => Builtin::AggregateErrorConstructor,
             _ => return None,
         })
     }
@@ -415,6 +464,8 @@ impl Global {
             Self::NumberPrototype => "Number",
             Self::BooleanPrototype => "Boolean",
             Self::FunctionPrototype => "Function",
+            // `Promise.prototype[Symbol.toStringTag]`.
+            Self::PromisePrototype => "Promise",
             other if ErrorType::of_prototype(other).is_some() => "Object",
             other => other.name(),
         }
@@ -462,6 +513,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
             "toString" => Builtin::FunctionToString,
             _ => return None,
         })),
+        Global::PromisePrototype => promise::method(name).map(Member::Function),
         other => match ErrorType::of_prototype(other) {
             Some(kind) => error::prototype_member(kind, name),
             None => None,
@@ -535,6 +587,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::ArrayConstructor => array::static_member(name),
         Builtin::StringConstructor => string::static_member(name),
         Builtin::NumberConstructor => number::static_member(name),
+        Builtin::PromiseConstructor => promise::static_member(name).map(Member::Function),
         _ => None,
     }
 }
@@ -587,6 +640,19 @@ pub(crate) trait Invoke {
 
     /// Leaves a level entered with [`Invoke::nest`].
     fn unnest(&mut self);
+
+    /// Resumes the internal continuation `id` that a promise reaction
+    /// registered with [`Handler::Continuation`] (an `await`), with the
+    /// value or the reason its promise settled with; returns what a
+    /// handler function would. Interpreters that register none keep this
+    /// default.
+    fn resume(&mut self, id: u64, value: JsValue, rejected: bool) -> Result<JsValue, Error> {
+        let _ = (id, value, rejected);
+        Err(Error::new(
+            ErrorKind::Internal,
+            "a promise reaction resumed a continuation that does not exist",
+        ))
+    }
 }
 
 /// Bytes or elements of work for one step of the limit.
@@ -710,6 +776,9 @@ pub(crate) fn construct(
         }
         other if ErrorType::of_constructor(other).is_some() => {
             call(other, invoke, JsValue::Undefined, args, text)
+        }
+        Builtin::PromiseConstructor | Builtin::QueueMicrotask => {
+            promise::construct(builtin, invoke, args, text)
         }
         _ => Err(type_error(format!("{text} is not a constructor"))),
     }

@@ -84,7 +84,6 @@ const PROTECTED: &[&str] = &["undefined", "NaN", "Infinity", "eval", "arguments"
 /// using one is unsupported, even in `typeof`, so that feature detection
 /// never silently takes the wrong branch.
 pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
-    "AggregateError",
     "ArrayBuffer",
     "Atomics",
     "BigInt",
@@ -102,7 +101,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "Int8Array",
     "Intl",
     "Map",
-    "Promise",
     "Proxy",
     "RangeError",
     "ReferenceError",
@@ -156,7 +154,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "postMessage",
     "process",
     "prompt",
-    "queueMicrotask",
     "requestAnimationFrame",
     "require",
     "screen",

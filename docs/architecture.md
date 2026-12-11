@@ -317,9 +317,11 @@ l'autorise, pour exécuter le code machine généré par Cranelift.
   passe de cycles ; sémantique des propriétés d'ECMAScript pour les objets
   ordinaires, les tableaux et les fonctions ;
 - `builtins` : fonctions intégrées et objets globaux (`Math`, `JSON`,
-  `console`, `Object`, `Array`, `String`, `Number`…), un sous-module par
-  domaine ; les méthodes héritées sont trouvées par nom plutôt que rangées
-  dans des prototypes, et le tri est le TimSort de V8 porté pas à pas ;
+  `console`, `Object`, `Array`, `String`, `Number`, `Promise`…), un
+  sous-module par domaine ; les méthodes héritées sont trouvées par nom
+  plutôt que rangées dans des prototypes, et le tri est le TimSort de V8
+  porté pas à pas. `promise` tient aussi la file des microtâches, racine du
+  tas, que les deux interprètes vident après le code de premier niveau ;
 - `native` : code machine Cranelift pour les spécialisations dont toutes les
   valeurs sont des nombres, des booléens, `undefined` ou `null` ; les autres
   restent interprétées ;
