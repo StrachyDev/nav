@@ -195,8 +195,8 @@ variable (`Arc::make_mut` aplatissait le delta). Avec des milliers de variables
 La surcharge crée désormais une nouvelle couche au lieu de copier la table
 parente.
 
-Mesures release sur la machine de développement (11 décembre 2026), CLI avec
-layout réutilisé au viewport par défaut :
+Mesures release sur la machine de développement (11 décembre 2026), avant M0,
+CLI avec layout réutilisé au viewport par défaut :
 
 | Page | `load` | `layout` | `render` | Pic RSS | Mur |
 | --- | --- | --- | --- | --- | --- |
@@ -224,7 +224,41 @@ alors que `Page` venait déjà de calculer les styles pour ce viewport. Les deux
 arbres coexistaient : `chatprime` atteignait ~176 Mo et la durée `layout`
 incluait la seconde cascade (8,7-10,2 s). La CLI réutilise désormais
 `page.styles()` quand `--width` vaut 800 (le défaut) ; un second arbre n'est
-payé que pour un autre viewport. Après correction : ~132 Mo et ~1,17 s.
+payé que pour un autre viewport. Après correction : ~132 Mo et ~1,17 s
+(avant M0 ; voir la section suivante).
+
+### M0 : AST libéré et styles denses
+
+M0a supprime l'AST CSS de la `Page` après la cascade ; M0b remplace la
+`HashMap<NodeId, ComputedStyle>` par un `Vec` dense. Une sonde temporaire
+(`Page::load` puis `layout(800.0)`, RSS courant lu dans `/proc/self/statm`)
+donne, en release au viewport 800x600 :
+
+| Étape | Avant M0 | M0a | M0a + M0b |
+| --- | ---: | ---: | ---: |
+| `chatprime`, après `load` | 105-106 Mo | 105 Mo | 88-95 Mo |
+| `chatprime`, après layout | 128-129 Mo | 129 Mo | 105-112 Mo |
+| `youtube`, après `load` | 140 Mo | 140 Mo | 129-131 Mo |
+| `youtube`, après layout | 147-148 Mo | 147 Mo | 140-142 Mo |
+
+M0a ne baisse pas le RSS courant par défaut, alors qu'il libère l'AST : glibc
+garde les pages libres et les réutilise pour le layout, et le pic est déjà
+atteint avant la libération. Avec `MALLOC_TRIM_THRESHOLD_=0`, qui force le
+retour des pages libres au système, `youtube` passe de 140 à 110 Mo après
+`load` et de 147 à 117 Mo après layout ; `chatprime` passe de 105 à 100 Mo
+puis de 129 à 117 Mo. Le gain est donc réel, mais masqué par l'allocateur et
+par le pic. Sur la CLI complète, M0a seul laisse d'ailleurs le pic inchangé
+(~132 Mo pour `chatprime`, ~150 Mo pour `youtube`) : le pic avait déjà eu lieu.
+
+M0b baisse le RSS sans trim, parce qu'il supprime des allocations au lieu de
+libérer après coup : ~10-17 Mo après `load`, ~18-24 Mo après layout.
+
+Sur la CLI complète (`--out`, qui ajoute display list et rendu), le pic reste
+plus haut que ces chiffres : ~115-122 Mo pour `chatprime` et ~146-148 Mo pour
+`youtube` sans trim, contre ~132 Mo et ~153 Mo avant M0. Avec
+`MALLOC_TRIM_THRESHOLD_=0`, on mesure ~113 Mo et ~120 Mo. La variance de
+`chatprime` (115-122 Mo) vient de l'allocateur et de l'ordre des allocations ;
+c'est le pic du rendu, pas le seul `StyleTree`, qui domine désormais.
 
 Le temps de `load` de la page extrême reste dominé par le matching des
 sélecteurs et la cascade sur 23 feuilles CSS.

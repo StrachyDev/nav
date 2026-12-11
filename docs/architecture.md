@@ -245,7 +245,8 @@ Responsabilité actuelle :
 - index des règles par id, classe, type ou sélecteur universel du composé le
   plus à droite, afin de ne tester que les règles candidates pour chaque
   élément ;
-- `StyleTree` indexé par `NodeId`, avec héritage des propriétés héritées.
+- `StyleTree` en `Vec` dense indexé par `NodeId`, avec héritage des propriétés
+  héritées.
 
 `cssparser` fournit uniquement la couche lexicale et syntaxique. La cascade,
 les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
@@ -695,7 +696,8 @@ d'être introduits.
 
 ```rust
 pub struct StyleTree {
-    styles: HashMap<NodeId, ComputedStyle>,
+    // Un style par emplacement de l'arène, indexé par `NodeId::index`.
+    styles: Vec<ComputedStyle>,
 }
 
 pub struct ComputedStyle {
@@ -713,8 +715,16 @@ pub struct ComputedStyle {
 
 Le style est une couche séparée. Cette séparation permet de recalculer ou
 d'invalider le style sans modifier la structure du DOM. Le `StyleTree` est
-calculé une fois par `Page::load` et indexé par `NodeId` ; il contient une
-entrée pour chaque nœud, y compris les nœuds texte.
+calculé une fois par `Page::load` et stocké dans un `Vec` dense indexé par
+l'emplacement du nœud dans l'arène ; il contient une entrée pour chaque nœud,
+y compris les nœuds texte. Le `Vec` évite les seaux et le hachage d'une
+`HashMap`.
+
+`Page` ne conserve pas l'AST CSS après la cascade : seules les sources brutes
+des feuilles auteur sont gardées. `Page::stylesheet_count()` donne leur nombre
+et `Page::styles_for_viewport(width)` reparse ces sources pour calculer les
+styles d'un autre viewport. C'est une étape temporaire avant l'IR compact
+décrit dans [`compilation.md`](compilation.md).
 
 Le calcul applique, dans l'ordre : la feuille par défaut du navigateur, les
 feuilles auteur des éléments `<style>`, puis l'attribut `style` de l'élément.

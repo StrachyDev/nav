@@ -60,14 +60,14 @@ Mesures release, viewport 800×600, 11 décembre 2026. Détails et commandes dan
 
 Constats qui motivent le plan :
 
-1. **La `HashMap<NodeId, ComputedStyle>` coûte plus cher que les styles.**
-   18 633 × 808 o = 15,1 Mo, mais 32 768 seaux × 816 o ≈ 26 Mo. Un `Vec` dense
-   indexé par `NodeId` donne 15 Mo et supprime le hachage.
+1. **La `HashMap<NodeId, ComputedStyle>` coûtait plus cher que les styles.**
+   18 633 × 808 o = 15,1 Mo, mais 32 768 seaux × 816 o ≈ 26 Mo. Le `Vec` dense
+   indexé par `NodeId`, introduit en M0b, supprime les seaux et le hachage.
 2. **`LayoutBox` duplique le style.** 808 o sur 936 o par boîte, soit ~14,5 Mo
    pour 18 000 boîtes. Un `StyleId` de 4 o suffit.
-3. **L'AST CSS reste vivant après la cascade.** `Page` garde `stylesheets` et
-   `styles` ; l'AST ne sert plus au rendu mais pèse ~31 Mo sur `chatprime` et
-   ~57 Mo sur `youtube`.
+3. **L'AST CSS restait vivant après la cascade.** `Page` gardait `stylesheets`
+   et `styles` ; l'AST ne servait plus au rendu mais pesait ~31 Mo sur
+   `chatprime` et ~57 Mo sur `youtube`. M0a ne le garde plus.
 4. **Les polices sont le plus gros coût fixe.** Une page blanche coûte ~39 Mo
    après `Page::load`, contre ~23 Mo avant l'embarquement des quatre faces.
 5. **Le DOM n'est pas le problème principal.** 281 o/nœud effectifs, contre
@@ -76,7 +76,10 @@ Constats qui motivent le plan :
 Nuance de mesure : libérer de la mémoire ne fait pas toujours baisser le RSS,
 car glibc retient souvent les pages. Il faut `malloc_trim(0)` ou un allocateur
 qui rend la mémoire pour mesurer la mémoire vive réelle. En production, la
-mémoire libérée est au moins réutilisée.
+mémoire libérée est au moins réutilisée. De plus, le pic RSS est un maximum :
+libérer l'AST après la cascade ne peut pas faire baisser un pic déjà atteint.
+Le vrai levier est de réduire les allocations à la source, comme le fait le
+`Vec` dense.
 
 ## 4. Architecture cible
 
@@ -202,7 +205,7 @@ règles « froides » pour les réactiver si une classe inconnue apparaît.
 
 | Étape | Objectif | Livrable | Critère d'acceptation |
 | --- | --- | --- | --- |
-| **M0** | Ne plus garder l'AST après la cascade | sources CSS brutes conservées, `styles_for_viewport` reparse à la demande | mémoire en baisse, tests verts |
+| **M0** | Ne plus garder l'AST et densifier les styles | sources CSS brutes conservées, `StyleTree` en `Vec`, `styles_for_viewport` reparse à la demande | mémoire en baisse, tests verts |
 | **M1** | IR CSS compact | `StyleProgram` + index, utilisé par la cascade | matching plus rapide, mémoire en baisse |
 | **M2** | Snapshot de page | `nav-cache`, clé de contenu, chargement chaud | `chatprime` chaud < ~0,5 s, pixels identiques |
 | **M3** | Invalidation par ressource | empreintes HTML/CSS/images, recompilation ciblée | une modification locale ne recompile que le nécessaire |
@@ -210,7 +213,9 @@ règles « froides » pour les réactiver si une classe inconnue apparaît.
 | **M5** | Préparation JS | DOM mutable, API d'édition CSS, flush de styles | mutations sans reparse global |
 | **M6** | JS | parsing, inférence, monomorphisation | plus tard, projet de recherche |
 
-### M0 — jeter l'AST, garder la source
+### M0 — jeter l'AST, densifier les styles
+
+**M0a — jeter l'AST.**
 
 - `Page` garde `Vec<String>` (CSS brut) au lieu de `Vec<StyleSheet>`.
 - Le parsing initial reste parallèle : les feuilles sont parsées une fois pour
@@ -221,8 +226,19 @@ règles « froides » pour les réactiver si une classe inconnue apparaît.
 - Le CLI réutilise `page.styles()` au viewport par défaut et appelle
   `styles_for_viewport` sinon.
 
+**M0b — `StyleTree` en `Vec` dense.**
+
+- `StyleTree` stocke `Vec<ComputedStyle>` indexé par `NodeId::index()` au lieu
+  d'une `HashMap<NodeId, ComputedStyle>`.
+- `Document::node_count()` et `NodeId::index()` exposent l'emplacement dans
+  l'arène ; les slots restent valides pour les nœuds détachés.
+- `StyleTree::get()` reste l'API publique ; le layout et la peinture ne voient
+  pas le changement.
+
 Cette étape ne verrouille rien : la source est conservée, donc l'IR peut être
-construit ensuite. Elle prouve le gain mémoire immédiatement.
+construit ensuite. Le `Vec` réduit immédiatement la mémoire et prépare les
+slots vides dont auront besoin les mutations du DOM. Les mesures sont dans
+[`profiling.md`](profiling.md).
 
 ### M1 — IR CSS compact
 
@@ -256,8 +272,9 @@ construit ensuite. Elle prouve le gain mémoire immédiatement.
 
 | Date | Commit | Étape | Changement | Mesure |
 | --- | --- | --- | --- | --- |
-| 2026-12-11 | à venir | — | Création du document | — |
-| 2026-12-11 | à venir | M0 | Sources CSS brutes, AST libéré | à mesurer |
+| 2026-12-11 | `5e5d9ae` | — | Création du document | — |
+| 2026-12-11 | `0c35a01` | M0a | Sources CSS brutes, AST libéré | sans trim le RSS courant ne bouge pas ; avec trim `youtube` 140→110 Mo |
+| 2026-12-11 | `754cf4d` | M0b | `StyleTree` en `Vec` dense | load `chatprime` 105→88-95 Mo, `youtube` 140→129-131 Mo ; layout 129→105-112 Mo, 147→140-142 Mo |
 
 ## 8. Questions ouvertes
 
