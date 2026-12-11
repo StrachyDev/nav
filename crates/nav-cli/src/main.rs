@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use nav_engine::{
     Canvas, Color, DEFAULT_VIEWPORT_WIDTH, LayoutTree, NodeData, NodeId, Page, PageLoader,
-    ScrollSnapType, StyleTree, Url,
+    ScrollSnapType, Url,
 };
 
 mod layout;
@@ -95,7 +95,7 @@ fn main() -> ExitCode {
             println!("loaded {} bytes from {origin}", page.source().text().len());
             println!("quirks: {}", page.quirks_mode());
             println!("parse errors: {}", page.parse_errors().len());
-            println!("stylesheets: {}", page.stylesheets().len());
+            println!("stylesheets: {}", page.stylesheet_count());
             print!("{}", tree::dump(page.document()));
             print!("{}", styles::dump(page.document(), page.styles()));
 
@@ -106,11 +106,7 @@ fn main() -> ExitCode {
             let styles = if viewport_width == DEFAULT_VIEWPORT_WIDTH {
                 page.styles()
             } else {
-                viewport_styles = StyleTree::compute_with_viewport(
-                    page.document(),
-                    page.stylesheets(),
-                    viewport_width,
-                );
+                viewport_styles = page.styles_for_viewport(viewport_width);
                 &viewport_styles
             };
             let layout = LayoutTree::build_with_viewport_and_images_and_text(

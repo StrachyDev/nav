@@ -61,7 +61,7 @@ fn loads_a_file_url_with_its_stylesheets_and_images() {
         .load(&file_url(&page_path).expect("file URL"))
         .expect("load page");
 
-    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.stylesheet_count(), 1);
     assert_eq!(page.images().len(), 2);
     let paragraph = find_element(page.document(), page.document().root(), "p").expect("p");
     assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
@@ -226,7 +226,7 @@ fn offline_loaders_skip_network_subresources() {
         Url::parse("https://example.com/").expect("URL"),
         "<link rel=stylesheet href=\"/site.css\"><img src=\"/a.png\"><p>still here</p>",
     );
-    assert!(page.stylesheets().is_empty());
+    assert_eq!(page.stylesheet_count(), 0);
     assert!(page.images().is_empty());
 }
 

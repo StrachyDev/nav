@@ -100,7 +100,7 @@ fn computes_styles_from_the_document() {
     let html = find_element(document, document.root(), "html").expect("html");
     let paragraph = find_element(document, html, "p").expect("p");
 
-    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.stylesheet_count(), 1);
     assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
     assert_eq!(
         page.style(paragraph).expect("style").display,
@@ -135,7 +135,7 @@ fn applies_user_agent_defaults_without_author_css() {
     let div = find_element(document, document.root(), "div").expect("div");
     let span = find_element(document, div, "span").expect("span");
 
-    assert!(page.stylesheets().is_empty());
+    assert_eq!(page.stylesheet_count(), 0);
     assert_eq!(page.style(div).expect("style").display, Display::Block);
     assert_eq!(page.style(span).expect("style").display, Display::Inline);
 }
@@ -185,7 +185,7 @@ fn loads_linked_stylesheets_relative_to_the_page() {
     let html = find_element(document, document.root(), "html").expect("html");
     let paragraph = find_element(document, html, "p").expect("p");
 
-    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.stylesheet_count(), 1);
     assert_eq!(
         page.style(paragraph).expect("style").color,
         Color::rgb(1, 2, 3)
@@ -213,8 +213,39 @@ fn keeps_author_stylesheet_order_between_style_and_link() {
     let html = find_element(document, document.root(), "html").expect("html");
     let paragraph = find_element(document, html, "p").expect("p");
 
-    assert_eq!(page.stylesheets().len(), 3);
+    assert_eq!(page.stylesheet_count(), 3);
     assert_eq!(page.style(paragraph).expect("style").color, Color::BLUE);
+}
+
+#[test]
+fn restyles_for_another_viewport() {
+    let directory = test_dir("page-restyle-viewport");
+    let path = directory.join("media.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <style>@media (min-width: 600px) { p { color: rgb(1, 2, 3); } }</style>\
+         </head><body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    // `Page::load` computes the default viewport, where the media query matches.
+    assert_eq!(
+        page.style(paragraph).expect("default style").color,
+        Color::rgb(1, 2, 3)
+    );
+
+    // The parsed sheets are gone, but the raw sources are kept for a restyle.
+    let narrow = page.styles_for_viewport(400.0);
+    assert_eq!(
+        narrow.get(paragraph).expect("narrow style").color,
+        Color::BLACK
+    );
 }
 
 #[test]
@@ -236,7 +267,7 @@ fn skips_missing_and_remote_stylesheets() {
     let html = find_element(document, document.root(), "html").expect("html");
     let paragraph = find_element(document, html, "p").expect("p");
 
-    assert_eq!(page.stylesheets().len(), 1);
+    assert_eq!(page.stylesheet_count(), 1);
     assert_eq!(page.style(paragraph).expect("style").color, Color::RED);
 }
 
