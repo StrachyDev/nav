@@ -2744,3 +2744,48 @@ fn reuses_a_style_program_across_viewports() {
     let narrow = StyleTree::compute_with_program(&document, &program, 400.0);
     assert_eq!(style(&narrow, paragraph).color, Color::BLUE);
 }
+
+#[test]
+fn deduplicates_equal_computed_styles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let first = element(&mut document, body, "div", &[("class", "card")]);
+    let second = element(&mut document, body, "div", &[("class", "card")]);
+    let span = element(&mut document, body, "span", &[("class", "card")]);
+
+    let tree = StyleTree::compute(
+        &document,
+        &[StyleSheet::parse("div { color: red; height: 10px; }")],
+    );
+
+    assert!(std::ptr::eq(style(&tree, first), style(&tree, second)));
+    assert!(!std::ptr::eq(style(&tree, first), style(&tree, span)));
+    assert!(tree.unique_style_count() < document.node_count());
+}
+
+#[test]
+fn custom_properties_take_part_in_style_deduplication() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let first = element(&mut document, body, "div", &[("class", "one")]);
+    let second = element(&mut document, body, "div", &[("class", "two")]);
+    let first_child = element(&mut document, first, "p", &[]);
+    let second_child = element(&mut document, second, "p", &[]);
+
+    let tree = StyleTree::compute(
+        &document,
+        &[StyleSheet::parse(
+            "div { --accent: red; } \
+             .two { --accent: blue; } \
+             p { color: var(--accent); }",
+        )],
+    );
+
+    // The two divs have the same visual fields but different custom-property
+    // tables; sharing them would make the children inherit the wrong variable.
+    assert!(!std::ptr::eq(style(&tree, first), style(&tree, second)));
+    assert_eq!(style(&tree, first_child).color, Color::RED);
+    assert_eq!(style(&tree, second_child).color, Color::BLUE);
+}

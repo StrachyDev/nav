@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// An RGBA color with 8-bit channels.
@@ -854,10 +855,23 @@ pub(crate) fn apply_math(op: MathOp, values: &[f32]) -> f32 {
 /// memory use by the number of nodes. A local override pushes a new layer whose
 /// parent is the inherited table, so overriding one variable stays cheap even
 /// when the parent defines thousands of them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CustomProperties {
-    parent: Option<Arc<Self>>,
+    // Local overrides are usually tiny. They come first so equality can reject
+    // differing maps before walking the inherited chain.
     own: HashMap<Arc<str>, Arc<str>>,
+    parent: Option<Arc<Self>>,
+    /// Order-independent hash of the own entries and the parent hash.
+    ///
+    /// It gives style interning a constant-time discriminator instead of
+    /// comparing potentially thousands of inherited variables per element.
+    hash: u64,
+}
+
+impl PartialEq for CustomProperties {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.own == other.own && self.parent == other.parent
+    }
 }
 
 impl CustomProperties {
@@ -869,7 +883,65 @@ impl CustomProperties {
     }
 
     fn insert(&mut self, name: Arc<str>, value: Arc<str>) {
+        if let Some(old) = self.own.get(&name) {
+            self.hash ^= hash_entry(&name, old);
+        }
+        self.hash ^= hash_entry(&name, &value);
         self.own.insert(name, value);
+    }
+}
+
+fn hash_entry(name: &str, value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A shared, interned custom-property table.
+///
+/// The pointer fast path matters for style deduplication: sibling elements that
+/// inherit the same table compare in constant time instead of re-walking every
+/// variable.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CustomPropertySet(Arc<CustomProperties>);
+
+impl PartialEq for CustomPropertySet {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl CustomPropertySet {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name)
+    }
+
+    fn get_mut(&mut self) -> Option<&mut CustomProperties> {
+        Arc::get_mut(&mut self.0)
+    }
+
+    /// Pushes a one-entry layer over the current table.
+    fn layer(&self, name: Arc<str>, value: Arc<str>) -> Self {
+        let hash = self.0.hash ^ hash_entry(&name, &value);
+        Self(Arc::new(CustomProperties {
+            own: HashMap::from([(name, value)]),
+            parent: Some(Arc::clone(&self.0)),
+            hash,
+        }))
+    }
+
+    /// Returns the table's cached content hash.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.0.hash
+    }
+}
+
+impl std::ops::Deref for CustomPropertySet {
+    type Target = CustomProperties;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -950,7 +1022,7 @@ pub struct ComputedStyle {
     pub order: i32,
     /// Whether this element has `::before` or `::after` pseudo-element rules.
     pub pseudo_element: bool,
-    pub(crate) custom_properties: Arc<CustomProperties>,
+    pub(crate) custom_properties: CustomPropertySet,
 }
 
 impl ComputedStyle {
@@ -1026,7 +1098,7 @@ impl ComputedStyle {
             align_self: AlignSelf::Auto,
             order: 0,
             pseudo_element: false,
-            custom_properties: Arc::new(CustomProperties::default()),
+            custom_properties: CustomPropertySet::default(),
         }
     }
 
@@ -1102,7 +1174,7 @@ impl ComputedStyle {
             align_self: AlignSelf::Auto,
             order: 0,
             pseudo_element: false,
-            custom_properties: Arc::clone(&parent.custom_properties),
+            custom_properties: parent.custom_properties.clone(),
         }
     }
 
@@ -1308,17 +1380,13 @@ impl ComputedStyle {
                     // the whole inherited table: `--tw-*`-style stylesheets can
                     // define thousands of variables on the root, and copying
                     // them into every element that overrides one is costly.
-                    if let Some(props) = Arc::get_mut(&mut self.custom_properties) {
+                    if let Some(props) = self.custom_properties.get_mut() {
                         props.insert(Arc::clone(&custom.name), Arc::clone(&custom.value));
                     } else {
-                        let parent = Arc::clone(&self.custom_properties);
-                        self.custom_properties = Arc::new(CustomProperties {
-                            parent: Some(parent),
-                            own: HashMap::from([(
-                                Arc::clone(&custom.name),
-                                Arc::clone(&custom.value),
-                            )]),
-                        });
+                        let layered = self
+                            .custom_properties
+                            .layer(Arc::clone(&custom.name), Arc::clone(&custom.value));
+                        self.custom_properties = layered;
                     }
                 }
             }
