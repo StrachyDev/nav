@@ -1160,6 +1160,177 @@ attrapent et sortent des blocs par tous les sauts
 identiques à Node.js ; des tests de fuite pour les cycles lancés, attrapés,
 tenus par `finally` ou remplacés. Les bancs ne bougent pas.
 
+### Map et Set
+
+Ajouté :
+
+- `Map` et `Set`, à appeler avec `new` (sinon `Constructor Map requires
+  'new'`), sans argument, avec `undefined`, `null` ou un des itérables du
+  moteur : tableau (relu à chaque pas comme le fait son itérateur, longueur
+  comprise), chaîne (par points de code), map ou set. Une entrée de `Map`
+  qui n'est pas un objet lève `Iterator value x is not an entry object` ;
+  ses clés `0` et `1` passent par la lecture ordinaire, accesseurs compris.
+  Toute autre valeur lève le message de V8 (`object is not iterable (cannot
+  read property Symbol(Symbol.iterator))`, `number 5 is not iterable…`) :
+  les scripts ne pouvant pas encore définir `Symbol.iterator`, il est exact ;
+- `get`, `set` (qui rend la map, pour enchaîner), `add`, `has`, `delete`,
+  `clear`, l'accesseur `size` des prototypes (l'affecter échoue en silence,
+  ou lève en mode strict, comme pour tout accesseur sans `set`),
+  `forEach(callback, thisArg)`, `Map.groupBy`, et les méthodes ES2025 des
+  ensembles (`union`, `intersection`, `difference`, `symmetricDifference`,
+  `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`) quand l'argument est une
+  vraie map ou un vrai set. Elles suivent la spécification pas à pas : le
+  côté parcouru, donc l'ordre du résultat, dépend des tailles, et les
+  erreurs de `GetSetRecord` (`argument must be an object`, `The .size
+  property is NaN`, `'-1' is an invalid size`, `string "has" is not a
+  function`) sont celles de V8 pour tout argument ;
+- clés comparées par SameValueZero (NaN égale NaN, la clé `-0` rangée comme
+  `+0`, une valeur `-0` gardée telle quelle), ordre d'insertion ; une clé
+  redéfinie garde sa place, supprimée puis remise elle passe à la fin ;
+- `forEach` vivant comme dans V8 : les entrées ajoutées pendant la boucle
+  sont visitées, les supprimées sautées, `clear` termine la boucle sauf si
+  des entrées arrivent ensuite, appels imbriqués sur la même map compris ;
+- une méthode appelée sur un autre receveur lève `Method
+  Map.prototype.get called on incompatible receiver #<Object>` (`Method get
+  Map.prototype.size…` pour l'accesseur), le receveur décrit comme V8 le
+  fait sans effet de bord (`NoSideEffectsToString` : `#<Constructeur>`,
+  `[object Array]`, source d'une fonction, texte d'une erreur…). Le même
+  texte sert maintenant aux messages d'écriture et de suppression visant une
+  map (`Cannot set property size of #<Map> which has only a getter`) ;
+- `console.log` comme Node 24, d'après `formatMap`, `formatSet` et
+  `getPrefix` de `util.inspect` : `Map(2) { 'a' => 1, 'b' => { x: 1 } }`,
+  `Set(0) {}`, cent entrées au plus, propriétés propres après les entrées,
+  `[Map]` au-delà de la profondeur (mais `Map(0) {}` vide), `<ref *1>` et
+  `[Circular *1]`, coupure à 80 colonnes, vérifiée caractère par caractère
+  autour de la limite, au premier niveau, imbriquée et avec `<ref *1>` ;
+  `Object [Map] {}` pour le prototype. `String(map)` et
+  `Object.prototype.toString` donnent `[object Map]`, `JSON.stringify(map)`
+  `{}` ;
+- le rendu du résultat d'un script ne montre les éléments internes que
+  d'un tableau : une map rendue ne montre que ses propriétés, comme le fait
+  Node, et une erreur dont la pile a été lue ne montre plus sa pile.
+
+Refusé plutôt qu'approché :
+
+- ce qui demande des itérateurs, prévus pour une étape suivante : `keys()`,
+  `values()` et `entries()` (ce sont des fonctions, comme dans V8, mais
+  leur appel est refusé), `for…of` et l'étalement (déjà refusés par le
+  parseur), `Array.from` d'une map ou d'un set (qui donnait jusqu'ici un
+  tableau vide, en lisant `length`), et les méthodes des ensembles avec un
+  objet « set-like » qui n'est ni une map ni un set, ou dont `has` et
+  `keys` ne sont pas les siens : il faudrait appeler son itérateur `keys` ;
+- changer le prototype d'une map ou d'un set, ou faire hériter un autre
+  objet de `Map.prototype`, `Set.prototype` ou d'une map
+  (`Object.create(Map.prototype)`, `F.prototype = Set.prototype`) : le tag
+  de `Object.prototype.toString` vient de `Symbol.toStringTag`, que le
+  moteur n'a pas encore, et serait faux. Les classes qui héritent de `Map`
+  tombent aussi sous ce refus tant que leur construction n'est pas écrite ;
+- `console.log('%s', map)` et `'%j'` : Node inspecte avec une profondeur
+  nulle pour `%s` et passe par JSON pour `%j`, ce que le formateur ne fait
+  pas encore, pour aucun objet ;
+- `WeakMap`, `WeakSet` et `WeakRef` restent des globales refusées.
+
+Où vivent les entrées et l'index :
+
+- les entrées sont dans les `elements` de l'objet (`Class::Internal`), une
+  clé et une valeur par entrée pour une map, une clé pour un set : le
+  comptage de références et la passe de cycles les voient comme toute
+  valeur, si bien qu'une map qui se contient, ou dont une valeur tient la
+  map par sa clé, est récupérée. Une entrée supprimée laisse une pierre
+  tombale dont les valeurs deviennent `undefined`, ce qui libère aussitôt
+  ce qu'elles tenaient ;
+- l'index de hachage (`KeyIndex`, dans `src/builtins/collection.rs`) est un
+  nouveau champ `index: Option<Box<KeyIndex>>` de `JsObject`, `None` sauf
+  pour une map ou un set. Il associe chaque clé à la place de son entrée :
+  un nombre par ses bits une fois `-0` et NaN rendus canoniques, une chaîne
+  par son contenu, un objet par son adresse. Il garde aussi l'état des
+  places (entrée ou pierre tombale) et la position des parcours en cours.
+  Il ne contient aucune `JsValue` : la passe de cycles n'a rien à y voir.
+  L'adresse d'une clé objet est retirée de l'index au moment même où son
+  entrée est supprimée, tant que l'entrée tient encore l'objet : une
+  adresse réutilisée ne peut donc pas y être confondue ;
+- un champ plutôt qu'une table à part indexée par l'identité de l'objet :
+  un objet libéré par la liste de travail sort de son `Rc` (`into_inner`)
+  avant d'être détruit, son adresse change, et une table à part ne saurait
+  plus quelle entrée retirer ; garder un `Weak` dans la table empêcherait la
+  réutilisation de l'adresse mais garderait l'index d'une map morte jusqu'à
+  un nettoyage ultérieur, ce qui n'est plus une libération déterministe. Le
+  champ, lui, est libéré avec l'objet par tous les chemins (destruction
+  ordinaire, liste de travail, passe de cycles) sans code de plus ;
+- coût : 8 octets par objet. Mesuré seul avant le reste, en alternant
+  trois fois le binaire sans champ et celui avec (médiane de 9
+  exécutions) : `objects` 32,3, 33,9, 38,7 ms contre 32,5, 35,5, 34,7 ms
+  (interprète typé), `cycles` et `closures` de même, différences dans le
+  bruit de la machine ;
+- compactage : les pierres tombales sont retirées dès qu'elles sont au
+  moins 8 et plus nombreuses que les entrées, ce qui coûte en moyenne une
+  constante par suppression. Un parcours en cours (`forEach`, `Map.groupBy`
+  ou un constructeur qui lit une map ou un set) inscrit sa position dans
+  l'index ; le compactage la recule du nombre de pierres tombales qui la
+  précèdent, comme V8 fait passer ses itérateurs à la table qu'il
+  reconstruit, et `clear` la remet à zéro. Le compactage n'est donc jamais
+  observable et se fait aussi pendant une boucle, ce qui borne la mémoire
+  d'une boucle qui supprime et ajoute sans fin. Un parcours rend sa
+  position en se terminant, même par une exception.
+
+Robustesse : 4 194 304 entrées au plus par map ou set, comme les éléments
+d'un tableau (`ErrorKind::Limit` : V8 en accepte davantage) ; un
+constructeur, `forEach`, `Map.groupBy`, les méthodes des ensembles et
+`clear` comptent leurs entrées dans la limite de pas (un pas pour 64, en
+plus des appels du rappel), par lots, puisqu'une entrée comptée seule
+serait arrondie à zéro pas.
+
+Vérification :
+
+- 402 cas calculés par Node.js (`tests/data/gen-collections.js`), chacun
+  dans un contexte neuf et par les trois exécutants : construction et ses
+  erreurs, SameValueZero, ordre, `forEach` qui ajoute, supprime en avant et
+  en arrière, vide ou s'imbrique, `Map.groupBy` sur un tableau modifié
+  pendant le parcours, méthodes des ensembles dans les deux branches de
+  taille et avec une map en argument, conversions, 46 erreurs de receveur
+  incompatible, 88 `console.log` (dont 37 qui balaient la largeur de
+  coupure) ;
+- 300 programmes aléatoires dans les tests
+  (`tests/data/gen-collection-programs.js`) : `set`, `add`, `delete`,
+  `get`, `has`, `clear` et boucles `forEach` jusqu'à trois niveaux qui
+  modifient la collection parcourue (ajout, suppression en avant et en
+  arrière, suppression puis remise de la clé courante, `clear`, boucle
+  imbriquée), avec des séries d'ajouts et de suppressions assez longues
+  pour compacter pendant les boucles ; 5 000 de plus hors du dépôt avec
+  `nav-js batch` : 5 000 identiques à Node.js, sorties de `console.log`
+  comprises. Une instrumentation temporaire a compté environ 10 000
+  compactages faits pendant un parcours sur ces 5 000 programmes. Ne pas
+  reculer les positions au compactage fait différer 34 des 300 programmes
+  du dépôt ; ne pas les remettre à zéro sur `clear` fait échouer trois des
+  six tests ;
+- un premier générateur imbriquait quatre boucles : Node.js les finissait,
+  le moteur atteignait sa limite de 100 millions de pas (quatre programmes
+  sur 300). Ce n'était pas un défaut, la profondeur est maintenant bornée ;
+- mémoire (`tests/leaks.rs`) : map qui se contient, set qui se contient,
+  cycle clé-valeur, maps dans des fermetures, exception lancée par un
+  rappel de `forEach`, `Map.groupBy` dont les groupes tiennent la source,
+  méthodes des ensembles sur des sets cycliques, et quatre exécutions qui
+  échouent sur des cycles (`TypeError`, limite de pas pendant un `forEach`
+  puis pendant des copies, refus d'un itérateur) : aucun objet vivant
+  après chacune ;
+- limites : `forEach` sans fin (qui supprime et ajoute, ou vide et ajoute),
+  copies, `Map.groupBy` et `union` répétés s'arrêtent sur la limite de pas ;
+  la taille maximale est testée en compilation optimisée seulement, trop
+  lente en debug ;
+- le compte au pas par pas était faux au premier essai : un `charge(1)`
+  par entrée valait zéro pas, et une boucle de copies de sets ne
+  s'arrêtait pas. Les entrées sont maintenant comptées par lots de 64.
+
+Mesures release, médiane de 7 exécutions : les charges existantes ne
+bougent pas au-delà du bruit (trois tours alternés avec le binaire
+d'avant). Nouvelle charge `collections` (20 000 `set` sur 5 000 clés
+chaînes, 20 000 `has`, `get` et `delete`, puis un `forEach` qui remplit un
+`Set`) : 61,5 ms, ×1,0 par rapport à la référence, 16 objets alloués,
+aucune fuite ; V8 la fait en 6,8 ms au premier lancement et 5,5 ms à chaud,
+neuf à onze fois plus vite. Une opération sur une map coûte environ une
+microseconde, comme une écriture de propriété : c'est l'interprète, pas
+l'index, qui domine.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.

@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::{FuncId, FunctionKind};
-use crate::builtins::{self, Builtin, Global, Member};
+use crate::builtins::{self, Builtin, Global, KeyIndex, Member};
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -279,6 +279,10 @@ struct JsObject {
     /// The prototype: `undefined` for the built-in prototype of the class
     /// (`Object.prototype`, `Array.prototype`...), `null`, or an object.
     proto: JsValue,
+    /// The hash index over the keys of a `Map` or a `Set`, whose entries
+    /// are in `elements`: it maps keys to places and holds no value, so
+    /// that the cycle pass need not see it. `None` for other objects.
+    index: Option<Box<KeyIndex>>,
 }
 
 /// A named property.
@@ -529,6 +533,7 @@ pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef,
         elements: Vec::new(),
         holey: false,
         proto: JsValue::Undefined,
+        index: None,
     })
 }
 
@@ -543,6 +548,7 @@ pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
         elements,
         holey: false,
         proto: JsValue::Undefined,
+        index: None,
     })
 }
 
@@ -693,17 +699,19 @@ pub(crate) fn global(global: Global) -> Result<JsValue, Error> {
         elements: Vec::new(),
         holey: false,
         proto,
+        index: None,
     })?;
     HEAP.with(|heap| heap.namespaces.borrow_mut().push((global, object.clone())));
     Ok(JsValue::Object(object))
 }
 
-fn member_value(member: Member) -> Result<JsValue, Error> {
-    match member {
-        Member::Function(builtin) => builtin_function(builtin),
-        Member::Number(number) => Ok(JsValue::Number(number)),
-        Member::String(text) => Ok(JsValue::string(text)),
-    }
+fn member_value(member: Member) -> Result<Found, Error> {
+    Ok(Found::Value(match member {
+        Member::Function(builtin) => builtin_function(builtin)?,
+        Member::Number(number) => JsValue::Number(number),
+        Member::String(text) => JsValue::string(text),
+        Member::Getter(builtin) => return Ok(Found::Getter(builtin_function(builtin)?)),
+    }))
 }
 
 /// The global a namespace object stands for.
@@ -800,6 +808,7 @@ pub(crate) fn new_holey_array(length: usize) -> Result<ObjectRef, Error> {
         elements: vec![JsValue::Undefined; length],
         holey: length > 0,
         proto: JsValue::Undefined,
+        index: None,
     })
 }
 
@@ -980,7 +989,8 @@ pub(crate) fn delete_property(
                 .any(|property| property.key == name && !property.configurable);
             if fixed {
                 return refuse(&match class {
-                    Class::Object | Class::Error | Class::Internal(_) => "#<Object>".to_owned(),
+                    Class::Object | Class::Error => "#<Object>".to_owned(),
+                    Class::Internal(_) => internal_text(object),
                     _ => describe_target(object),
                 });
             }
@@ -1028,6 +1038,7 @@ pub(crate) fn new_error_object(proto: &ObjectRef) -> Result<ObjectRef, Error> {
         elements: Vec::new(),
         holey: false,
         proto: JsValue::Object(proto.clone()),
+        index: None,
     })
 }
 
@@ -1070,6 +1081,7 @@ pub(crate) fn new_internal_object(kind: Internal, proto: &ObjectRef) -> Result<O
         elements: Vec::new(),
         holey: false,
         proto: JsValue::Object(proto.clone()),
+        index: None,
     })
 }
 
@@ -1083,6 +1095,24 @@ pub(crate) fn internal_kind(object: &ObjectRef) -> Option<Internal> {
         Class::Internal(kind) => Some(kind),
         _ => None,
     }
+}
+
+/// Runs `f` on the entries of a `Map` or a `Set` and on their key index,
+/// made on first use; `None` for any other object. `f` must not allocate,
+/// run script code or drop a value: it hands back what it displaces, to
+/// drop once the borrow is over.
+pub(crate) fn with_keyed<R>(
+    object: &ObjectRef,
+    f: impl FnOnce(&mut Vec<JsValue>, &mut KeyIndex) -> R,
+) -> Option<R> {
+    let mut inner = object.0.borrow_mut();
+    if !matches!(inner.class, Class::Internal(Internal::Map | Internal::Set)) {
+        return None;
+    }
+    let JsObject {
+        elements, index, ..
+    } = &mut *inner;
+    Some(f(elements, index.get_or_insert_with(Box::default)))
 }
 
 /// Whether `object` was made by an error constructor.
@@ -1220,6 +1250,8 @@ fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::NumberConstructor
             | Builtin::BooleanConstructor
             | Builtin::FunctionConstructor
+            | Builtin::MapConstructor
+            | Builtin::SetConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
@@ -1295,6 +1327,7 @@ pub(crate) fn new_function(callable: Callable, captures: Vec<JsValue>) -> Result
         elements: captures,
         holey: false,
         proto: JsValue::Undefined,
+        index: None,
     })
 }
 
@@ -1351,6 +1384,7 @@ pub(crate) fn new_cell(value: Option<JsValue>) -> Result<ObjectRef, Error> {
         elements: value.into_iter().collect(),
         holey: false,
         proto: JsValue::Undefined,
+        index: None,
     })
 }
 
@@ -1792,7 +1826,7 @@ fn own_lookup(
     match class {
         Class::Function => function_own(object, callable.as_ref(), name),
         Class::Namespace(global) => match builtins::namespace_member(global, name) {
-            Some(member) => member_value(member).map(|value| Some(Found::Value(value))),
+            Some(member) => member_value(member).map(Some),
             None if builtins::unprovided_member(None, Some(global), name) => Err(unprovided(name)),
             None => Ok(None),
         },
@@ -1828,7 +1862,7 @@ fn function_own(
         },
         _ => match callable {
             Some(Callable::Builtin(builtin)) => match builtins::static_member(*builtin, name) {
-                Some(member) => member_value(member)?,
+                Some(member) => return member_value(member).map(Some),
                 None if builtins::unprovided_member(Some(*builtin), None, name) => {
                     return Err(unprovided(name));
                 }
@@ -1866,6 +1900,7 @@ pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error>
         elements: Vec::new(),
         holey: false,
         proto: JsValue::Undefined,
+        index: None,
     })?;
     let previous = put_property(
         &mut function.0.borrow_mut().properties,
@@ -2050,6 +2085,18 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
             "changing the prototype of anything but a plain object is not supported yet",
         ));
     }
+    // A map or a set keeps `Map.prototype` or `Set.prototype`, and no other
+    // object inherits from them: `Symbol.toStringTag`, which the engine
+    // does not have yet, stays the one of the class.
+    if matches!(
+        object.class(),
+        Class::Internal(Internal::Map | Internal::Set)
+    ) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing the prototype of a Map or a Set is not supported yet",
+        ));
+    }
     let proto = match proto {
         JsValue::Null => JsValue::Null,
         JsValue::Object(target) | JsValue::Function(target) => {
@@ -2061,6 +2108,15 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
                 for _ in 0..MAX_PROTO_CHAIN {
                     if current.ptr_eq(object) {
                         return Err(type_error("Cyclic __proto__ value".to_owned()));
+                    }
+                    if matches!(
+                        current.class(),
+                        Class::Namespace(Global::MapPrototype | Global::SetPrototype)
+                    ) {
+                        return Err(Error::new(
+                            ErrorKind::Unsupported,
+                            "objects inheriting from `Map.prototype` or `Set.prototype` are not supported yet",
+                        ));
                     }
                     let next = current.0.borrow().proto.clone();
                     match next {
@@ -2141,8 +2197,15 @@ fn describe_target(object: &ObjectRef) -> String {
     match object.class() {
         Class::Array => "[object Array]".to_owned(),
         Class::Function => format!("function '{}'", function_source(object)),
+        Class::Internal(_) => format!("object '{}'", internal_text(object)),
         _ => "object '#<Object>'".to_owned(),
     }
+}
+
+/// How V8 shows an object of a built-in kind in its messages: `#<Map>`.
+fn internal_text(object: &ObjectRef) -> String {
+    builtins::receiver_text(&JsValue::Object(object.clone()))
+        .unwrap_or_else(|_| "#<Object>".to_owned())
 }
 
 fn object_assign(
@@ -2273,6 +2336,14 @@ fn object_assign(
             }
             Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
             Some((Slot::Data(_), true)) => break,
+            // `size` of `Map.prototype`: a getter without a setter.
+            None if matches!(
+                namespace_of(&next).and_then(|global| builtins::namespace_member(global, &name)),
+                Some(Member::Getter(_))
+            ) =>
+            {
+                return accessor_write(object, &name, JsValue::Undefined, strict);
+            }
             None => {}
         }
         current = next.0.borrow().proto.clone();
@@ -2294,7 +2365,8 @@ fn accessor_write(
             return Err(type_error(format!(
                 "Cannot set property {name} of {} which has only a getter",
                 match object.class() {
-                    Class::Object | Class::Error | Class::Internal(_) => "#<Object>".to_owned(),
+                    Class::Object | Class::Error => "#<Object>".to_owned(),
+                    Class::Internal(_) => internal_text(object),
                     _ => describe_target(object),
                 }
             )));
@@ -2656,13 +2728,16 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
         return;
     }
     active.push(object.address());
+    // Only an array's elements are properties: those of a map or an error
+    // are internal state.
     let (class, properties, elements) = {
         let inner = object.0.borrow();
-        (
-            inner.class,
-            inner.properties.clone(),
-            inner.elements.clone(),
-        )
+        let elements = if inner.class == Class::Array {
+            inner.elements.clone()
+        } else {
+            Vec::new()
+        };
+        (inner.class, inner.properties.clone(), elements)
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),

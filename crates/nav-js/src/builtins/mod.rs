@@ -18,6 +18,7 @@
 //! rather than wrong.
 
 mod array;
+mod collection;
 mod console;
 mod error;
 mod function;
@@ -30,9 +31,10 @@ mod string;
 
 use std::sync::Arc;
 
+pub(crate) use collection::{KeyIndex, receiver_text};
 pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
 
-use crate::heap::{self, MAX_ARRAY_LENGTH, PropertyKey};
+use crate::heap::{self, Internal, MAX_ARRAY_LENGTH, PropertyKey};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
 
@@ -228,6 +230,35 @@ builtins! {
     ConsoleWarn => "warn", 0, console;
     ConsoleError => "error", 0, console;
     ConsoleDebug => "debug", 0, console;
+
+    MapConstructor => "Map", 0, collection;
+    MapGroupBy => "groupBy", 2, collection;
+    MapGet => "get", 1, collection;
+    MapSet => "set", 2, collection;
+    MapHas => "has", 1, collection;
+    MapDelete => "delete", 1, collection;
+    MapClear => "clear", 0, collection;
+    MapForEach => "forEach", 1, collection;
+    MapSize => "get size", 0, collection;
+    MapKeys => "keys", 0, collection;
+    MapValues => "values", 0, collection;
+    MapEntries => "entries", 0, collection;
+    SetConstructor => "Set", 0, collection;
+    SetAdd => "add", 1, collection;
+    SetHas => "has", 1, collection;
+    SetDelete => "delete", 1, collection;
+    SetClear => "clear", 0, collection;
+    SetForEach => "forEach", 1, collection;
+    SetSize => "get size", 0, collection;
+    SetValues => "values", 0, collection;
+    SetEntries => "entries", 0, collection;
+    SetUnion => "union", 1, collection;
+    SetIntersection => "intersection", 1, collection;
+    SetDifference => "difference", 1, collection;
+    SetSymmetricDifference => "symmetricDifference", 1, collection;
+    SetIsSubsetOf => "isSubsetOf", 1, collection;
+    SetIsSupersetOf => "isSupersetOf", 1, collection;
+    SetIsDisjointFrom => "isDisjointFrom", 1, collection;
 }
 
 /// The global names the engine provides.
@@ -268,6 +299,10 @@ pub(crate) enum Global {
     ReferenceErrorPrototype,
     EvalErrorPrototype,
     UriErrorPrototype,
+    Map,
+    Set,
+    MapPrototype,
+    SetPrototype,
 }
 
 impl Global {
@@ -293,6 +328,8 @@ impl Global {
             "ReferenceError" => Self::ReferenceError,
             "EvalError" => Self::EvalError,
             "URIError" => Self::UriError,
+            "Map" => Self::Map,
+            "Set" => Self::Set,
             _ => return None,
         })
     }
@@ -332,6 +369,10 @@ impl Global {
             Self::ReferenceErrorPrototype => "ReferenceError.prototype",
             Self::EvalErrorPrototype => "EvalError.prototype",
             Self::UriErrorPrototype => "URIError.prototype",
+            Self::Map => "Map",
+            Self::Set => "Set",
+            Self::MapPrototype => "Map.prototype",
+            Self::SetPrototype => "Set.prototype",
         }
     }
 
@@ -344,6 +385,8 @@ impl Global {
             Self::NumberPrototype => Builtin::NumberConstructor,
             Self::BooleanPrototype => Builtin::BooleanConstructor,
             Self::FunctionPrototype => Builtin::FunctionConstructor,
+            Self::MapPrototype => Builtin::MapConstructor,
+            Self::SetPrototype => Builtin::SetConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -357,6 +400,8 @@ impl Global {
             Builtin::NumberConstructor => Self::NumberPrototype,
             Builtin::BooleanConstructor => Self::BooleanPrototype,
             Builtin::FunctionConstructor => Self::FunctionPrototype,
+            Builtin::MapConstructor => Self::MapPrototype,
+            Builtin::SetConstructor => Self::SetPrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -372,6 +417,8 @@ impl Global {
                 | Self::NumberPrototype
                 | Self::BooleanPrototype
                 | Self::FunctionPrototype
+                | Self::MapPrototype
+                | Self::SetPrototype
         ) || ErrorType::of_prototype(self).is_some()
     }
 
@@ -401,6 +448,8 @@ impl Global {
             Self::ReferenceError => Builtin::ReferenceErrorConstructor,
             Self::EvalError => Builtin::EvalErrorConstructor,
             Self::UriError => Builtin::UriErrorConstructor,
+            Self::Map => Builtin::MapConstructor,
+            Self::Set => Builtin::SetConstructor,
             _ => return None,
         })
     }
@@ -415,6 +464,9 @@ impl Global {
             Self::NumberPrototype => "Number",
             Self::BooleanPrototype => "Boolean",
             Self::FunctionPrototype => "Function",
+            // Their `Symbol.toStringTag`.
+            Self::MapPrototype => "Map",
+            Self::SetPrototype => "Set",
             other if ErrorType::of_prototype(other).is_some() => "Object",
             other => other.name(),
         }
@@ -426,6 +478,9 @@ pub(crate) enum Member {
     Function(Builtin),
     Number(f64),
     String(&'static str),
+    /// An accessor with this getter and no setter, such as `size` of
+    /// `Map.prototype`.
+    Getter(Builtin),
 }
 
 /// The members of `Math`, `JSON` and `console`.
@@ -462,6 +517,8 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
             "toString" => Builtin::FunctionToString,
             _ => return None,
         })),
+        Global::MapPrototype => collection::prototype_member(Internal::Map, name),
+        Global::SetPrototype => collection::prototype_member(Internal::Set, name),
         other => match ErrorType::of_prototype(other) {
             Some(kind) => error::prototype_member(kind, name),
             None => None,
@@ -535,6 +592,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::ArrayConstructor => array::static_member(name),
         Builtin::StringConstructor => string::static_member(name),
         Builtin::NumberConstructor => number::static_member(name),
+        Builtin::MapConstructor => collection::static_member(builtin, name),
         _ => None,
     }
 }
@@ -710,6 +768,9 @@ pub(crate) fn construct(
         }
         other if ErrorType::of_constructor(other).is_some() => {
             call(other, invoke, JsValue::Undefined, args, text)
+        }
+        Builtin::MapConstructor | Builtin::SetConstructor => {
+            collection::construct(builtin, invoke, args)
         }
         _ => Err(type_error(format!("{text} is not a constructor"))),
     }

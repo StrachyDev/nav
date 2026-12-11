@@ -99,3 +99,82 @@ fn thrown_values_are_freed() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }
+
+#[test]
+fn maps_and_sets_free_their_entries() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 200_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // A map holding itself, as a key and as a value.
+        ("let m = new Map(); m.set(m, m); m.size;", true),
+        // A set holding itself.
+        ("let s = new Set(); s.add(s); s.size;", true),
+        // A key-value cycle through a map: the value holds the map.
+        (
+            "let m = new Map(); let k = {}; m.set(k, {map: m, key: k}); m.size;",
+            true,
+        ),
+        // A cycle through two maps and an own property.
+        (
+            "let a = new Map(); let b = new Set([a]); a.set('b', b); a.self = a; b.size;",
+            true,
+        ),
+        // Maps in closures that refer to them.
+        (
+            "function make() { const m = new Map(); m.set('f', () => m.size); return m; } let n = 0; for (let i = 0; i < 200; i++) n += make().get('f')(); n;",
+            true,
+        ),
+        // Cycles left behind in many maps, deleted, cleared and compacted.
+        (
+            "let keep = new Map(); for (let i = 0; i < 300; i++) { let m = new Map([[i, null]]); m.set(i, m); keep.set(i % 7, m); if (i % 5 === 0) keep.delete(i % 7); if (i % 50 === 0) keep.clear(); } keep.size;",
+            true,
+        ),
+        // A cycle through a `forEach` callback that throws, caught.
+        (
+            "let m = new Map([[1, 1]]); m.set('m', m); try { m.forEach(() => { throw m; }); } catch (e) { e.set(2, e); } m.size;",
+            true,
+        ),
+        // `Map.groupBy` whose groups hold the source.
+        (
+            "let a = [1, 2, 3]; let g = Map.groupBy(a, () => a); a.push(g); g.size;",
+            true,
+        ),
+        // Set methods on cyclic sets.
+        (
+            "let s = new Set(); s.add(s); let t = new Set([s]); t.add(t); s.union(t).intersection(t).size;",
+            true,
+        ),
+        // A cycle, then an uncaught TypeError.
+        (
+            "let m = new Map(); m.set(m, 1); Map.prototype.get.call({}, 1);",
+            false,
+        ),
+        // A cycle, then a `forEach` that runs out of steps.
+        (
+            "let m = new Map([[0, 0]]); m.set('m', m); let i = 0; m.forEach((v, k) => { m.delete(k); m.set(++i, m); });",
+            false,
+        ),
+        // A cycle, then a refused iterator.
+        ("let s = new Set(); s.add(s); s.values();", false),
+        // Cycles, then the step limit while copying sets.
+        (
+            "let s = new Set(); s.add(s); let big = new Set([s]); for (let i = 0; i < 20; i++) big.add(i); while (true) { new Set(big).add(s); }",
+            false,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}

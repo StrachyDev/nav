@@ -239,7 +239,7 @@ fn outside_the_subset_is_unsupported() {
         "let o = {[1]: () => 1};",
         "let a = [...[1]];",
         "let t = (x) => x; t`a`;",
-        "new Map();",
+        "new WeakMap();",
         "new.target;",
         "try {} catch ([e]) {}",
         "\"\\uD800\";",
