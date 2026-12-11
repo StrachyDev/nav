@@ -703,6 +703,10 @@ fn member_value(member: Member) -> Result<JsValue, Error> {
         Member::Function(builtin) => builtin_function(builtin),
         Member::Number(number) => Ok(JsValue::Number(number)),
         Member::String(text) => Ok(JsValue::string(text)),
+        Member::Getter(_) => Err(Error::new(
+            ErrorKind::Internal,
+            "a built-in getter was read as a value",
+        )),
     }
 }
 
@@ -980,6 +984,7 @@ pub(crate) fn delete_property(
                 .any(|property| property.key == name && !property.configurable);
             if fixed {
                 return refuse(&match class {
+                    Class::Internal(Internal::RegExp) => "[object RegExp]".to_owned(),
                     Class::Object | Class::Error | Class::Internal(_) => "#<Object>".to_owned(),
                     _ => describe_target(object),
                 });
@@ -1083,6 +1088,18 @@ pub(crate) fn internal_kind(object: &ObjectRef) -> Option<Internal> {
         Class::Internal(kind) => Some(kind),
         _ => None,
     }
+}
+
+/// A copy of the internal state of an object of a built-in kind.
+pub(crate) fn internal_slots(object: &ObjectRef) -> Vec<JsValue> {
+    object.0.borrow().elements.clone()
+}
+
+/// Replaces the internal state of an object of a built-in kind; the old
+/// values drop after the borrow.
+pub(crate) fn set_internal_slots(object: &ObjectRef, values: Vec<JsValue>) {
+    let previous = std::mem::replace(&mut object.0.borrow_mut().elements, values);
+    drop(previous);
 }
 
 /// Whether `object` was made by an error constructor.
@@ -1220,6 +1237,7 @@ fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::NumberConstructor
             | Builtin::BooleanConstructor
             | Builtin::FunctionConstructor
+            | Builtin::RegExpConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
@@ -1792,6 +1810,7 @@ fn own_lookup(
     match class {
         Class::Function => function_own(object, callable.as_ref(), name),
         Class::Namespace(global) => match builtins::namespace_member(global, name) {
+            Some(Member::Getter(getter)) => Ok(Some(Found::Getter(builtin_function(getter)?))),
             Some(member) => member_value(member).map(|value| Some(Found::Value(value))),
             None if builtins::unprovided_member(None, Some(global), name) => Err(unprovided(name)),
             None => Ok(None),
@@ -2260,6 +2279,18 @@ fn object_assign(
             JsValue::Object(next) | JsValue::Function(next) => next.clone(),
             _ => break,
         };
+        // A getter without setter of a built-in prototype, such as
+        // `RegExp.prototype.source`.
+        if let Class::Namespace(global) = next.class()
+            && let Some(Member::Getter(_)) = builtins::namespace_member(global, &name)
+        {
+            if strict {
+                return Err(type_error(format!(
+                    "Cannot set property {name} of [object Object] which has only a getter"
+                )));
+            }
+            return Ok(Assigned::Done);
+        }
         let found = next
             .0
             .borrow()
@@ -2474,6 +2505,8 @@ enum Conversion {
     Class,
     /// `Error.prototype.toString`.
     Error,
+    /// `RegExp.prototype.toString`.
+    RegExp,
 }
 
 /// Converting an object that defines its own `toString` or `valueOf`, or
@@ -2500,6 +2533,9 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
             && builtins::ErrorType::of_prototype(global).is_some()
         {
             return Ok(Conversion::Error);
+        }
+        if class == Class::Namespace(Global::RegExpPrototype) {
+            return Ok(Conversion::RegExp);
         }
         match proto {
             JsValue::Object(next) | JsValue::Function(next) => current = next,
@@ -2536,10 +2572,11 @@ pub(crate) fn error_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
 
 /// What converting a function to a primitive gives: its source text.
 pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Error> {
-    if let Conversion::Error = refuse_user_conversion(function)? {
-        return error_to_string(function);
+    match refuse_user_conversion(function)? {
+        Conversion::Error => error_to_string(function),
+        Conversion::RegExp => builtins::regexp_to_display(&JsValue::Function(function.clone())),
+        Conversion::Class => Ok(function_source(function)),
     }
-    Ok(function_source(function))
 }
 
 /// `Array.prototype.join`: the elements joined with `separator`; nested
@@ -2557,9 +2594,18 @@ fn append_object(
     active: &mut Vec<usize>,
     separator: &str,
 ) -> Result<(), Error> {
-    if let Conversion::Error = refuse_user_conversion(object)? {
-        text.push_str(&error_to_string(object)?);
-        return check_length(text);
+    match refuse_user_conversion(object)? {
+        Conversion::Error => {
+            text.push_str(&error_to_string(object)?);
+            return check_length(text);
+        }
+        Conversion::RegExp => {
+            text.push_str(&builtins::regexp_to_display(&JsValue::Object(
+                object.clone(),
+            ))?);
+            return check_length(text);
+        }
+        Conversion::Class => {}
     }
     match object.class() {
         Class::Object | Class::Error | Class::Function | Class::Cell => {
@@ -2658,11 +2704,12 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
     active.push(object.address());
     let (class, properties, elements) = {
         let inner = object.0.borrow();
-        (
-            inner.class,
-            inner.properties.clone(),
-            inner.elements.clone(),
-        )
+        // The elements of an internal object are its state, no property.
+        let elements = match inner.class {
+            Class::Internal(_) => Vec::new(),
+            _ => inner.elements.clone(),
+        };
+        (inner.class, inner.properties.clone(), elements)
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),

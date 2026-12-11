@@ -25,6 +25,7 @@ mod json;
 mod math;
 mod number;
 mod object;
+mod regexp;
 mod sort;
 mod string;
 
@@ -228,6 +229,25 @@ builtins! {
     ConsoleWarn => "warn", 0, console;
     ConsoleError => "error", 0, console;
     ConsoleDebug => "debug", 0, console;
+
+    RegExpConstructor => "RegExp", 2, regexp;
+    RegExpExec => "exec", 1, regexp;
+    RegExpTest => "test", 1, regexp;
+    RegExpToString => "toString", 0, regexp;
+    RegExpCompile => "compile", 2, regexp;
+    RegExpSourceGetter => "get source", 0, regexp;
+    RegExpFlagsGetter => "get flags", 0, regexp;
+    RegExpHasIndicesGetter => "get hasIndices", 0, regexp;
+    RegExpGlobalGetter => "get global", 0, regexp;
+    RegExpIgnoreCaseGetter => "get ignoreCase", 0, regexp;
+    RegExpMultilineGetter => "get multiline", 0, regexp;
+    RegExpDotAllGetter => "get dotAll", 0, regexp;
+    RegExpUnicodeGetter => "get unicode", 0, regexp;
+    RegExpUnicodeSetsGetter => "get unicodeSets", 0, regexp;
+    RegExpStickyGetter => "get sticky", 0, regexp;
+    StringMatch => "match", 1, regexp;
+    StringSearch => "search", 1, regexp;
+    RegExpEscape => "escape", 1, regexp;
 }
 
 /// The global names the engine provides.
@@ -268,6 +288,8 @@ pub(crate) enum Global {
     ReferenceErrorPrototype,
     EvalErrorPrototype,
     UriErrorPrototype,
+    RegExp,
+    RegExpPrototype,
 }
 
 impl Global {
@@ -293,6 +315,7 @@ impl Global {
             "ReferenceError" => Self::ReferenceError,
             "EvalError" => Self::EvalError,
             "URIError" => Self::UriError,
+            "RegExp" => Self::RegExp,
             _ => return None,
         })
     }
@@ -332,6 +355,8 @@ impl Global {
             Self::ReferenceErrorPrototype => "ReferenceError.prototype",
             Self::EvalErrorPrototype => "EvalError.prototype",
             Self::UriErrorPrototype => "URIError.prototype",
+            Self::RegExp => "RegExp",
+            Self::RegExpPrototype => "RegExp.prototype",
         }
     }
 
@@ -344,6 +369,7 @@ impl Global {
             Self::NumberPrototype => Builtin::NumberConstructor,
             Self::BooleanPrototype => Builtin::BooleanConstructor,
             Self::FunctionPrototype => Builtin::FunctionConstructor,
+            Self::RegExpPrototype => Builtin::RegExpConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -357,6 +383,7 @@ impl Global {
             Builtin::NumberConstructor => Self::NumberPrototype,
             Builtin::BooleanConstructor => Self::BooleanPrototype,
             Builtin::FunctionConstructor => Self::FunctionPrototype,
+            Builtin::RegExpConstructor => Self::RegExpPrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -372,6 +399,7 @@ impl Global {
                 | Self::NumberPrototype
                 | Self::BooleanPrototype
                 | Self::FunctionPrototype
+                | Self::RegExpPrototype
         ) || ErrorType::of_prototype(self).is_some()
     }
 
@@ -401,6 +429,7 @@ impl Global {
             Self::ReferenceError => Builtin::ReferenceErrorConstructor,
             Self::EvalError => Builtin::EvalErrorConstructor,
             Self::UriError => Builtin::UriErrorConstructor,
+            Self::RegExp => Builtin::RegExpConstructor,
             _ => return None,
         })
     }
@@ -416,6 +445,7 @@ impl Global {
             Self::BooleanPrototype => "Boolean",
             Self::FunctionPrototype => "Function",
             other if ErrorType::of_prototype(other).is_some() => "Object",
+            Self::RegExpPrototype => "Object",
             other => other.name(),
         }
     }
@@ -426,6 +456,8 @@ pub(crate) enum Member {
     Function(Builtin),
     Number(f64),
     String(&'static str),
+    /// An accessor property with only a getter.
+    Getter(Builtin),
 }
 
 /// The members of `Math`, `JSON` and `console`.
@@ -462,6 +494,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
             "toString" => Builtin::FunctionToString,
             _ => return None,
         })),
+        Global::RegExpPrototype => regexp::prototype_member(name),
         other => match ErrorType::of_prototype(other) {
             Some(kind) => error::prototype_member(kind, name),
             None => None,
@@ -522,6 +555,7 @@ pub(crate) fn unprovided_member(
         (_, Some(Global::Math)) => MATH,
         (_, Some(Global::Json)) => JSON,
         (_, Some(Global::Console)) => CONSOLE,
+        (Some(Builtin::RegExpConstructor), _) => regexp::UNPROVIDED_STATICS,
         _ => &[],
     };
     list.contains(&name)
@@ -535,6 +569,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::ArrayConstructor => array::static_member(name),
         Builtin::StringConstructor => string::static_member(name),
         Builtin::NumberConstructor => number::static_member(name),
+        Builtin::RegExpConstructor => regexp::static_member(name),
         _ => None,
     }
 }
@@ -562,6 +597,27 @@ pub(crate) fn boolean_method(name: &str) -> Option<Builtin> {
 /// The method every object inherits from `Object.prototype` under `name`.
 pub(crate) fn object_method(name: &str) -> Option<Builtin> {
     object::method(name)
+}
+
+/// `RegExp.prototype.toString` of `value`, without running the script,
+/// for conversions to strings.
+pub(crate) fn regexp_to_display(value: &JsValue) -> Result<Arc<str>, Error> {
+    regexp::to_display(value)
+}
+
+/// A new `RegExp` object for a literal `/pattern/flags`, whose pattern and
+/// flags the parser checked with [`crate::regexp::Flags::parse`] and
+/// [`crate::regexp::Regex::new`], for their early errors; each evaluation
+/// of a literal makes a new object.
+#[allow(dead_code, reason = "for regular expression literals, which come next")]
+pub(crate) fn regexp_literal(pattern: &str, flags: crate::regexp::Flags) -> Result<JsValue, Error> {
+    regexp::literal(pattern, flags)
+}
+
+/// What `console.log` shows of a regular expression before its own
+/// properties.
+pub(crate) fn regexp_inspect_base(object: &heap::ObjectRef) -> Result<String, Error> {
+    regexp::inspect_base(object)
 }
 
 /// What a built-in needs from the interpreter that runs it.
@@ -711,6 +767,7 @@ pub(crate) fn construct(
         other if ErrorType::of_constructor(other).is_some() => {
             call(other, invoke, JsValue::Undefined, args, text)
         }
+        Builtin::RegExpConstructor => regexp::construct(invoke, args, text),
         _ => Err(type_error(format!("{text} is not a constructor"))),
     }
 }

@@ -107,7 +107,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "RangeError",
     "ReferenceError",
     "Reflect",
-    "RegExp",
     "Set",
     "SharedArrayBuffer",
     "Symbol",

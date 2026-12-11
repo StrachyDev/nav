@@ -44,6 +44,7 @@ mod native;
 mod number;
 mod parser;
 mod reference;
+mod regexp;
 mod resolve;
 mod reuse;
 mod runtime;
