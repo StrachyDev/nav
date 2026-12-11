@@ -571,7 +571,11 @@ fn improve_stack(stack: String, constructor: Option<&str>, name: &str) -> String
         None => {
             let fallback = stack_name(&stack);
             length = fallback.len();
-            let fallback = if fallback.is_empty() { "Error" } else { fallback };
+            let fallback = if fallback.is_empty() {
+                "Error"
+            } else {
+                fallback
+            };
             format!("[{fallback}: null prototype]")
         }
     };

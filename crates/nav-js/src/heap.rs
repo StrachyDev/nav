@@ -203,6 +203,36 @@ pub(crate) enum Class {
     /// An object made by an error constructor: a plain object, except for
     /// `Object.prototype.toString`.
     Error,
+    /// An object of a built-in kind with internal state, such as a `Map`:
+    /// a plain object for its properties, whose `elements` hold that state
+    /// (so that reference counting and the cycle pass see the values in
+    /// it), never shown as properties.
+    Internal(Internal),
+}
+
+/// The built-in kinds of [`Class::Internal`] objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "used as the built-in kinds are written; remove once all are"
+)]
+pub(crate) enum Internal {
+    Map,
+    Set,
+    Promise,
+    RegExp,
+}
+
+impl Internal {
+    /// The tag `Object.prototype.toString` shows.
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Self::Map => "Map",
+            Self::Set => "Set",
+            Self::Promise => "Promise",
+            Self::RegExp => "RegExp",
+        }
+    }
 }
 
 /// What calling a function runs.
@@ -814,7 +844,7 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
             names.extend((0..inner.elements.len()).map(|index| Arc::from(index.to_string())));
             names.push(Arc::from("length"));
         }
-        Class::Object | Class::Error => {}
+        Class::Object | Class::Error | Class::Internal(_) => {}
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -861,7 +891,7 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
             ),
         },
         Class::Namespace(global) => builtins::namespace_member(global, &name).is_some(),
-        Class::Object | Class::Error | Class::Cell => false,
+        Class::Object | Class::Error | Class::Internal(_) | Class::Cell => false,
     })
 }
 
@@ -900,7 +930,9 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
         Class::Namespace(Global::FunctionPrototype) => {
             &[FUNCTION_INHERITED, FUNCTION_METHODS, OBJECT_INHERITED]
         }
-        Class::Object | Class::Error | Class::Cell | Class::Namespace(_) => &[OBJECT_INHERITED],
+        Class::Object | Class::Error | Class::Internal(_) | Class::Cell | Class::Namespace(_) => {
+            &[OBJECT_INHERITED]
+        }
     };
     Ok(inherited(lists, &key))
 }
@@ -948,7 +980,7 @@ pub(crate) fn delete_property(
                 .any(|property| property.key == name && !property.configurable);
             if fixed {
                 return refuse(&match class {
-                    Class::Object | Class::Error => "#<Object>".to_owned(),
+                    Class::Object | Class::Error | Class::Internal(_) => "#<Object>".to_owned(),
                     _ => describe_target(object),
                 });
             }
@@ -1022,6 +1054,35 @@ pub(crate) fn set_error_stack(object: &ObjectRef, value: JsValue) {
     let mut inner = object.0.borrow_mut();
     inner.elements.clear();
     inner.elements.push(value);
+}
+
+/// A new object of a built-in kind with internal state, inheriting from
+/// `proto`; its `elements` start empty.
+#[allow(
+    dead_code,
+    reason = "used as the built-in kinds are written; remove once all are"
+)]
+pub(crate) fn new_internal_object(kind: Internal, proto: &ObjectRef) -> Result<ObjectRef, Error> {
+    allocate(JsObject {
+        class: Class::Internal(kind),
+        callable: None,
+        properties: Vec::new(),
+        elements: Vec::new(),
+        holey: false,
+        proto: JsValue::Object(proto.clone()),
+    })
+}
+
+/// The built-in kind of `object`, if it has one.
+#[allow(
+    dead_code,
+    reason = "used as the built-in kinds are written; remove once all are"
+)]
+pub(crate) fn internal_kind(object: &ObjectRef) -> Option<Internal> {
+    match object.class() {
+        Class::Internal(kind) => Some(kind),
+        _ => None,
+    }
 }
 
 /// Whether `object` was made by an error constructor.
@@ -1169,6 +1230,7 @@ pub(crate) fn tag(object: &ObjectRef) -> &'static str {
         Class::Function => "Function",
         Class::Namespace(global) => global.tag(),
         Class::Error => "Error",
+        Class::Internal(kind) => kind.tag(),
         Class::Object | Class::Cell => "Object",
     }
 }
@@ -1720,7 +1782,7 @@ fn own_lookup(
         }
         if matches!(
             inner.class,
-            Class::Object | Class::Error | Class::Array | Class::Cell
+            Class::Object | Class::Error | Class::Internal(_) | Class::Array | Class::Cell
         ) {
             return Ok(None);
         }
@@ -1734,7 +1796,7 @@ fn own_lookup(
             None if builtins::unprovided_member(None, Some(global), name) => Err(unprovided(name)),
             None => Ok(None),
         },
-        Class::Object | Class::Error | Class::Array | Class::Cell => Ok(None),
+        Class::Object | Class::Error | Class::Internal(_) | Class::Array | Class::Cell => Ok(None),
     }
 }
 
@@ -1855,7 +1917,7 @@ fn builtin_inherited(
             };
             inherited_property(key, |_| None, lists, Builtin::ObjectConstructor)
         }
-        Class::Object | Class::Error | Class::Cell => inherited_property(
+        Class::Object | Class::Error | Class::Internal(_) | Class::Cell => inherited_property(
             key,
             |_| None,
             &[OBJECT_INHERITED],
@@ -1965,9 +2027,11 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
                     | Global::BooleanPrototype
                     | Global::FunctionPrototype,
                 ) => Global::ObjectPrototype,
-                Class::Object | Class::Error | Class::Cell | Class::Namespace(_) => {
-                    Global::ObjectPrototype
-                }
+                Class::Object
+                | Class::Error
+                | Class::Internal(_)
+                | Class::Cell
+                | Class::Namespace(_) => Global::ObjectPrototype,
             }
         }
     };
@@ -1977,7 +2041,10 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
 /// `Object.setPrototypeOf`: only plain objects, whose methods do not come
 /// from their class, may get another prototype; a cycle is refused.
 pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
-    if !matches!(object.class(), Class::Object | Class::Error) {
+    if !matches!(
+        object.class(),
+        Class::Object | Class::Error | Class::Internal(_)
+    ) {
         return Err(Error::new(
             ErrorKind::Unsupported,
             "changing the prototype of anything but a plain object is not supported yet",
@@ -2227,7 +2294,7 @@ fn accessor_write(
             return Err(type_error(format!(
                 "Cannot set property {name} of {} which has only a getter",
                 match object.class() {
-                    Class::Object | Class::Error => "#<Object>".to_owned(),
+                    Class::Object | Class::Error | Class::Internal(_) => "#<Object>".to_owned(),
                     _ => describe_target(object),
                 }
             )));
@@ -2499,6 +2566,12 @@ fn append_object(
             text.push_str("[object Object]");
             return check_length(text);
         }
+        Class::Internal(kind) => {
+            text.push_str("[object ");
+            text.push_str(kind.tag());
+            text.push(']');
+            return check_length(text);
+        }
         Class::Namespace(global) => {
             text.push_str("[object ");
             text.push_str(global.tag());
@@ -2593,9 +2666,12 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),
-        Class::Object | Class::Error | Class::Function | Class::Cell | Class::Namespace(_) => {
-            ('{', '}')
-        }
+        Class::Object
+        | Class::Error
+        | Class::Internal(_)
+        | Class::Function
+        | Class::Cell
+        | Class::Namespace(_) => ('{', '}'),
     };
     text.push(open);
     let mut first = true;
