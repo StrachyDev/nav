@@ -17,8 +17,11 @@
 
 use std::sync::Arc;
 
-use crate::ast::{self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, SCRIPT, Script, UnaryOp};
-use crate::infer::{Analysis, SpecId, call_key, is_length};
+use crate::ast::{
+    self, ArithOp, BinaryOp, CompareOp, FuncId, LogicalOp, SCRIPT, Script, UnaryOp, Var,
+};
+use crate::heap::FunctionMeta;
+use crate::infer::{Analysis, SpecId, call_key, generic_key, is_length};
 use crate::types::{self, Kind, TypeSet};
 use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind};
@@ -26,9 +29,9 @@ use crate::{Error, ErrorKind};
 /// Names kept for diagnostics.
 #[derive(Debug)]
 pub(crate) struct FunctionInfo {
-    pub(crate) name: Box<str>,
+    pub(crate) name: Arc<str>,
     pub(crate) params: usize,
-    pub(crate) locals: Vec<Box<str>>,
+    pub(crate) locals: Vec<Arc<str>>,
 }
 
 /// One specialisation: a function compiled for one combination of
@@ -39,7 +42,52 @@ pub(crate) struct Spec {
     pub(crate) params: Box<[TypeSet]>,
     pub(crate) locals: Vec<TypeSet>,
     pub(crate) ret: TypeSet,
+    /// The slot that receives `this`.
+    pub(crate) this_local: Option<usize>,
+    /// The slot that receives the function itself.
+    pub(crate) self_local: Option<usize>,
+    /// Slots set by the call (parameters, `this`, the function itself) that
+    /// closures capture: their values move into cells on entry.
+    pub(crate) boxed: Vec<usize>,
     pub(crate) body: Vec<Stmt>,
+}
+
+impl Spec {
+    /// Whether the specialisation creates or uses closures, or calls
+    /// through values.
+    pub(crate) fn uses_closures(&self) -> bool {
+        let mut found = !self.boxed.is_empty() || self.this_local.is_some();
+        walk_stmts(&self.body, &mut |stmt| {
+            found |= matches!(stmt, Stmt::Init { .. } | Stmt::Enter { .. });
+        });
+        walk_exprs(&self.body, &mut |root| {
+            visit(root, &mut |expr| {
+                found |= matches!(
+                    expr.kind,
+                    ExprKind::Load { .. }
+                        | ExprKind::Store { .. }
+                        | ExprKind::IncrementPlace { .. }
+                        | ExprKind::Closure { .. }
+                        | ExprKind::FunctionObject { .. }
+                        | ExprKind::This { .. }
+                        | ExprKind::CallValue { .. }
+                        | ExprKind::CallMethod { .. }
+                );
+            });
+        });
+        found
+    }
+}
+
+/// Where a variable shared with closures lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// The cell in a slot of the running function.
+    Cell(usize),
+    /// A cell the running closure captured.
+    Capture(usize),
+    /// A cell of the script's outermost scope.
+    Global(usize),
 }
 
 #[derive(Debug)]
@@ -53,6 +101,17 @@ pub(crate) enum Stmt {
     Set {
         local: usize,
         value: Expr,
+    },
+    /// The declaration of a captured variable: initialises its cell.
+    Init {
+        local: usize,
+        value: Expr,
+    },
+    /// Gives these captured slots fresh cells, in their temporal dead zone;
+    /// `global` also shares them with the functions of the script.
+    Enter {
+        locals: Vec<usize>,
+        global: bool,
     },
     If {
         condition: Expr,
@@ -68,6 +127,8 @@ pub(crate) enum Stmt {
         condition: Option<Expr>,
         update: Option<Expr>,
         body: Vec<Stmt>,
+        /// Captured slots copied into fresh cells before each update.
+        per_iteration: Vec<usize>,
     },
     Return(Expr),
     Break,
@@ -232,6 +293,7 @@ pub(crate) enum ExprKind {
         key: PropKey,
         op: Option<ArithOp>,
         value: Box<Expr>,
+        strict: bool,
     },
     /// `++` and `--` on a property.
     IncrementProp {
@@ -239,6 +301,58 @@ pub(crate) enum ExprKind {
         key: PropKey,
         delta: f64,
         prefix: bool,
+        strict: bool,
+    },
+    /// Reads a variable shared with closures.
+    Load {
+        place: Place,
+        name: Arc<str>,
+    },
+    /// Assigns a variable shared with closures.
+    Store {
+        place: Place,
+        name: Arc<str>,
+        value: Box<Expr>,
+    },
+    /// `++` and `--` on a variable shared with closures.
+    IncrementPlace {
+        place: Place,
+        name: Arc<str>,
+        delta: f64,
+        prefix: bool,
+    },
+    /// Creates a closure of `func`, capturing these cells of the running
+    /// function; called as a value, it runs `spec`.
+    Closure {
+        func: FuncId,
+        spec: SpecId,
+        meta: Arc<FunctionMeta>,
+        captures: Vec<Place>,
+    },
+    /// The object of a function declared at the top level, one per run.
+    FunctionObject {
+        func: FuncId,
+        spec: SpecId,
+        meta: Arc<FunctionMeta>,
+    },
+    /// `this`; outside strict mode, a `this` that is not an object would be
+    /// the global object or a wrapper object, which the engine does not have.
+    This {
+        value: Box<Expr>,
+        strict: bool,
+    },
+    /// `callee(args)` with `this` undefined.
+    CallValue {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        text: Arc<str>,
+    },
+    /// `object[key](args)` with `this` the object.
+    CallMethod {
+        object: Box<Expr>,
+        key: PropKey,
+        args: Vec<Expr>,
+        text: Arc<str>,
     },
 }
 
@@ -252,12 +366,37 @@ pub(crate) enum PropKey {
 impl Expr {
     pub(crate) fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
         match &self.kind {
-            ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Increment { .. } => {}
+            ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::Increment { .. }
+            | ExprKind::Load { .. }
+            | ExprKind::IncrementPlace { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
+            | ExprKind::Store { value, .. }
+            | ExprKind::This { value, .. }
             | ExprKind::Negate(value)
             | ExprKind::Not(value)
             | ExprKind::TypeOf { value, .. }
             | ExprKind::Convert { value, .. } => f(value),
+            ExprKind::CallValue { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(arg);
+                }
+            }
+            ExprKind::CallMethod {
+                object, key, args, ..
+            } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                for arg in args {
+                    f(arg);
+                }
+            }
             ExprKind::Arith { left, right, .. }
             | ExprKind::Concat { left, right }
             | ExprKind::NumberCompare { left, right, .. }
@@ -311,12 +450,37 @@ impl Expr {
 
     pub(crate) fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match &mut self.kind {
-            ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Increment { .. } => {}
+            ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::Increment { .. }
+            | ExprKind::Load { .. }
+            | ExprKind::IncrementPlace { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::FunctionObject { .. } => {}
             ExprKind::Assign { value, .. }
+            | ExprKind::Store { value, .. }
+            | ExprKind::This { value, .. }
             | ExprKind::Negate(value)
             | ExprKind::Not(value)
             | ExprKind::TypeOf { value, .. }
             | ExprKind::Convert { value, .. } => f(value),
+            ExprKind::CallValue { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(arg);
+                }
+            }
+            ExprKind::CallMethod {
+                object, key, args, ..
+            } => {
+                f(object);
+                if let PropKey::Computed(key) = key {
+                    f(key);
+                }
+                for arg in args {
+                    f(arg);
+                }
+            }
             ExprKind::Arith { left, right, .. }
             | ExprKind::Concat { left, right }
             | ExprKind::NumberCompare { left, right, .. }
@@ -378,6 +542,9 @@ impl Expr {
                 | ExprKind::GetProp { .. }
                 | ExprKind::SetProp { .. }
                 | ExprKind::IncrementProp { .. }
+                | ExprKind::IncrementPlace { .. }
+                | ExprKind::CallValue { .. }
+                | ExprKind::CallMethod { .. }
         )
     }
 }
@@ -411,6 +578,8 @@ pub(crate) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
             }
             Stmt::Expr { .. }
             | Stmt::Set { .. }
+            | Stmt::Init { .. }
+            | Stmt::Enter { .. }
             | Stmt::Return(_)
             | Stmt::Break
             | Stmt::Continue => {}
@@ -422,7 +591,10 @@ pub(crate) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
 pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
     for stmt in stmts {
         match stmt {
-            Stmt::Expr { value, .. } | Stmt::Set { value, .. } | Stmt::Return(value) => f(value),
+            Stmt::Expr { value, .. }
+            | Stmt::Set { value, .. }
+            | Stmt::Init { value, .. }
+            | Stmt::Return(value) => f(value),
             Stmt::If {
                 condition,
                 then,
@@ -441,6 +613,7 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 condition,
                 update,
                 body,
+                ..
             } => {
                 walk_exprs(init, f);
                 if let Some(condition) = condition {
@@ -451,7 +624,7 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 }
                 walk_exprs(body, f);
             }
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break | Stmt::Continue | Stmt::Enter { .. } => {}
         }
     }
 }
@@ -459,7 +632,10 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
 pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for stmt in stmts {
         match stmt {
-            Stmt::Expr { value, .. } | Stmt::Set { value, .. } | Stmt::Return(value) => f(value),
+            Stmt::Expr { value, .. }
+            | Stmt::Set { value, .. }
+            | Stmt::Init { value, .. }
+            | Stmt::Return(value) => f(value),
             Stmt::If {
                 condition,
                 then,
@@ -478,6 +654,7 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 condition,
                 update,
                 body,
+                ..
             } => {
                 walk_exprs_mut(init, f);
                 if let Some(condition) = condition {
@@ -488,29 +665,57 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 }
                 walk_exprs_mut(body, f);
             }
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break | Stmt::Continue | Stmt::Enter { .. } => {}
         }
     }
 }
 
+/// What every function of the script reports about itself at run time.
+pub(crate) fn function_metas(script: &Script) -> Vec<Arc<FunctionMeta>> {
+    script
+        .functions
+        .iter()
+        .map(|function| {
+            Arc::new(FunctionMeta {
+                name: Arc::clone(&function.name),
+                length: u32::try_from(function.params).unwrap_or(u32::MAX),
+                source: Arc::clone(&function.source),
+                kind: function.kind,
+            })
+        })
+        .collect()
+}
+
 /// Lowers every specialisation of `analysis`, keeping their identifiers.
 pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, Error> {
+    let metas = function_metas(script);
     analysis
         .specs
         .iter()
         .map(|info| {
+            let function = &script.functions[info.key.func];
             let lowerer = Lowerer {
                 script,
                 analysis,
+                metas: &metas,
+                func: info.key.func,
                 locals: &info.locals,
                 is_script: info.key.func == SCRIPT,
             };
+            let boxed = (0..function.params)
+                .chain(function.this_local)
+                .chain(function.self_local)
+                .filter(|local| function.captured[*local])
+                .collect();
             Ok(Spec {
                 func: info.key.func,
                 params: info.key.params.clone(),
                 locals: info.locals.clone(),
                 ret: info.ret,
-                body: lowerer.block(&script.functions[info.key.func].body, true)?,
+                this_local: function.this_local,
+                self_local: function.self_local,
+                boxed,
+                body: lowerer.block(&function.body, true)?,
             })
         })
         .collect()
@@ -535,7 +740,10 @@ pub(crate) fn compact(specs: Vec<Spec>) -> Vec<Spec> {
         }
         walk_exprs_mut(&mut spec.body, &mut |root| {
             visit_mut(root, &mut |expr| {
-                if let ExprKind::Call { spec, .. } = &mut expr.kind {
+                if let ExprKind::Call { spec, .. }
+                | ExprKind::Closure { spec, .. }
+                | ExprKind::FunctionObject { spec, .. } = &mut expr.kind
+                {
                     *spec = map[*spec];
                 }
             });
@@ -545,7 +753,8 @@ pub(crate) fn compact(specs: Vec<Spec>) -> Vec<Spec> {
     kept
 }
 
-/// Marks the specialisations the script can reach through calls.
+/// Marks the specialisations the script can reach through calls, and
+/// through the functions it creates as values.
 pub(crate) fn reachable(specs: &[Spec]) -> Vec<bool> {
     let mut live = vec![false; specs.len()];
     let mut stack = vec![0];
@@ -556,7 +765,10 @@ pub(crate) fn reachable(specs: &[Spec]) -> Vec<bool> {
         live[id] = true;
         walk_exprs(&specs[id].body, &mut |root| {
             visit(root, &mut |expr| {
-                if let ExprKind::Call { spec, .. } = &expr.kind {
+                if let ExprKind::Call { spec, .. }
+                | ExprKind::Closure { spec, .. }
+                | ExprKind::FunctionObject { spec, .. } = &expr.kind
+                {
                     stack.push(*spec);
                 }
             });
@@ -583,8 +795,14 @@ pub(crate) fn count_dynamic(specs: &[Spec]) -> usize {
 struct Lowerer<'a> {
     script: &'a Script,
     analysis: &'a Analysis,
+    metas: &'a [Arc<FunctionMeta>],
+    func: FuncId,
     locals: &'a [TypeSet],
     is_script: bool,
+}
+
+fn internal(message: &str) -> Error {
+    Error::new(ErrorKind::Internal, message)
 }
 
 impl Lowerer<'_> {
@@ -602,15 +820,31 @@ impl Lowerer<'_> {
                 value: self.expr(expr)?,
                 record: top && self.is_script,
             }),
-            ast::Stmt::Declare { local, init } => {
+            ast::Stmt::Declare { target, init, .. } => {
                 let value = match init {
                     Some(init) => self.expr(init)?,
                     None => constant(Value::Undefined),
                 };
-                out.push(Stmt::Set {
-                    local: *local,
-                    value,
-                });
+                let Some(Var::Local(local)) = target.var else {
+                    return Err(internal("a declaration was not resolved"));
+                };
+                if self.captured(local) {
+                    out.push(Stmt::Init { local, value });
+                } else {
+                    out.push(Stmt::Set { local, value });
+                }
+            }
+            ast::Stmt::FunctionDecl { .. } => {
+                return Err(internal("a function declaration was not hoisted"));
+            }
+            ast::Stmt::Enter { locals, global } => {
+                let locals = self.captured_only(locals);
+                if !locals.is_empty() {
+                    out.push(Stmt::Enter {
+                        locals,
+                        global: *global,
+                    });
+                }
             }
             ast::Stmt::If {
                 condition,
@@ -630,7 +864,9 @@ impl Lowerer<'_> {
                 condition,
                 update,
                 body,
+                per_iteration,
             } => out.push(Stmt::For {
+                per_iteration: self.captured_only(per_iteration),
                 init: self.block(init, false)?,
                 condition: condition
                     .as_ref()
@@ -649,7 +885,7 @@ impl Lowerer<'_> {
             ast::Stmt::Break => out.push(Stmt::Break),
             ast::Stmt::Continue => out.push(Stmt::Continue),
             // Names are resolved, so a block is only a sequence.
-            ast::Stmt::Block(body) => {
+            ast::Stmt::Block(body) | ast::Stmt::Sequence(body) => {
                 for stmt in body {
                     self.stmt(stmt, top, out)?;
                 }
@@ -665,38 +901,196 @@ impl Lowerer<'_> {
         }
     }
 
+    fn captured(&self, local: usize) -> bool {
+        self.script.functions[self.func].captured[local]
+    }
+
+    fn captured_only(&self, locals: &[usize]) -> Vec<usize> {
+        locals
+            .iter()
+            .copied()
+            .filter(|local| self.captured(*local))
+            .collect()
+    }
+
+    /// Where `var` lives when it is shared with closures, with its name;
+    /// `None` for a plain slot.
+    fn place(&self, var: Var) -> Option<(Place, Arc<str>)> {
+        let function = &self.script.functions[self.func];
+        match var {
+            Var::Local(local) if !function.captured[local] => None,
+            Var::Local(local) => Some((Place::Cell(local), Arc::clone(&function.locals[local]))),
+            Var::Capture(index) => Some((
+                Place::Capture(index),
+                Arc::clone(&function.captures[index].name),
+            )),
+            Var::Global(local) => Some((
+                Place::Global(local),
+                Arc::clone(&self.script.functions[SCRIPT].locals[local]),
+            )),
+        }
+    }
+
+    fn read(&self, var: Var) -> Expr {
+        match self.place(var) {
+            Some((place, name)) => Expr {
+                kind: ExprKind::Load { place, name },
+                ty: TypeSet::ANY,
+            },
+            None => match var {
+                Var::Local(local) => self.local(local),
+                _ => constant(Value::Undefined),
+            },
+        }
+    }
+
+    /// The generic specialisation of `func`, which runs it as a value.
+    fn generic_spec(&self, func: FuncId) -> Result<SpecId, Error> {
+        self.analysis
+            .route_of(&generic_key(self.script, func))
+            .ok_or_else(|| internal("a function value was not analysed"))
+    }
+
+    fn closure(&self, func: FuncId) -> Result<Expr, Error> {
+        let captures = self.script.functions[func]
+            .captures
+            .iter()
+            .map(|capture| match capture.from {
+                Var::Local(local) => Ok(Place::Cell(local)),
+                Var::Capture(index) => Ok(Place::Capture(index)),
+                Var::Global(_) => Err(internal("a closure captures a global")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Expr {
+            kind: ExprKind::Closure {
+                func,
+                spec: self.generic_spec(func)?,
+                meta: Arc::clone(&self.metas[func]),
+                captures,
+            },
+            ty: TypeSet::FUNCTION,
+        })
+    }
+
+    fn args(&self, args: &[ast::Expr]) -> Result<Vec<Expr>, Error> {
+        args.iter().map(|arg| self.expr(arg)).collect()
+    }
+
     fn expr(&self, expr: &ast::Expr) -> Result<Expr, Error> {
         Ok(match expr {
             ast::Expr::Literal(value) => constant(value.clone()),
-            ast::Expr::Local(local) => self.local(*local),
-            ast::Expr::Assign { local, op, value } => {
+            ast::Expr::Name(_) => return Err(internal("a name was not resolved")),
+            ast::Expr::Var(var) => self.read(*var),
+            ast::Expr::Function(func) => self.closure(*func)?,
+            ast::Expr::FunctionRef(func) => Expr {
+                kind: ExprKind::FunctionObject {
+                    func: *func,
+                    spec: self.generic_spec(*func)?,
+                    meta: Arc::clone(&self.metas[*func]),
+                },
+                ty: TypeSet::FUNCTION,
+            },
+            ast::Expr::This { var, strict, .. } => {
+                let Some(var) = var else {
+                    return Err(internal("`this` was not resolved"));
+                };
+                Expr {
+                    kind: ExprKind::This {
+                        value: Box::new(self.read(*var)),
+                        strict: *strict,
+                    },
+                    ty: TypeSet::ANY,
+                }
+            }
+            ast::Expr::Assign { target, op, value } => {
+                let Some(var) = target.var else {
+                    return Err(internal("an assignment was not resolved"));
+                };
                 let value = self.expr(value)?;
                 let value = match op {
                     None => value,
-                    Some(op) => arith(*op, self.local(*local), value),
+                    Some(op) => arith(*op, self.read(var), value),
                 };
                 let ty = value.ty;
-                Expr {
-                    kind: ExprKind::Assign {
-                        local: *local,
+                let kind = match (self.place(var), var) {
+                    (Some((place, name)), _) => ExprKind::Store {
+                        place,
+                        name,
                         value: Box::new(value),
                     },
-                    ty,
-                }
+                    (None, Var::Local(local)) => ExprKind::Assign {
+                        local,
+                        value: Box::new(value),
+                    },
+                    (None, _) => return Err(internal("a global is not a place")),
+                };
+                Expr { kind, ty }
             }
             ast::Expr::Update {
-                local,
+                target,
                 increment,
                 prefix,
-            } => Expr {
-                kind: ExprKind::Increment {
-                    local: *local,
-                    delta: if *increment { 1.0 } else { -1.0 },
-                    prefix: *prefix,
-                    from: self.locals[*local].single(),
-                },
-                ty: types::number_result(&[self.locals[*local]]),
-            },
+            } => {
+                let Some(var) = target.var else {
+                    return Err(internal("an update was not resolved"));
+                };
+                let delta = if *increment { 1.0 } else { -1.0 };
+                match (self.place(var), var) {
+                    (Some((place, name)), _) => Expr {
+                        kind: ExprKind::IncrementPlace {
+                            place,
+                            name,
+                            delta,
+                            prefix: *prefix,
+                        },
+                        ty: TypeSet::NUMBER,
+                    },
+                    (None, Var::Local(local)) => Expr {
+                        kind: ExprKind::Increment {
+                            local,
+                            delta,
+                            prefix: *prefix,
+                            from: self.locals[local].single(),
+                        },
+                        ty: types::number_result(&[self.locals[local]]),
+                    },
+                    (None, _) => return Err(internal("a global is not a place")),
+                }
+            }
+            ast::Expr::CallValue { callee, args, text } => {
+                let callee = self.expr(callee)?;
+                let args = self.args(args)?;
+                let types: Vec<TypeSet> = args.iter().map(|arg| arg.ty).collect();
+                Expr {
+                    ty: types::call_result(callee.ty, &types),
+                    kind: ExprKind::CallValue {
+                        callee: Box::new(callee),
+                        args,
+                        text: Arc::clone(text),
+                    },
+                }
+            }
+            ast::Expr::CallMethod {
+                object,
+                key,
+                args,
+                text,
+            } => {
+                let object = self.expr(object)?;
+                let (key, key_ty) = self.key(key)?;
+                let args = self.args(args)?;
+                let types: Vec<TypeSet> = args.iter().map(|arg| arg.ty).collect();
+                let callee = types::reachable(&[object.ty, key_ty], TypeSet::ANY);
+                Expr {
+                    ty: types::call_result(callee, &types),
+                    kind: ExprKind::CallMethod {
+                        object: Box::new(object),
+                        key,
+                        args,
+                        text: Arc::clone(text),
+                    },
+                }
+            }
             ast::Expr::Unary { op, operand } => unary(*op, self.expr(operand)?),
             ast::Expr::Binary { op, left, right } => {
                 binary(*op, self.expr(left)?, self.expr(right)?)
@@ -789,6 +1183,7 @@ impl Lowerer<'_> {
                 key,
                 op,
                 value,
+                strict,
             } => {
                 let object = self.expr(object)?;
                 let (prop, key_ty) = self.key(key)?;
@@ -807,6 +1202,7 @@ impl Lowerer<'_> {
                         key: prop,
                         op: *op,
                         value: Box::new(value),
+                        strict: *strict,
                     },
                     ty,
                 }
@@ -816,6 +1212,7 @@ impl Lowerer<'_> {
                 key,
                 increment,
                 prefix,
+                strict,
             } => {
                 let object = self.expr(object)?;
                 let (prop, key_ty) = self.key(key)?;
@@ -826,6 +1223,7 @@ impl Lowerer<'_> {
                         key: prop,
                         delta: if *increment { 1.0 } else { -1.0 },
                         prefix: *prefix,
+                        strict: *strict,
                     },
                     ty,
                 }

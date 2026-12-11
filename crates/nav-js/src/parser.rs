@@ -2,24 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Recursive-descent parser for the supported subset, with name resolution.
+//! Recursive-descent parser for the supported subset.
 //!
 //! Every construct outside the subset is rejected with
-//! [`ErrorKind::Unsupported`] instead of being approximated. Two rules keep
-//! resolution exact without a separate pass:
-//!
-//! - functions are declared at the top level only, and are collected before
-//!   parsing so that a call may precede the declaration;
-//! - a name that is used in a block before a `let` or `const` of the same
-//!   name is declared in that block is rejected, since JavaScript would
-//!   refer to the later declaration (its temporal dead zone).
+//! [`ErrorKind::Unsupported`] instead of being approximated. Names are left
+//! as written: [`crate::resolve`] resolves them once the whole script is
+//! known, since a function may use a variable declared after it. The parser
+//! keeps what only the syntax tells: the source text of each function, the
+//! name an anonymous function receives from what it is assigned to, strict
+//! mode, and the text V8 uses for a callee in its errors.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{
-    ArithOp, BinaryOp, CompareOp, Expr, FuncId, Function, Key, LocalId, LogicalOp, SCRIPT, Script,
-    Stmt, UnaryOp,
+    ArithOp, BinaryOp, CompareOp, Expr, FuncId, Function, FunctionKind, Ident, Key, LogicalOp,
+    SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::heap;
 use crate::lexer::{Lexed, Token, tokenize};
@@ -92,49 +89,58 @@ const UNSUPPORTED_ASSIGNMENT: &[&str] = &[
 
 pub(crate) fn parse(source: &str) -> Result<Script, Error> {
     let tokens = tokenize(source)?;
-    let mut parser = Parser {
+    let matching = matching_parens(&tokens);
+    let parser = Parser {
         source,
         tokens,
+        matching,
         pos: 0,
-        function_ids: HashMap::new(),
         functions: Vec::new(),
-        context: Context::new(false),
+        context: Context::new(false, false),
         depth: 0,
     };
-    parser.declare_functions()?;
     parser.script()
 }
 
-struct Binding {
-    name: Box<str>,
-    local: LocalId,
-    constant: bool,
+/// For each `(`, the index of its `)`, so that telling an arrow function
+/// from a parenthesis takes one look.
+fn matching_parens(tokens: &[Lexed]) -> Vec<Option<usize>> {
+    let mut matching = vec![None; tokens.len()];
+    let mut open = Vec::new();
+    for (index, lexed) in tokens.iter().enumerate() {
+        match lexed.token {
+            Token::Punct("(") => open.push(index),
+            Token::Punct(")") => {
+                if let Some(start) = open.pop() {
+                    matching[start] = Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    matching
 }
 
-#[derive(Default)]
-struct Scope {
-    bindings: Vec<Binding>,
-    /// Names looked up while this scope was open and not found in it.
-    seen: Vec<Box<str>>,
-}
+/// Parameter names with their offsets.
+type Params = Vec<(Arc<str>, usize)>;
 
 /// The function being parsed.
 struct Context {
-    scopes: Vec<Scope>,
-    locals: Vec<Box<str>>,
-    constants: Vec<bool>,
     loops: usize,
+    /// Blocks and branches entered: functions may only be declared outside
+    /// them.
+    nested: usize,
     in_function: bool,
+    strict: bool,
 }
 
 impl Context {
-    fn new(in_function: bool) -> Self {
+    fn new(in_function: bool, strict: bool) -> Self {
         Self {
-            scopes: vec![Scope::default()],
-            locals: Vec::new(),
-            constants: Vec::new(),
             loops: 0,
+            nested: 0,
             in_function,
+            strict,
         }
     }
 }
@@ -142,8 +148,8 @@ impl Context {
 struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Lexed>,
+    matching: Vec<Option<usize>>,
     pos: usize,
-    function_ids: HashMap<Box<str>, FuncId>,
     functions: Vec<Option<Function>>,
     context: Context,
     depth: usize,
@@ -179,8 +185,106 @@ fn logical(op: LogicalOp, left: Expr, right: Expr) -> Expr {
 
 fn flatten(stmt: Stmt) -> Vec<Stmt> {
     match stmt {
-        Stmt::Block(body) => body,
+        Stmt::Block(body) | Stmt::Sequence(body) => body,
         stmt => vec![stmt],
+    }
+}
+
+/// The text V8 uses for a callee in "... is not a function", so that the
+/// errors read the same.
+fn callee_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Name(ident) => ident.name.to_string(),
+        Expr::This { .. } => "this".to_owned(),
+        Expr::Literal(Value::String(text)) => format!("\"{text}\""),
+        Expr::Literal(value) => value.to_string(),
+        Expr::Member { object, key } => member_text(object, key),
+        Expr::CallValue { callee, .. } => format!("{}(...)", callee_text(callee)),
+        Expr::CallMethod { object, key, .. } => format!("{}(...)", member_text(object, key)),
+        Expr::Binary { op, left, right } => {
+            let op = match op {
+                BinaryOp::Arith(ArithOp::Add) => "+",
+                BinaryOp::Arith(ArithOp::Sub) => "-",
+                BinaryOp::Arith(ArithOp::Mul) => "*",
+                BinaryOp::Arith(ArithOp::Div) => "/",
+                BinaryOp::Arith(ArithOp::Rem) => "%",
+                BinaryOp::Compare(CompareOp::Lt) => "<",
+                BinaryOp::Compare(CompareOp::Gt) => ">",
+                BinaryOp::Compare(CompareOp::Le) => "<=",
+                BinaryOp::Compare(CompareOp::Ge) => ">=",
+                BinaryOp::StrictEq => "===",
+                BinaryOp::StrictNe => "!==",
+            };
+            format!("({} {op} {})", callee_text(left), callee_text(right))
+        }
+        Expr::Logical { op, left, right } => {
+            let op = match op {
+                LogicalOp::And => "&&",
+                LogicalOp::Or => "||",
+            };
+            format!("({} {op} {})", callee_text(left), callee_text(right))
+        }
+        // V8 folds a negated number literal into a literal.
+        Expr::Unary {
+            op: UnaryOp::Minus,
+            operand,
+        } if matches!(**operand, Expr::Literal(Value::Number(_))) => {
+            format!("-{}", callee_text(operand))
+        }
+        Expr::Unary { op, operand } => {
+            let op = match op {
+                UnaryOp::Minus => "-",
+                UnaryOp::Plus => "+",
+                UnaryOp::Not => "!",
+                UnaryOp::Typeof => "typeof ",
+            };
+            format!("({op}{})", callee_text(operand))
+        }
+        Expr::Assign { target, .. } => target.name.to_string(),
+        Expr::Array(elements) => {
+            let elements: Vec<String> = elements.iter().map(callee_text).collect();
+            format!("[{}]", elements.join(","))
+        }
+        Expr::Object(properties) if properties.is_empty() => "{}".to_owned(),
+        _ => "(intermediate value)".to_owned(),
+    }
+}
+
+fn member_text(object: &Expr, key: &Key) -> String {
+    let object = callee_text(object);
+    match key {
+        Key::Static(name) => format!("{object}.{name}"),
+        Key::Computed(key) => match &**key {
+            Expr::Literal(Value::String(name)) => format!("{object}.{name}"),
+            key => format!("{object}[{}]", callee_text(key)),
+        },
+    }
+}
+
+fn new_function(
+    name: Arc<str>,
+    kind: FunctionKind,
+    param_names: Vec<(Arc<str>, usize)>,
+    body: Vec<Stmt>,
+    strict: bool,
+    source: Arc<str>,
+) -> Function {
+    Function {
+        name,
+        kind,
+        parent: None,
+        params: param_names.len(),
+        param_names,
+        locals: Vec::new(),
+        captured: Vec::new(),
+        captures: Vec::new(),
+        this_local: None,
+        binds_own_name: false,
+        self_local: None,
+        top_level: false,
+        strict,
+        source,
+        body,
     }
 }
 
@@ -193,6 +297,14 @@ impl Parser<'_> {
 
     fn offset(&self) -> usize {
         self.tokens[self.pos].offset
+    }
+
+    /// The offset just past the last token consumed.
+    fn previous_end(&self) -> usize {
+        self.pos
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index))
+            .map_or(0, |lexed| lexed.end)
     }
 
     fn newline_before(&self) -> bool {
@@ -283,11 +395,11 @@ impl Parser<'_> {
 
     // Names.
 
-    fn identifier(&mut self) -> Result<(Box<str>, usize), Error> {
+    fn identifier(&mut self) -> Result<(Arc<str>, usize), Error> {
         let offset = self.offset();
         match self.token() {
             Token::Ident(name) if !RESERVED.contains(&&**name) => {
-                let name = name.clone();
+                let name = Arc::from(&**name);
                 self.advance();
                 Ok((name, offset))
             }
@@ -295,7 +407,7 @@ impl Parser<'_> {
         }
     }
 
-    fn binding_name(&mut self) -> Result<(Box<str>, usize), Error> {
+    fn binding_name(&mut self) -> Result<(Arc<str>, usize), Error> {
         let (name, offset) = self.identifier()?;
         if PROTECTED.contains(&&*name) {
             return Err(self.error_at(
@@ -307,129 +419,46 @@ impl Parser<'_> {
         Ok((name, offset))
     }
 
-    fn declare(&mut self, name: Box<str>, constant: bool, offset: usize) -> Result<LocalId, Error> {
-        let at_script_top = !self.context.in_function && self.context.scopes.len() == 1;
-        let local = self.context.locals.len();
-        let Some(scope) = self.context.scopes.last_mut() else {
-            return Err(Error::new(ErrorKind::Internal, "no scope to declare in"));
-        };
-        if scope.bindings.iter().any(|binding| binding.name == name)
-            || (at_script_top && self.function_ids.contains_key(&name))
+    /// Gives an anonymous function the name of what it is assigned to when
+    /// it is created, as `NamedEvaluation` does.
+    fn name_function(&mut self, value: &Expr, name: &Arc<str>) {
+        if let Expr::Function(id) = value
+            && let Some(Some(function)) = self.functions.get_mut(*id)
+            && function.name.is_empty()
+            && matches!(
+                function.kind,
+                FunctionKind::Expression | FunctionKind::Arrow
+            )
         {
-            return Err(Error::at(
-                ErrorKind::Syntax,
-                format!("`{name}` is already declared"),
-                self.source,
-                offset,
-            ));
-        }
-        if scope.seen.contains(&name) {
-            return Err(Error::at(
-                ErrorKind::Unsupported,
-                format!("`{name}` is used before its declaration"),
-                self.source,
-                offset,
-            ));
-        }
-        scope.bindings.push(Binding {
-            name: name.clone(),
-            local,
-            constant,
-        });
-        self.context.locals.push(name);
-        self.context.constants.push(constant);
-        Ok(local)
-    }
-
-    /// Finds the innermost binding of `name`, recording the lookup in every
-    /// scope it passes through.
-    fn lookup(&mut self, name: &str) -> Option<(LocalId, bool)> {
-        for scope in self.context.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.bindings.iter().find(|binding| &*binding.name == name) {
-                return Some((binding.local, binding.constant));
-            }
-            if !scope.seen.iter().any(|seen| &**seen == name) {
-                scope.seen.push(name.into());
-            }
-        }
-        None
-    }
-
-    /// Resolves the target of an assignment or of `++` and `--`.
-    fn assignment_target(&mut self, name: &str, offset: usize) -> Result<LocalId, Error> {
-        match self.lookup(name) {
-            Some((local, false)) => Ok(local),
-            Some((_, true)) => Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!("`{name}` is a constant"),
-                offset,
-            )),
-            None if self.function_ids.contains_key(name) => Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!("cannot assign to function `{name}`"),
-                offset,
-            )),
-            None => Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!(
-                    "`{name}` is not a local variable or parameter; globals are not supported yet"
-                ),
-                offset,
-            )),
+            function.name = Arc::clone(name);
         }
     }
 
     // Script and functions.
 
-    fn declare_functions(&mut self) -> Result<(), Error> {
-        let mut depth = 0i64;
-        let mut names = Vec::new();
-        for (index, lexed) in self.tokens.iter().enumerate() {
-            match &lexed.token {
-                Token::Punct("{") => depth += 1,
-                Token::Punct("}") => depth -= 1,
-                Token::Ident(word) if depth == 0 && &**word == "function" => {
-                    if let Some(Lexed {
-                        token: Token::Ident(name),
-                        offset,
-                        ..
-                    }) = self.tokens.get(index + 1)
-                    {
-                        names.push((name.clone(), *offset));
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (name, offset) in names {
-            if self.function_ids.contains_key(&name) {
-                return Err(self.error_at(
-                    ErrorKind::Unsupported,
-                    format!("function `{name}` is declared twice"),
-                    offset,
-                ));
-            }
-            let id = self.function_ids.len() + 1;
-            self.function_ids.insert(name, id);
-        }
-        self.functions = (0..=self.function_ids.len()).map(|_| None).collect();
-        Ok(())
-    }
-
     fn script(mut self) -> Result<Script, Error> {
+        self.functions.push(None);
+        self.context.strict = self.directives();
         let mut body = Vec::new();
         while !self.at_eof() {
-            if self.is_word("function") {
-                self.function_declaration()?;
-            } else {
-                body.push(self.statement()?);
-            }
+            body.push(self.statement()?);
         }
-        let context = std::mem::replace(&mut self.context, Context::new(false));
+        let source: Arc<str> = Arc::from(self.source);
         self.functions[SCRIPT] = Some(Function {
             name: "<script>".into(),
+            kind: FunctionKind::Script,
+            parent: None,
+            param_names: Vec::new(),
             params: 0,
-            locals: context.locals,
+            locals: Vec::new(),
+            captured: Vec::new(),
+            captures: Vec::new(),
+            this_local: None,
+            binds_own_name: false,
+            self_local: None,
+            top_level: false,
+            strict: self.context.strict,
+            source,
             body,
         });
         let functions = self
@@ -437,65 +466,168 @@ impl Parser<'_> {
             .into_iter()
             .map(|function| {
                 function.ok_or_else(|| {
-                    Error::new(ErrorKind::Internal, "a declared function was not parsed")
+                    Error::new(ErrorKind::Internal, "a function was not finished parsing")
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Script { functions })
     }
 
-    fn function_declaration(&mut self) -> Result<(), Error> {
-        self.advance();
+    /// Reads the directive prologue at the start of a body, without
+    /// consuming it, and returns whether it makes the code strict.
+    fn directives(&self) -> bool {
+        let mut index = self.pos;
+        let mut strict = self.context.strict;
+        while let Some(Lexed {
+            token: Token::String(text),
+            offset,
+            end,
+            ..
+        }) = self.tokens.get(index)
+        {
+            let next = self.tokens.get(index + 1);
+            let ends = matches!(
+                next,
+                Some(Lexed {
+                    token: Token::Punct(";" | "}") | Token::Eof,
+                    ..
+                }) | Some(Lexed {
+                    token: Token::Ident(_) | Token::String(_) | Token::Number(_),
+                    newline_before: true,
+                    ..
+                })
+            );
+            if !ends {
+                break;
+            }
+            // Only the exact text counts: an escape makes it an ordinary
+            // string.
+            if &**text == "use strict" && end - offset == "'use strict'".len() {
+                strict = true;
+            }
+            index += 1;
+            if matches!(
+                self.tokens.get(index).map(|lexed| &lexed.token),
+                Some(Token::Punct(";"))
+            ) {
+                index += 1;
+            }
+        }
+        strict
+    }
+
+    /// Parses a function after its name, from `(`: the parameters and the
+    /// body. `start` is where its source text begins.
+    fn function_rest(
+        &mut self,
+        name: Arc<str>,
+        kind: FunctionKind,
+        start: usize,
+    ) -> Result<FuncId, Error> {
         if self.is_punct("*") {
             return Err(self.unsupported("generator functions are not supported"));
         }
-        let (name, _) = self.identifier()?;
-        let Some(&id) = self.function_ids.get(&name) else {
-            return Err(self.error(ErrorKind::Internal, "function was not collected"));
-        };
         self.expect_punct("(")?;
-        let outer = std::mem::replace(&mut self.context, Context::new(true));
-        let result = self.function_rest();
-        let context = std::mem::replace(&mut self.context, outer);
-        let (params, body) = result?;
-        self.functions[id] = Some(Function {
-            name,
-            params,
-            locals: context.locals,
-            body,
-        });
-        Ok(())
+        let id = self.functions.len();
+        self.functions.push(None);
+        let strict = self.context.strict;
+        let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
+        let result = self.function_parts();
+        self.context = outer;
+        let (param_names, body, strict) = result?;
+        let source = Arc::from(&self.source[start..self.previous_end()]);
+        self.functions[id] = Some(new_function(name, kind, param_names, body, strict, source));
+        Ok(id)
     }
 
-    /// Parses the parameters after `(` and the body. Parameters and the
-    /// top-level declarations of the body share one scope, as in JavaScript.
-    fn function_rest(&mut self) -> Result<(usize, Vec<Stmt>), Error> {
-        let mut params = 0;
+    fn function_parts(&mut self) -> Result<(Params, Vec<Stmt>, bool), Error> {
+        let params = self.parameters()?;
+        self.expect_punct("{")?;
+        self.context.strict = self.directives();
+        let body = self.statements_until_brace()?;
+        Ok((params, body, self.context.strict))
+    }
+
+    /// The parameters after `(`, through `)`.
+    fn parameters(&mut self) -> Result<Params, Error> {
+        let mut params: Params = Vec::new();
         while !self.eat_punct(")") {
             if self.is_punct("...") {
                 return Err(self.unsupported("rest parameters are not supported"));
+            }
+            if self.is_punct("[") || self.is_punct("{") {
+                return Err(self.unsupported("destructuring parameters are not supported"));
             }
             let (name, offset) = self.binding_name()?;
             if self.is_punct("=") {
                 return Err(self.unsupported("default parameter values are not supported"));
             }
-            if self.context.locals.contains(&name) {
+            if params.iter().any(|(other, _)| *other == name) {
                 return Err(self.error_at(
                     ErrorKind::Unsupported,
                     format!("parameter `{name}` is declared twice"),
                     offset,
                 ));
             }
-            self.declare(name, false, offset)?;
-            params += 1;
+            params.push((name, offset));
             if !self.eat_punct(",") {
                 self.expect_punct(")")?;
                 break;
             }
         }
-        self.expect_punct("{")?;
-        let body = self.statements_until_brace()?;
-        Ok((params, body))
+        Ok(params)
+    }
+
+    /// `(a, b) => body` or `a => body`, from its first token.
+    fn arrow_function(&mut self) -> Result<Expr, Error> {
+        let start = self.offset();
+        let params = if self.eat_punct("(") {
+            self.parameters()?
+        } else {
+            let param = self.binding_name()?;
+            vec![param]
+        };
+        if self.newline_before() {
+            return Err(self.syntax("a line break cannot come before `=>`"));
+        }
+        self.expect_punct("=>")?;
+        let id = self.functions.len();
+        self.functions.push(None);
+        let strict = self.context.strict;
+        let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
+        let result = self.arrow_body();
+        self.context = outer;
+        let (body, strict) = result?;
+        let source = Arc::from(&self.source[start..self.previous_end()]);
+        self.functions[id] = Some(new_function(
+            Arc::from(""),
+            FunctionKind::Arrow,
+            params,
+            body,
+            strict,
+            source,
+        ));
+        Ok(Expr::Function(id))
+    }
+
+    fn arrow_body(&mut self) -> Result<(Vec<Stmt>, bool), Error> {
+        if self.eat_punct("{") {
+            self.context.strict = self.directives();
+            let body = self.statements_until_brace()?;
+            return Ok((body, self.context.strict));
+        }
+        let value = self.assignment()?;
+        Ok((vec![Stmt::Return(Some(value))], self.context.strict))
+    }
+
+    /// Whether the `(` at the current position starts the parameters of an
+    /// arrow function.
+    fn arrow_ahead(&self) -> bool {
+        self.matching
+            .get(self.pos)
+            .copied()
+            .flatten()
+            .is_some_and(|close| self.punct_at(close + 1) == Some("=>"))
     }
 
     // Statements.
@@ -509,9 +641,9 @@ impl Parser<'_> {
 
     fn statement_inner(&mut self) -> Result<Stmt, Error> {
         if self.eat_punct("{") {
-            self.context.scopes.push(Scope::default());
+            self.context.nested += 1;
             let body = self.statements_until_brace();
-            self.context.scopes.pop();
+            self.context.nested -= 1;
             return Ok(Stmt::Block(body?));
         }
         if self.eat_punct(";") {
@@ -536,9 +668,9 @@ impl Parser<'_> {
             Some("return") => self.return_statement(),
             Some("break") => self.jump_statement(true),
             Some("continue") => self.jump_statement(false),
-            Some("function") => {
-                Err(self
-                    .unsupported("functions can only be declared at the top level of the script"))
+            Some("function") => self.function_declaration(),
+            Some("async") if matches!(self.tokens.get(self.pos + 1), Some(Lexed { token: Token::Ident(word), newline_before: false, .. }) if &**word == "function") => {
+                Err(self.unsupported("async functions are not supported yet"))
             }
             Some(
                 word @ ("do" | "switch" | "try" | "throw" | "class" | "import" | "export" | "with"
@@ -559,14 +691,39 @@ impl Parser<'_> {
         Ok(body)
     }
 
-    /// The body of a branch or a loop.
+    /// The body of a branch or a loop. A block keeps its own scope: the
+    /// resolver treats the list as one.
     fn substatement(&mut self) -> Result<Vec<Stmt>, Error> {
         if self.is_word("let") || self.is_word("const") {
             return Err(self.syntax(
                 "a declaration cannot be the whole body of a branch or a loop; wrap it in `{}`",
             ));
         }
-        Ok(flatten(self.statement()?))
+        self.context.nested += 1;
+        let statement = self.statement();
+        self.context.nested -= 1;
+        Ok(match statement? {
+            Stmt::Block(body) => body,
+            stmt => vec![stmt],
+        })
+    }
+
+    /// `function f() {}` as a statement: only directly in a function body or
+    /// in the script, where it is hoisted.
+    fn function_declaration(&mut self) -> Result<Stmt, Error> {
+        let start = self.offset();
+        if self.context.nested > 0 {
+            return Err(self.unsupported(
+                "functions can only be declared directly in a function body or the script",
+            ));
+        }
+        self.advance();
+        if self.is_punct("*") {
+            return Err(self.unsupported("generator functions are not supported"));
+        }
+        let (name, offset) = self.binding_name()?;
+        let func = self.function_rest(name, FunctionKind::Declaration, start)?;
+        Ok(Stmt::FunctionDecl { func, offset })
     }
 
     fn declaration(&mut self) -> Result<Stmt, Error> {
@@ -574,9 +731,14 @@ impl Parser<'_> {
         self.advance();
         let mut declared = Vec::new();
         loop {
+            if self.is_punct("[") || self.is_punct("{") {
+                return Err(self.unsupported("destructuring declarations are not supported yet"));
+            }
             let (name, offset) = self.binding_name()?;
             let init = if self.eat_punct("=") {
-                Some(self.assignment()?)
+                let value = self.assignment()?;
+                self.name_function(&value, &name);
+                Some(value)
             } else {
                 // `for (const x of ...)` is reported by the loop as
                 // unsupported rather than as a syntax error.
@@ -585,10 +747,11 @@ impl Parser<'_> {
                 }
                 None
             };
-            // Declared after its initializer: `let x = x` reads the outer `x`
-            // in the parser, which `declare` then rejects.
-            let local = self.declare(name, constant, offset)?;
-            declared.push(Stmt::Declare { local, init });
+            declared.push(Stmt::Declare {
+                target: Ident::new(name, offset),
+                constant,
+                init,
+            });
             if !self.eat_punct(",") {
                 break;
             }
@@ -598,7 +761,7 @@ impl Parser<'_> {
         {
             return Ok(single);
         }
-        Ok(Stmt::Block(declared))
+        Ok(Stmt::Sequence(declared))
     }
 
     fn if_statement(&mut self) -> Result<Stmt, Error> {
@@ -642,10 +805,7 @@ impl Parser<'_> {
             return Err(self.unsupported("`for await` loops are not supported"));
         }
         self.expect_punct("(")?;
-        self.context.scopes.push(Scope::default());
-        let result = self.for_rest();
-        self.context.scopes.pop();
-        result
+        self.for_rest()
     }
 
     fn for_rest(&mut self) -> Result<Stmt, Error> {
@@ -685,6 +845,7 @@ impl Parser<'_> {
             condition,
             update,
             body,
+            per_iteration: Vec::new(),
         })
     }
 
@@ -765,12 +926,18 @@ impl Parser<'_> {
             if RESERVED.contains(&&*name) {
                 return Err(self.syntax(format!("cannot assign to `{name}`")));
             }
+            if PROTECTED.contains(&&*name) && !matches!(&*name, "eval" | "arguments") {
+                return Err(self.unsupported(format!("cannot assign to `{name}`")));
+            }
             self.advance();
             self.advance();
             let value = self.assignment()?;
-            let local = self.assignment_target(&name, offset)?;
+            let name: Arc<str> = Arc::from(&*name);
+            if op.is_none() {
+                self.name_function(&value, &name);
+            }
             return Ok(Expr::Assign {
-                local,
+                target: Ident::new(name, offset),
                 op,
                 value: Box::new(value),
             });
@@ -791,6 +958,7 @@ impl Parser<'_> {
                 key,
                 op,
                 value: Box::new(value),
+                strict: self.context.strict,
             });
         }
         if let Token::Punct(punct) = self.token()
@@ -982,18 +1150,13 @@ impl Parser<'_> {
     fn postfix(&mut self) -> Result<Expr, Error> {
         let offset = self.offset();
         let mut expression = self.primary()?;
-        // Each access nests one level, like a parenthesis.
+        // Each access and call nests one level, like a parenthesis.
         let mut accesses = 0;
         let result = self.accesses(&mut expression, &mut accesses);
         self.depth -= accesses;
         result?;
         if self.is_punct("?.") {
             return Err(self.unsupported("optional chaining is not supported yet"));
-        }
-        if self.is_punct("(") {
-            return Err(self.unsupported(
-                "calling a property or the result of an expression is not supported yet",
-            ));
         }
         if (self.is_punct("++") || self.is_punct("--")) && !self.newline_before() {
             let increment = self.is_punct("++");
@@ -1003,13 +1166,16 @@ impl Parser<'_> {
         Ok(expression)
     }
 
-    /// Parses `.name` and `[key]` accesses after `expression`.
+    /// Parses `.name`, `[key]` and `(arguments)` after `expression`.
     fn accesses(&mut self, expression: &mut Expr, accesses: &mut usize) -> Result<(), Error> {
         loop {
             let key = if self.eat_punct(".") {
                 let name = match self.token() {
                     // Any identifier name, keywords included: `o.if`.
                     Token::Ident(name) => Arc::from(&**name),
+                    Token::Punct("#") => {
+                        return Err(self.unsupported("private names are not supported"));
+                    }
                     _ => {
                         return Err(self.syntax(format!(
                             "expected a property name after `.`, found {}",
@@ -1023,6 +1189,27 @@ impl Parser<'_> {
                 let key = self.expression()?;
                 self.expect_punct("]")?;
                 Key::Computed(Box::new(key))
+            } else if self.is_punct("(") {
+                self.advance();
+                let args = self.arguments()?;
+                self.enter()?;
+                *accesses += 1;
+                let callee = std::mem::replace(expression, Expr::Literal(Value::Undefined));
+                let text: Arc<str> = Arc::from(callee_text(&callee));
+                *expression = match callee {
+                    Expr::Member { object, key } => Expr::CallMethod {
+                        object,
+                        key,
+                        args,
+                        text,
+                    },
+                    callee => Expr::CallValue {
+                        callee: Box::new(callee),
+                        args,
+                        text,
+                    },
+                };
+                continue;
             } else {
                 return Ok(());
             };
@@ -1036,6 +1223,22 @@ impl Parser<'_> {
         }
     }
 
+    /// The arguments of a call after `(`, through `)`.
+    fn arguments(&mut self) -> Result<Vec<Expr>, Error> {
+        let mut args = Vec::new();
+        while !self.eat_punct(")") {
+            if self.is_punct("...") {
+                return Err(self.unsupported("spread arguments are not supported yet"));
+            }
+            args.push(self.assignment()?);
+            if !self.eat_punct(",") {
+                self.expect_punct(")")?;
+                break;
+            }
+        }
+        Ok(args)
+    }
+
     /// `++target`, `target++` and their `--` forms.
     fn update(
         &mut self,
@@ -1045,16 +1248,16 @@ impl Parser<'_> {
         offset: usize,
     ) -> Result<Expr, Error> {
         match target {
-            Expr::Local(local) => {
-                if self.context.constants.get(local).copied().unwrap_or(false) {
+            Expr::Name(target) => {
+                if PROTECTED.contains(&&*target.name) {
                     return Err(self.error_at(
                         ErrorKind::Unsupported,
-                        "cannot update a constant",
+                        format!("cannot update `{}`", target.name),
                         offset,
                     ));
                 }
                 Ok(Expr::Update {
-                    local,
+                    target,
                     increment,
                     prefix,
                 })
@@ -1064,6 +1267,7 @@ impl Parser<'_> {
                 key,
                 increment,
                 prefix,
+                strict: self.context.strict,
             }),
             _ => Err(self.error_at(ErrorKind::Syntax, "invalid update target", offset)),
         }
@@ -1137,12 +1341,18 @@ impl Parser<'_> {
                 ));
             }
             let value = if self.eat_punct(":") {
-                self.assignment()?
+                let value = self.assignment()?;
+                self.name_function(&value, &key);
+                value
             } else if self.is_punct("(") {
-                return Err(self.unsupported("methods are not supported yet"));
+                Expr::Function(self.function_rest(
+                    Arc::clone(&key),
+                    FunctionKind::Method,
+                    offset,
+                )?)
             } else if identifier && !RESERVED.contains(&&*key) {
                 // Shorthand `{name}` reads the variable `name`.
-                self.identifier_expression(&key, offset)?
+                self.identifier_expression(&key, offset)
             } else {
                 return Err(self.syntax(format!("expected `:`, found {}", self.describe())));
             };
@@ -1168,12 +1378,12 @@ impl Parser<'_> {
                 Ok(Expr::Literal(Value::String(Arc::from(text))))
             }
             Token::Punct("(") => {
+                if self.arrow_ahead() {
+                    return self.arrow_function();
+                }
                 self.advance();
                 let expression = self.expression()?;
                 self.expect_punct(")")?;
-                if self.is_punct("=>") {
-                    return Err(self.unsupported("arrow functions are not supported"));
-                }
                 Ok(expression)
             }
             Token::Punct("[") => self.array_literal(),
@@ -1189,76 +1399,73 @@ impl Parser<'_> {
                     self.advance();
                     Ok(Expr::Literal(Value::Null))
                 }
-                "function" => Err(self.unsupported("function expressions are not supported")),
-                "this" | "new" | "class" | "super" | "import" | "yield" | "await" | "delete"
-                | "void" => Err(self.unsupported(format!("`{word}` is not supported"))),
+                "function" => {
+                    self.advance();
+                    if self.is_punct("*") {
+                        return Err(self.unsupported("generator functions are not supported"));
+                    }
+                    let named = matches!(self.token(), Token::Ident(_));
+                    let name = if named {
+                        self.binding_name()?.0
+                    } else {
+                        Arc::from("")
+                    };
+                    let id = self.function_rest(name, FunctionKind::Expression, offset)?;
+                    if let Some(Some(function)) = self.functions.get_mut(id) {
+                        function.binds_own_name = named;
+                    }
+                    Ok(Expr::Function(id))
+                }
+                "this" => {
+                    self.advance();
+                    Ok(Expr::This {
+                        offset,
+                        var: None,
+                        strict: self.context.strict,
+                    })
+                }
+                "async"
+                    if matches!(
+                        self.tokens.get(self.pos + 1),
+                        Some(Lexed {
+                            token: Token::Ident(_),
+                            newline_before: false,
+                            ..
+                        })
+                    ) || self
+                        .matching
+                        .get(self.pos + 1)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|close| self.punct_at(close + 1) == Some("=>")) =>
+                {
+                    Err(self.unsupported("async functions are not supported yet"))
+                }
+                "new" | "class" | "super" | "import" | "yield" | "await" | "delete" | "void" => {
+                    Err(self.unsupported(format!("`{word}` is not supported yet")))
+                }
                 _ if RESERVED.contains(&&*word) => {
                     Err(self.syntax(format!("unexpected keyword `{word}`")))
                 }
                 _ => {
-                    self.advance();
-                    if self.is_punct("=>") {
-                        return Err(self.unsupported("arrow functions are not supported"));
+                    if self.punct_at(self.pos + 1) == Some("=>") {
+                        return self.arrow_function();
                     }
-                    self.identifier_expression(&word, offset)
+                    self.advance();
+                    Ok(self.identifier_expression(&word, offset))
                 }
             },
         }
     }
 
-    fn identifier_expression(&mut self, name: &str, offset: usize) -> Result<Expr, Error> {
-        if self.is_punct("(") {
-            return self.call(name, offset);
-        }
-        if let Some((local, _)) = self.lookup(name) {
-            return Ok(Expr::Local(local));
-        }
+    /// A name read as a value; the three global constants cannot be
+    /// declared, so they are known here.
+    fn identifier_expression(&mut self, name: &str, offset: usize) -> Expr {
         match name {
-            "undefined" => Ok(Expr::Literal(Value::Undefined)),
-            "NaN" => Ok(Expr::Literal(Value::Number(f64::NAN))),
-            "Infinity" => Ok(Expr::Literal(Value::Number(f64::INFINITY))),
-            _ if self.function_ids.contains_key(name) => Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!("function `{name}` can only be called directly"),
-                offset,
-            )),
-            _ => Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!(
-                    "`{name}` is not a local variable or parameter; globals are not supported yet"
-                ),
-                offset,
-            )),
+            "undefined" => Expr::Literal(Value::Undefined),
+            "NaN" => Expr::Literal(Value::Number(f64::NAN)),
+            "Infinity" => Expr::Literal(Value::Number(f64::INFINITY)),
+            _ => Expr::Name(Ident::new(Arc::from(name), offset)),
         }
-    }
-
-    fn call(&mut self, name: &str, offset: usize) -> Result<Expr, Error> {
-        if self.lookup(name).is_some() {
-            return Err(self.error_at(
-                ErrorKind::Unsupported,
-                "only declared functions can be called, not variables",
-                offset,
-            ));
-        }
-        let Some(&callee) = self.function_ids.get(name) else {
-            return Err(self.error_at(
-                ErrorKind::Unsupported,
-                format!("`{name}` is not a declared function; globals are not supported yet"),
-                offset,
-            ));
-        };
-        self.advance();
-        let mut args = Vec::new();
-        while !self.eat_punct(")") {
-            if self.is_punct("...") {
-                return Err(self.unsupported("spread arguments are not supported"));
-            }
-            args.push(self.assignment()?);
-            if !self.eat_punct(",") {
-                self.expect_punct(")")?;
-                break;
-            }
-        }
-        Ok(Expr::Call { callee, args })
     }
 }

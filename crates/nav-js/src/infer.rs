@@ -18,10 +18,16 @@
 //!
 //! Variables are typed flow-insensitively: a variable has one type, the union
 //! of everything assigned to it.
+//!
+//! A function called through a value (a closure, a function passed as an
+//! argument) is not known at the call: it runs its generic specialisation,
+//! whose parameters accept any type, and the call may return any type. A
+//! variable captured by a closure may change behind the back of the code
+//! being typed, so it has any type too.
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::ast::{Expr, FuncId, Key, SCRIPT, Script, Stmt, completes};
+use crate::ast::{Expr, FuncId, Key, SCRIPT, Script, Stmt, Var, completes};
 use crate::types::{self, TypeSet};
 
 pub(crate) type SpecId = usize;
@@ -73,6 +79,38 @@ pub(crate) fn call_key(script: &Script, callee: FuncId, args: &[TypeSet]) -> Spe
     }
 }
 
+/// The signature of the generic specialisation of `func`, which calls
+/// through a value use.
+pub(crate) fn generic_key(script: &Script, func: FuncId) -> SpecKey {
+    SpecKey {
+        func,
+        params: vec![TypeSet::ANY; script.functions[func].params].into(),
+    }
+}
+
+/// The type of every slot at the start of a specialisation: the
+/// parameters' from the signature, `any` for captured slots and `this`, a
+/// function for the slot of a function's own name.
+fn initial_locals(script: &Script, key: &SpecKey) -> Vec<TypeSet> {
+    let function = &script.functions[key.func];
+    let mut locals = vec![TypeSet::EMPTY; function.locals.len()];
+    locals[..key.params.len()].copy_from_slice(&key.params);
+    for (local, captured) in function.captured.iter().enumerate() {
+        if *captured {
+            locals[local] = TypeSet::ANY;
+        }
+    }
+    if let Some(local) = function.this_local {
+        locals[local] = TypeSet::ANY;
+    }
+    if let Some(local) = function.self_local
+        && !function.captured[local]
+    {
+        locals[local] = TypeSet::FUNCTION;
+    }
+    locals
+}
+
 pub(crate) fn analyze(script: &Script) -> Analysis {
     let mut analysis = Analysis {
         specs: Vec::new(),
@@ -117,8 +155,7 @@ impl Analysis {
         }
 
         self.counts[key.func] += 1;
-        let mut locals = vec![TypeSet::EMPTY; script.functions[key.func].locals.len()];
-        locals[..key.params.len()].copy_from_slice(&key.params);
+        let locals = initial_locals(script, &key);
         let id = self.specs.len();
         self.specs.push(SpecInfo {
             key: key.clone(),
@@ -192,13 +229,16 @@ impl Typer<'_> {
             Stmt::Expr(expr) => {
                 self.expr(expr);
             }
-            Stmt::Declare { local, init } => {
+            Stmt::Declare { target, init, .. } => {
                 let ty = match init {
                     Some(init) => self.expr(init),
                     None => TypeSet::UNDEFINED,
                 };
-                self.assign(*local, ty);
+                if let Some(var) = target.var {
+                    self.assign(var, ty);
+                }
             }
+            Stmt::FunctionDecl { .. } | Stmt::Enter { .. } => {}
             Stmt::If {
                 condition,
                 then,
@@ -217,6 +257,7 @@ impl Typer<'_> {
                 condition,
                 update,
                 body,
+                ..
             } => {
                 self.block(init);
                 if let Some(condition) = condition {
@@ -235,30 +276,65 @@ impl Typer<'_> {
                 *self.ret = self.ret.union(ty);
             }
             Stmt::Break | Stmt::Continue => {}
-            Stmt::Block(body) => self.block(body),
+            Stmt::Block(body) | Stmt::Sequence(body) => self.block(body),
         }
     }
 
-    fn assign(&mut self, local: usize, ty: TypeSet) {
-        self.locals[local] = self.locals[local].union(ty);
+    fn captured(&self, local: usize) -> bool {
+        let func = self.analysis.specs[self.caller].key.func;
+        self.script.functions[func].captured[local]
+    }
+
+    /// Records that `var` may hold a value of type `ty`. A captured variable
+    /// already has any type.
+    fn assign(&mut self, var: Var, ty: TypeSet) {
+        if let Var::Local(local) = var
+            && !self.captured(local)
+        {
+            self.locals[local] = self.locals[local].union(ty);
+        }
+    }
+
+    fn read(&self, var: Var) -> TypeSet {
+        match var {
+            Var::Local(local) if !self.captured(local) => self.locals[local],
+            _ => TypeSet::ANY,
+        }
+    }
+
+    /// A function created as a value: its generic specialisation must exist.
+    fn function_value(&mut self, func: FuncId) -> TypeSet {
+        let key = generic_key(self.script, func);
+        self.analysis.route(self.script, key);
+        TypeSet::FUNCTION
     }
 
     fn expr(&mut self, expr: &Expr) -> TypeSet {
         match expr {
             Expr::Literal(value) => TypeSet::of(value.kind()),
-            Expr::Local(local) => self.locals[*local],
-            Expr::Assign { local, op, value } => {
+            // Resolution replaced every name.
+            Expr::Name(_) => TypeSet::ANY,
+            Expr::Var(var) => self.read(*var),
+            Expr::FunctionRef(func) | Expr::Function(func) => self.function_value(*func),
+            Expr::This { .. } => TypeSet::ANY,
+            Expr::Assign { target, op, value } => {
                 let value = self.expr(value);
+                let Some(var) = target.var else {
+                    return TypeSet::ANY;
+                };
                 let ty = match op {
                     None => value,
-                    Some(op) => types::arith_result(*op, self.locals[*local], value),
+                    Some(op) => types::arith_result(*op, self.read(var), value),
                 };
-                self.assign(*local, ty);
+                self.assign(var, ty);
                 ty
             }
-            Expr::Update { local, .. } => {
-                let ty = types::number_result(&[self.locals[*local]]);
-                self.assign(*local, ty);
+            Expr::Update { target, .. } => {
+                let Some(var) = target.var else {
+                    return TypeSet::NUMBER;
+                };
+                let ty = types::number_result(&[self.read(var)]);
+                self.assign(var, ty);
                 ty
             }
             Expr::Unary { op, operand } => {
@@ -290,6 +366,19 @@ impl Typer<'_> {
                 }
             }
             Expr::Call { callee, args } => self.call(*callee, args),
+            Expr::CallValue { callee, args, .. } => {
+                let callee = self.expr(callee);
+                let args: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+                types::call_result(callee, &args)
+            }
+            Expr::CallMethod {
+                object, key, args, ..
+            } => {
+                let object = self.expr(object);
+                let key = self.key(key);
+                let args: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
+                types::call_result(types::reachable(&[object, key], TypeSet::ANY), &args)
+            }
             Expr::Object(properties) => {
                 let types: Vec<TypeSet> = properties
                     .iter()
@@ -324,6 +413,7 @@ impl Typer<'_> {
                 key,
                 op,
                 value,
+                ..
             } => {
                 let object = self.expr(object);
                 let key_ty = self.key(key);

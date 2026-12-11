@@ -11,11 +11,12 @@
 //! (here at compile time, to `"354"`) and use that specialisation instead,
 //! so `add<string, number>` disappears.
 //!
-//! The rewrite is valid because the subset only has primitive values:
+//! The rewrite is valid because only primitive arguments are converted:
 //! converting a primitive to a string has no side effect and cannot throw, so
-//! doing it at the call rather than at the use cannot be observed. Once
-//! objects exist, the conversion may call user code (`toString`), and this
-//! pass must check that the argument is a primitive.
+//! doing it at the call rather than at the use cannot be observed. Objects
+//! and functions are never candidates, since their conversion may one day
+//! call user code (`toString`), and specialisations that use closures are
+//! skipped, since a closure may read the parameter through its cell.
 
 use crate::infer::SpecId;
 use crate::ir::{
@@ -47,7 +48,9 @@ fn find_candidate(specs: &[Spec]) -> Option<Candidate> {
     let live = reachable(specs);
     // The script, specialisation 0, is never a candidate.
     for (from, spec) in specs.iter().enumerate().skip(1) {
-        if !live[from] {
+        // A closure may read a parameter through its cell, which this pass
+        // does not follow.
+        if !live[from] || spec.uses_closures() {
             continue;
         }
         for (param, ty) in spec.params.iter().enumerate() {

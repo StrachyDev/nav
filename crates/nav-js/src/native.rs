@@ -104,7 +104,7 @@ impl Repr {
             Kind::Number => Some(Self::Number),
             Kind::Boolean => Some(Self::Bool),
             Kind::Undefined | Kind::Null => Some(Self::Unit),
-            Kind::String | Kind::Object => None,
+            Kind::String | Kind::Object | Kind::Function => None,
         }
     }
 
@@ -369,7 +369,11 @@ fn to_bits(value: &JsValue) -> u64 {
     match value {
         JsValue::Number(number) => number.to_bits(),
         JsValue::Boolean(boolean) => u64::from(*boolean),
-        JsValue::Undefined | JsValue::Null | JsValue::String(_) | JsValue::Object(_) => 0,
+        JsValue::Undefined
+        | JsValue::Null
+        | JsValue::String(_)
+        | JsValue::Object(_)
+        | JsValue::Function(_) => 0,
     }
 }
 
@@ -380,7 +384,7 @@ pub(crate) fn from_bits(ty: TypeSet, bits: u64) -> Option<JsValue> {
         Kind::Boolean => JsValue::Boolean(bits & 0xff != 0),
         Kind::Undefined => JsValue::Undefined,
         Kind::Null => JsValue::Null,
-        Kind::String | Kind::Object => return None,
+        Kind::String | Kind::Object | Kind::Function => return None,
     })
 }
 
@@ -413,6 +417,9 @@ fn eligible(specs: &[Spec]) -> Vec<bool> {
 }
 
 fn locally_eligible(spec: &Spec) -> bool {
+    if spec.uses_closures() {
+        return false;
+    }
     if spec
         .locals
         .iter()
@@ -435,7 +442,10 @@ fn supported(expr: &Expr) -> bool {
         return false;
     }
     match &expr.kind {
-        ExprKind::Const(value) => !matches!(value, Value::String(_) | Value::Object(_)),
+        ExprKind::Const(value) => !matches!(
+            value,
+            Value::String(_) | Value::Object(_) | Value::Function(_)
+        ),
         ExprKind::Increment { from, .. } => *from == Some(Kind::Number),
         ExprKind::Same { kind, .. } => !kind.becomes_string(),
         ExprKind::Convert { to, from, .. } => *to != Target::String && !from.becomes_string(),
@@ -451,6 +461,14 @@ fn supported(expr: &Expr) -> bool {
         | ExprKind::Unreachable(_) => true,
         ExprKind::Concat { .. }
         | ExprKind::StringCompare { .. }
+        | ExprKind::Load { .. }
+        | ExprKind::Store { .. }
+        | ExprKind::IncrementPlace { .. }
+        | ExprKind::Closure { .. }
+        | ExprKind::FunctionObject { .. }
+        | ExprKind::This { .. }
+        | ExprKind::CallValue { .. }
+        | ExprKind::CallMethod { .. }
         | ExprKind::NewObject { .. }
         | ExprKind::NewArray(_)
         | ExprKind::GetProp { .. }
@@ -728,11 +746,13 @@ impl Codegen<'_, '_> {
                 self.builder.ins().jump(header, &[]);
                 self.builder.switch_to_block(done);
             }
+            Stmt::Init { .. } | Stmt::Enter { .. } => return Err(unsupported()),
             Stmt::For {
                 init,
                 condition,
                 update,
                 body,
+                ..
             } => {
                 self.stmts(init)?;
                 let header = self.builder.create_block();
@@ -834,7 +854,9 @@ impl Codegen<'_, '_> {
                     self.builder.ins().iconst(types::I8, i64::from(*boolean))
                 }
                 Value::Undefined | Value::Null => self.builder.ins().iconst(types::I8, 0),
-                Value::String(_) | Value::Object(_) => return Err(unsupported()),
+                Value::String(_) | Value::Object(_) | Value::Function(_) => {
+                    return Err(unsupported());
+                }
             },
             ExprKind::Local(local) => self.builder.use_var(self.vars[*local]),
             ExprKind::Assign { local, value } => {
@@ -914,7 +936,7 @@ impl Codegen<'_, '_> {
                     self.expr(right)?;
                     self.builder.ins().iconst(types::I8, i64::from(!*negate))
                 }
-                Kind::String | Kind::Object => return Err(unsupported()),
+                Kind::String | Kind::Object | Kind::Function => return Err(unsupported()),
             },
             ExprKind::Negate(operand) => {
                 let operand = self.expr_as(operand, Repr::Number)?;
@@ -981,7 +1003,7 @@ impl Codegen<'_, '_> {
             }
             Kind::Boolean => value,
             Kind::Undefined | Kind::Null => self.builder.ins().iconst(types::I8, 0),
-            Kind::String | Kind::Object => return Err(unsupported()),
+            Kind::String | Kind::Object | Kind::Function => return Err(unsupported()),
         })
     }
 
@@ -996,7 +1018,8 @@ impl Codegen<'_, '_> {
             (Target::Number, Kind::Undefined) => self.number(f64::NAN),
             (Target::Number, Kind::Null) => self.number(0.0),
             (Target::Boolean, kind) => self.truthy(kind, value)?,
-            (Target::String, _) | (Target::Number, Kind::String | Kind::Object) => {
+            (Target::String, _)
+            | (Target::Number, Kind::String | Kind::Object | Kind::Function) => {
                 return Err(unsupported());
             }
         })

@@ -8,10 +8,13 @@
 //! The compiled program is tested against it, and the benchmark measures the
 //! compiler against it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::{BinaryOp, Expr, FuncId, Key, LogicalOp, SCRIPT, Script, Stmt, UnaryOp};
-use crate::heap;
+use crate::ast::{BinaryOp, Expr, FuncId, Key, LogicalOp, SCRIPT, Script, Stmt, UnaryOp, Var};
+use crate::builtins::{self, Invoke};
+use crate::heap::{self, Callable, FunctionMeta, ObjectRef};
+use crate::ir::function_metas;
 use crate::runtime::{Counters, Flow, Outcome};
 use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
@@ -31,19 +34,26 @@ pub(crate) fn run(script: &Script, limits: Limits) -> Result<Outcome, Error> {
 }
 
 fn run_values(script: &Script, limits: Limits) -> Result<(Value, Counters), Error> {
+    let entry = &script.functions[SCRIPT];
     let mut machine = Machine {
         script,
+        metas: function_metas(script),
         limits,
         steps: 0,
         depth: 0,
         nesting: 0,
         completion: JsValue::Undefined,
         counters: Counters::default(),
+        globals: vec![None; entry.locals.len()],
+        function_objects: HashMap::new(),
     };
-    let entry = &script.functions[SCRIPT];
-    let mut locals = vec![JsValue::Undefined; entry.locals.len()];
-    machine.block(&entry.body, &mut locals, true)?;
-    drop(locals);
+    let mut frame = Frame {
+        func: SCRIPT,
+        locals: vec![JsValue::Undefined; entry.locals.len()],
+        closure: None,
+    };
+    machine.block(&entry.body, &mut frame, true)?;
+    drop(frame);
     Ok((machine.completion.to_value(), machine.counters))
 }
 
@@ -51,8 +61,17 @@ fn run_values(script: &Script, limits: Limits) -> Result<(Value, Counters), Erro
 /// all calls, within the stack of the thread that runs scripts.
 const MAX_RECURSION: usize = 8_000;
 
+struct Frame {
+    func: FuncId,
+    /// The slots; a captured slot holds its cell.
+    locals: Vec<JsValue>,
+    /// The closure being run, whose elements are its captured cells.
+    closure: Option<ObjectRef>,
+}
+
 struct Machine<'a> {
     script: &'a Script,
+    metas: Vec<Arc<FunctionMeta>>,
     limits: Limits,
     steps: u64,
     depth: u32,
@@ -60,12 +79,34 @@ struct Machine<'a> {
     nesting: usize,
     completion: JsValue,
     counters: Counters,
+    globals: Vec<Option<ObjectRef>>,
+    function_objects: HashMap<FuncId, ObjectRef>,
+}
+
+fn internal(message: &str) -> Error {
+    Error::new(ErrorKind::Internal, message)
+}
+
+fn type_error(message: String) -> Error {
+    Error::new(ErrorKind::Uncaught, format!("TypeError: {message}"))
+}
+
+impl Invoke for Machine<'_> {
+    fn invoke(
+        &mut self,
+        callee: &JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        self.call_value(callee.clone(), this, args, text)
+    }
 }
 
 impl Machine<'_> {
-    fn block(&mut self, stmts: &[Stmt], locals: &mut [JsValue], top: bool) -> Result<Flow, Error> {
+    fn block(&mut self, stmts: &[Stmt], frame: &mut Frame, top: bool) -> Result<Flow, Error> {
         for stmt in stmts {
-            let flow = self.stmt(stmt, locals, top)?;
+            let flow = self.stmt(stmt, frame, top)?;
             if !matches!(flow, Flow::Normal) {
                 return Ok(flow);
             }
@@ -74,55 +115,74 @@ impl Machine<'_> {
     }
 
     /// Evaluates a condition; its truthiness depends on its type.
-    fn condition(&mut self, expr: &Expr, locals: &mut [JsValue]) -> Result<bool, Error> {
-        let value = self.eval(expr, locals)?;
+    fn condition(&mut self, expr: &Expr, frame: &mut Frame) -> Result<bool, Error> {
+        let value = self.eval(expr, frame)?;
         self.counters.dynamic += 1;
         Ok(value::to_boolean(&value))
     }
 
-    fn stmt(&mut self, stmt: &Stmt, locals: &mut [JsValue], top: bool) -> Result<Flow, Error> {
+    fn stmt(&mut self, stmt: &Stmt, frame: &mut Frame, top: bool) -> Result<Flow, Error> {
         self.nest()?;
-        let flow = self.stmt_inner(stmt, locals, top);
+        let flow = self.stmt_inner(stmt, frame, top);
         self.nesting -= 1;
         flow
     }
 
-    fn stmt_inner(
-        &mut self,
-        stmt: &Stmt,
-        locals: &mut [JsValue],
-        top: bool,
-    ) -> Result<Flow, Error> {
+    fn stmt_inner(&mut self, stmt: &Stmt, frame: &mut Frame, top: bool) -> Result<Flow, Error> {
         self.limits.tick(&mut self.steps)?;
         match stmt {
             Stmt::Expr(expr) => {
-                let result = self.eval(expr, locals)?;
+                let result = self.eval(expr, frame)?;
                 if top {
                     self.completion = result;
                 }
             }
-            Stmt::Declare { local, init } => {
-                locals[*local] = match init {
-                    Some(init) => self.eval(init, locals)?,
+            Stmt::Declare { target, init, .. } => {
+                let result = match init {
+                    Some(init) => self.eval(init, frame)?,
                     None => JsValue::Undefined,
                 };
+                let Some(Var::Local(local)) = target.var else {
+                    return Err(internal("a declaration was not resolved"));
+                };
+                if self.captured(frame, local) {
+                    let (cell, _) = self.cell(Var::Local(local), frame)?;
+                    heap::cell_init(&cell, result);
+                } else {
+                    frame.locals[local] = result;
+                }
+            }
+            Stmt::FunctionDecl { .. } => {
+                return Err(internal("a function declaration was not hoisted"));
+            }
+            Stmt::Enter { locals, global } => {
+                for &local in locals {
+                    if !self.captured(frame, local) {
+                        continue;
+                    }
+                    let cell = heap::new_cell(None)?;
+                    if *global && let Some(slot) = self.globals.get_mut(local) {
+                        *slot = Some(cell.clone());
+                    }
+                    frame.locals[local] = JsValue::Object(cell);
+                }
             }
             Stmt::If {
                 condition,
                 then,
                 otherwise,
             } => {
-                let branch = if self.condition(condition, locals)? {
+                let branch = if self.condition(condition, frame)? {
                     then
                 } else {
                     otherwise
                 };
-                return self.block(branch, locals, false);
+                return self.block(branch, frame, false);
             }
             Stmt::While { condition, body } => {
-                while self.condition(condition, locals)? {
+                while self.condition(condition, frame)? {
                     self.limits.tick(&mut self.steps)?;
-                    match self.block(body, locals, false)? {
+                    match self.block(body, frame, false)? {
                         Flow::Break => break,
                         Flow::Return(result) => return Ok(Flow::Return(result)),
                         Flow::Normal | Flow::Continue => {}
@@ -134,44 +194,47 @@ impl Machine<'_> {
                 condition,
                 update,
                 body,
+                per_iteration,
             } => {
-                self.block(init, locals, false)?;
+                self.block(init, frame, false)?;
+                self.copy_cells(per_iteration, frame)?;
                 loop {
                     if let Some(condition) = condition
-                        && !self.condition(condition, locals)?
+                        && !self.condition(condition, frame)?
                     {
                         break;
                     }
                     self.limits.tick(&mut self.steps)?;
-                    match self.block(body, locals, false)? {
+                    match self.block(body, frame, false)? {
                         Flow::Break => break,
                         Flow::Return(result) => return Ok(Flow::Return(result)),
                         Flow::Normal | Flow::Continue => {}
                     }
+                    self.copy_cells(per_iteration, frame)?;
                     if let Some(update) = update {
-                        self.eval(update, locals)?;
+                        self.eval(update, frame)?;
                     }
                 }
             }
             Stmt::Return(result) => {
                 let result = match result {
-                    Some(result) => self.eval(result, locals)?,
+                    Some(result) => self.eval(result, frame)?,
                     None => JsValue::Undefined,
                 };
                 return Ok(Flow::Return(result));
             }
             Stmt::Break => return Ok(Flow::Break),
             Stmt::Continue => return Ok(Flow::Continue),
-            Stmt::Block(body) => return self.block(body, locals, top),
+            Stmt::Block(body) | Stmt::Sequence(body) => return self.block(body, frame, top),
         }
         Ok(Flow::Normal)
     }
 
     /// Evaluates `expr`, counting the recursion: expression depth and call
     /// depth multiply, so each alone bounding the stack is not enough.
-    fn eval(&mut self, expr: &Expr, locals: &mut [JsValue]) -> Result<JsValue, Error> {
+    fn eval(&mut self, expr: &Expr, frame: &mut Frame) -> Result<JsValue, Error> {
         self.nest()?;
-        let result = self.eval_expr(expr, locals);
+        let result = self.eval_expr(expr, frame);
         self.nesting -= 1;
         result
     }
@@ -188,37 +251,59 @@ impl Machine<'_> {
         }
     }
 
-    fn eval_expr(&mut self, expr: &Expr, locals: &mut [JsValue]) -> Result<JsValue, Error> {
+    fn eval_expr(&mut self, expr: &Expr, frame: &mut Frame) -> Result<JsValue, Error> {
         Ok(match expr {
             Expr::Literal(literal) => JsValue::from(literal),
-            Expr::Local(local) => locals[*local].clone(),
-            Expr::Assign { local, op, value } => {
+            Expr::Name(_) => return Err(internal("a name was not resolved")),
+            Expr::Var(var) => self.read(*var, frame)?,
+            Expr::Function(_) | Expr::FunctionRef(_) => self.function_value(expr, frame)?,
+            Expr::This { var, strict, .. } => {
+                let Some(var) = var else {
+                    return Err(internal("`this` was not resolved"));
+                };
+                let this = self.read(*var, frame)?;
+                if !*strict && this.as_object().is_none() {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "`this` outside a method call (the global object or a wrapper) is not supported yet",
+                    ));
+                }
+                this
+            }
+            Expr::Assign { target, op, value } => {
+                let Some(var) = target.var else {
+                    return Err(internal("an assignment was not resolved"));
+                };
                 let result = match op {
-                    None => self.eval(value, locals)?,
+                    None => self.eval(value, frame)?,
                     Some(op) => {
                         // The variable is read before the right-hand side runs.
-                        let old = locals[*local].clone();
-                        let right = self.eval(value, locals)?;
+                        let old = self.read(var, frame)?;
+                        let right = self.eval(value, frame)?;
                         self.counters.dynamic += 1;
                         value::binary_arith(*op, &old, &right)?
                     }
                 };
-                locals[*local] = result.clone();
+                self.write(var, result.clone(), frame)?;
                 result
             }
             Expr::Update {
-                local,
+                target,
                 increment,
                 prefix,
             } => {
+                let Some(var) = target.var else {
+                    return Err(internal("an update was not resolved"));
+                };
                 self.counters.dynamic += 1;
-                let old = value::to_number(&locals[*local])?;
+                let old = value::to_number(&self.read(var, frame)?)?;
                 let new = if *increment { old + 1.0 } else { old - 1.0 };
-                locals[*local] = JsValue::Number(new);
+                self.write(var, JsValue::Number(new), frame)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
+            Expr::CallValue { .. } | Expr::CallMethod { .. } => self.eval_call(expr, frame)?,
             Expr::Unary { op, operand } => {
-                let operand = self.eval(operand, locals)?;
+                let operand = self.eval(operand, frame)?;
                 self.counters.dynamic += 1;
                 match op {
                     UnaryOp::Minus => JsValue::Number(-value::to_number(&operand)?),
@@ -228,8 +313,8 @@ impl Machine<'_> {
                 }
             }
             Expr::Binary { op, left, right } => {
-                let left = self.eval(left, locals)?;
-                let right = self.eval(right, locals)?;
+                let left = self.eval(left, frame)?;
+                let right = self.eval(right, frame)?;
                 self.counters.dynamic += 1;
                 match op {
                     BinaryOp::Arith(op) => value::binary_arith(*op, &left, &right)?,
@@ -239,7 +324,7 @@ impl Machine<'_> {
                 }
             }
             Expr::Logical { op, left, right } => {
-                let left = self.eval(left, locals)?;
+                let left = self.eval(left, frame)?;
                 self.counters.dynamic += 1;
                 let truthy = value::to_boolean(&left);
                 let short_circuit = match op {
@@ -249,7 +334,7 @@ impl Machine<'_> {
                 if short_circuit {
                     left
                 } else {
-                    self.eval(right, locals)?
+                    self.eval(right, frame)?
                 }
             }
             Expr::Conditional {
@@ -257,36 +342,36 @@ impl Machine<'_> {
                 then,
                 otherwise,
             } => {
-                if self.condition(condition, locals)? {
-                    self.eval(then, locals)?
+                if self.condition(condition, frame)? {
+                    self.eval(then, frame)?
                 } else {
-                    self.eval(otherwise, locals)?
+                    self.eval(otherwise, frame)?
                 }
             }
             Expr::Call { callee, args } => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
-                    values.push(self.eval(arg, locals)?);
+                    values.push(self.eval(arg, frame)?);
                 }
-                self.call(*callee, values)?
+                self.call(*callee, values, JsValue::Undefined, None)?
             }
             Expr::Object(properties) => {
                 let mut entries = Vec::with_capacity(properties.len());
                 for (key, operand) in properties {
-                    entries.push((Arc::clone(key), self.eval(operand, locals)?));
+                    entries.push((Arc::clone(key), self.eval(operand, frame)?));
                 }
                 JsValue::Object(heap::new_object(entries)?)
             }
             Expr::Array(elements) => {
                 let mut values = Vec::with_capacity(elements.len());
                 for element in elements {
-                    values.push(self.eval(element, locals)?);
+                    values.push(self.eval(element, frame)?);
                 }
                 JsValue::Object(heap::new_array(values)?)
             }
             Expr::Member { object, key } => {
-                let receiver = self.eval(object, locals)?;
-                let key = heap::property_key(&self.key_value(key, locals)?)?;
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
                 heap::get(&receiver, &key)?
             }
@@ -295,15 +380,21 @@ impl Machine<'_> {
                 key,
                 op,
                 value: operand,
+                strict,
             } => {
-                let receiver = self.eval(object, locals)?;
-                let key = self.key_value(key, locals)?;
+                let receiver = self.eval(object, frame)?;
+                let key = self.key_value(key, frame)?;
                 self.counters.dynamic += 1;
                 match op {
                     // The right-hand side runs before the receiver is checked.
                     None => {
-                        let result = self.eval(operand, locals)?;
-                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        let result = self.eval(operand, frame)?;
+                        heap::set(
+                            &receiver,
+                            &heap::property_key(&key)?,
+                            result.clone(),
+                            *strict,
+                        )?;
                         result
                     }
                     // The property is read before the right-hand side runs.
@@ -311,9 +402,14 @@ impl Machine<'_> {
                     // the right-hand side, which may have changed it.
                     Some(op) => {
                         let old = heap::get(&receiver, &heap::property_key(&key)?)?;
-                        let right = self.eval(operand, locals)?;
+                        let right = self.eval(operand, frame)?;
                         let result = value::binary_arith(*op, &old, &right)?;
-                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        heap::set(
+                            &receiver,
+                            &heap::property_key(&key)?,
+                            result.clone(),
+                            *strict,
+                        )?;
                         result
                     }
                 }
@@ -323,39 +419,234 @@ impl Machine<'_> {
                 key,
                 increment,
                 prefix,
+                strict,
             } => {
-                let receiver = self.eval(object, locals)?;
-                let key = heap::property_key(&self.key_value(key, locals)?)?;
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
                 let old = value::to_number(&heap::get(&receiver, &key)?)?;
                 let new = if *increment { old + 1.0 } else { old - 1.0 };
-                heap::set(&receiver, &key, JsValue::Number(new))?;
+                heap::set(&receiver, &key, JsValue::Number(new), *strict)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
         })
     }
 
-    fn key_value(&mut self, key: &Key, locals: &mut [JsValue]) -> Result<JsValue, Error> {
+    fn key_value(&mut self, key: &Key, frame: &mut Frame) -> Result<JsValue, Error> {
         match key {
             Key::Static(name) => Ok(JsValue::String(Arc::clone(name))),
-            Key::Computed(expr) => self.eval(expr, locals),
+            Key::Computed(expr) => self.eval(expr, frame),
         }
     }
 
-    fn call(&mut self, callee: FuncId, args: Vec<JsValue>) -> Result<JsValue, Error> {
+    fn captured(&self, frame: &Frame, local: usize) -> bool {
+        self.script.functions[frame.func].captured[local]
+    }
+
+    /// The cell of a variable shared with closures, with its name.
+    fn cell(&self, var: Var, frame: &Frame) -> Result<(ObjectRef, Arc<str>), Error> {
+        let function = &self.script.functions[frame.func];
+        match var {
+            Var::Local(local) => match frame.locals.get(local) {
+                Some(JsValue::Object(cell)) => {
+                    Ok((cell.clone(), Arc::clone(&function.locals[local])))
+                }
+                _ => Err(internal("a captured slot has no cell")),
+            },
+            Var::Capture(index) => match &frame.closure {
+                Some(closure) => Ok((
+                    heap::capture(closure, index)?,
+                    Arc::clone(&function.captures[index].name),
+                )),
+                None => Err(internal("a capture outside a closure")),
+            },
+            Var::Global(local) => match self.globals.get(local).cloned().flatten() {
+                Some(cell) => Ok((
+                    cell,
+                    Arc::clone(&self.script.functions[SCRIPT].locals[local]),
+                )),
+                None => Err(internal("a global has no cell")),
+            },
+        }
+    }
+
+    fn read(&self, var: Var, frame: &Frame) -> Result<JsValue, Error> {
+        match var {
+            Var::Local(local) if !self.captured(frame, local) => Ok(frame.locals[local].clone()),
+            _ => {
+                let (cell, name) = self.cell(var, frame)?;
+                heap::cell_get(&cell, &name)
+            }
+        }
+    }
+
+    fn write(&self, var: Var, value: JsValue, frame: &mut Frame) -> Result<(), Error> {
+        match var {
+            Var::Local(local) if !self.captured(frame, local) => {
+                frame.locals[local] = value;
+                Ok(())
+            }
+            _ => {
+                let (cell, name) = self.cell(var, frame)?;
+                heap::cell_set(&cell, value, &name)
+            }
+        }
+    }
+
+    /// Gives each captured variable of a loop its own copy for the next
+    /// iteration.
+    fn copy_cells(&mut self, locals: &[usize], frame: &mut Frame) -> Result<(), Error> {
+        for &local in locals {
+            if !self.captured(frame, local) {
+                continue;
+            }
+            let (cell, name) = self.cell(Var::Local(local), frame)?;
+            let value = heap::cell_get(&cell, &name)?;
+            frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
+        }
+        Ok(())
+    }
+
+    /// Creates a closure, or returns the object of a top-level function.
+    #[inline(never)]
+    fn function_value(&mut self, expr: &Expr, frame: &Frame) -> Result<JsValue, Error> {
+        match expr {
+            Expr::Function(func) => {
+                let mut cells = Vec::new();
+                for capture in &self.script.functions[*func].captures {
+                    let (cell, _) = self.cell(capture.from, frame)?;
+                    cells.push(JsValue::Object(cell));
+                }
+                let callable = Callable::Script {
+                    func: *func,
+                    spec: 0,
+                    meta: Arc::clone(&self.metas[*func]),
+                };
+                Ok(JsValue::Function(heap::new_function(callable, cells)?))
+            }
+            Expr::FunctionRef(func) => {
+                if let Some(object) = self.function_objects.get(func) {
+                    return Ok(JsValue::Function(object.clone()));
+                }
+                let callable = Callable::Script {
+                    func: *func,
+                    spec: 0,
+                    meta: Arc::clone(&self.metas[*func]),
+                };
+                let object = heap::new_function(callable, Vec::new())?;
+                self.function_objects.insert(*func, object.clone());
+                Ok(JsValue::Function(object))
+            }
+            _ => Err(internal("not a function value")),
+        }
+    }
+
+    /// `callee(args)` and `object[key](args)`.
+    #[inline(never)]
+    fn eval_call(&mut self, expr: &Expr, frame: &mut Frame) -> Result<JsValue, Error> {
+        let (callee, this, args, text) = match expr {
+            Expr::CallValue { callee, args, text } => {
+                (self.eval(callee, frame)?, JsValue::Undefined, args, text)
+            }
+            Expr::CallMethod {
+                object,
+                key,
+                args,
+                text,
+            } => {
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                (heap::get(&receiver, &key)?, receiver, args, text)
+            }
+            _ => return Err(internal("not a call")),
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        self.call_value(callee, this, values, text)
+    }
+
+    /// Calls any value: a closure runs its function, a built-in its Rust
+    /// code, and a bound function its target.
+    #[inline(never)]
+    fn call_value(
+        &mut self,
+        mut callee: JsValue,
+        mut this: JsValue,
+        mut args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        loop {
+            let JsValue::Function(function) = &callee else {
+                return Err(type_error(format!("{text} is not a function")));
+            };
+            match heap::callable(function)? {
+                Callable::Script { func, .. } => {
+                    let function = function.clone();
+                    return self.call(func, args, this, Some(function));
+                }
+                Callable::Builtin(builtin) => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result = builtins::call(builtin, self, this, args, text);
+                    self.depth -= 1;
+                    return result;
+                }
+                Callable::Bound { .. } => {
+                    let (target, bound_this, mut bound_args) = heap::bound_parts(function)?;
+                    bound_args.append(&mut args);
+                    callee = target;
+                    this = bound_this;
+                    args = bound_args;
+                }
+            }
+        }
+    }
+
+    fn call(
+        &mut self,
+        callee: FuncId,
+        args: Vec<JsValue>,
+        this: JsValue,
+        closure: Option<ObjectRef>,
+    ) -> Result<JsValue, Error> {
         self.limits.tick(&mut self.steps)?;
         self.limits.check_depth(self.depth)?;
         let script = self.script;
         let function = &script.functions[callee];
-        let mut locals = vec![JsValue::Undefined; function.locals.len()];
-        for (slot, arg) in locals
+        let mut frame = Frame {
+            func: callee,
+            locals: vec![JsValue::Undefined; function.locals.len()],
+            closure: None,
+        };
+        for (slot, arg) in frame
+            .locals
             .iter_mut()
             .zip(args.into_iter().take(function.params))
         {
             *slot = arg;
         }
+        if let Some(local) = function.this_local {
+            frame.locals[local] = this;
+        }
+        if let (Some(local), Some(closure)) = (function.self_local, &closure) {
+            frame.locals[local] = JsValue::Function(closure.clone());
+        }
+        for local in (0..function.params)
+            .chain(function.this_local)
+            .chain(function.self_local)
+        {
+            if function.captured[local] {
+                let value = std::mem::replace(&mut frame.locals[local], JsValue::Undefined);
+                frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
+            }
+        }
+        frame.closure = closure;
         self.depth += 1;
-        let flow = self.block(&function.body, &mut locals, false);
+        let flow = self.block(&function.body, &mut frame, false);
         self.depth -= 1;
         Ok(match flow? {
             Flow::Return(result) => result,

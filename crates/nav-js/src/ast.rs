@@ -2,10 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The parsed script, with every name already resolved.
+//! The parsed script.
 //!
-//! Variables are slots of their function (`LocalId`) and calls name their
-//! function (`FuncId`), so later passes never look names up.
+//! The parser leaves names as written; [`crate::resolve`] then replaces every
+//! name by what it refers to: a slot of its function (`LocalId`), a variable
+//! captured from an enclosing function, a variable of the script shared with
+//! its functions, or a function declared at the top level. Later passes never
+//! look names up.
 
 use std::sync::Arc;
 
@@ -24,23 +27,122 @@ pub(crate) struct Script {
     pub(crate) functions: Vec<Function>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FunctionKind {
+    /// The top-level code.
+    Script,
+    /// `function f() {}` as a statement.
+    Declaration,
+    /// `function () {}` or `function g() {}` in an expression.
+    Expression,
+    /// `(a) => a`: no `this` of its own.
+    Arrow,
+    /// `{m() {}}`.
+    Method,
+}
+
 #[derive(Debug)]
 pub(crate) struct Function {
-    pub(crate) name: Box<str>,
+    /// The name `f.name` reports: the declared name, or the name of the
+    /// variable or property an anonymous function is assigned to when it is
+    /// created; empty otherwise.
+    pub(crate) name: Arc<str>,
+    pub(crate) kind: FunctionKind,
+    /// The enclosing function; `None` for the script.
+    pub(crate) parent: Option<FuncId>,
+    /// The parameter names with their offsets, as parsed.
+    pub(crate) param_names: Vec<(Arc<str>, usize)>,
     pub(crate) params: usize,
     /// The name of every slot, parameters first, for diagnostics.
-    pub(crate) locals: Vec<Box<str>>,
+    pub(crate) locals: Vec<Arc<str>>,
+    /// Whether each slot is captured by a nested function: such a variable
+    /// lives in a cell shared with the closures, so that they see its
+    /// changes.
+    pub(crate) captured: Vec<bool>,
+    /// The variables of enclosing functions this function uses, and where
+    /// its creator finds each of them.
+    pub(crate) captures: Vec<Capture>,
+    /// The slot that receives `this`, when the function or one of its arrow
+    /// functions reads it.
+    pub(crate) this_local: Option<LocalId>,
+    /// Whether the function is a named function expression, whose name is
+    /// bound inside it to the function itself.
+    pub(crate) binds_own_name: bool,
+    /// The slot of that binding.
+    pub(crate) self_local: Option<LocalId>,
+    /// A function declared at the top level of the script: it captures
+    /// nothing, exists once per run and may be called directly.
+    pub(crate) top_level: bool,
+    pub(crate) strict: bool,
+    /// The exact source text, which converting the function to a string
+    /// returns.
+    pub(crate) source: Arc<str>,
     pub(crate) body: Vec<Stmt>,
+}
+
+/// A variable of an enclosing function that a closure uses.
+#[derive(Clone, Debug)]
+pub(crate) struct Capture {
+    /// Where the function that creates the closure finds the variable: one
+    /// of its slots, or one of its own captures.
+    pub(crate) from: Var,
+    pub(crate) name: Arc<str>,
+}
+
+/// What a resolved name refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Var {
+    /// A slot of the running function; it holds a cell when the slot is
+    /// captured.
+    Local(LocalId),
+    /// A capture of the running closure, always a cell.
+    Capture(usize),
+    /// A variable of the script's outermost scope used by a function: a
+    /// cell shared by the whole run, indexed by its slot in the script.
+    Global(LocalId),
+}
+
+/// A name as written, and what it refers to once resolved.
+#[derive(Debug)]
+pub(crate) struct Ident {
+    pub(crate) name: Arc<str>,
+    pub(crate) offset: usize,
+    pub(crate) var: Option<Var>,
+}
+
+impl Ident {
+    pub(crate) fn new(name: Arc<str>, offset: usize) -> Self {
+        Self {
+            name,
+            offset,
+            var: None,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum Stmt {
     Expr(Expr),
     /// `let` or `const`; a declaration without initializer stores
-    /// `undefined`.
+    /// `undefined`. Initialises the variable, even in a cell still in its
+    /// temporal dead zone.
     Declare {
-        local: LocalId,
+        target: Ident,
+        constant: bool,
         init: Option<Expr>,
+    },
+    /// `function f() {}` where the parser met it; the resolver removes it and
+    /// creates the function when its scope is entered.
+    FunctionDecl {
+        func: FuncId,
+        offset: usize,
+    },
+    /// Entering a scope: its captured variables get fresh cells, still in
+    /// their temporal dead zone. Inserted by the resolver; `global` marks the
+    /// script's outermost scope, whose cells are shared with the functions.
+    Enter {
+        locals: Vec<LocalId>,
+        global: bool,
     },
     If {
         condition: Expr,
@@ -56,26 +158,46 @@ pub(crate) enum Stmt {
         condition: Option<Expr>,
         update: Option<Expr>,
         body: Vec<Stmt>,
+        /// The variables declared by `init`: each iteration gets its own
+        /// copy, so closures made in the body keep that iteration's value.
+        per_iteration: Vec<LocalId>,
     },
     Return(Option<Expr>),
     Break,
     Continue,
+    /// `{ ... }`: a scope.
     Block(Vec<Stmt>),
+    /// Statements that are not a scope, such as `let a = 1, b = 2`.
+    Sequence(Vec<Stmt>),
 }
 
 #[derive(Debug)]
 pub(crate) enum Expr {
     Literal(Value),
-    Local(LocalId),
+    /// A name before resolution.
+    Name(Ident),
+    /// A resolved variable.
+    Var(Var),
+    /// The object of a function declared at the top level of the script.
+    FunctionRef(FuncId),
+    /// `function () {}` or `() => {}`: creates a closure.
+    Function(FuncId),
+    /// `this`; `var` is set by the resolver. Outside strict mode, a `this`
+    /// that is not an object would be the global object or a wrapper.
+    This {
+        offset: usize,
+        var: Option<Var>,
+        strict: bool,
+    },
     /// `x = value`, or `x op= value` when `op` is set.
     Assign {
-        local: LocalId,
+        target: Ident,
         op: Option<ArithOp>,
         value: Box<Expr>,
     },
     /// `++x`, `x++`, `--x` or `x--`.
     Update {
-        local: LocalId,
+        target: Ident,
         increment: bool,
         prefix: bool,
     },
@@ -98,9 +220,25 @@ pub(crate) enum Expr {
         then: Box<Expr>,
         otherwise: Box<Expr>,
     },
+    /// A direct call to a function declared at the top level, which the
+    /// compiler specialises by argument types. Set by the resolver.
     Call {
         callee: FuncId,
         args: Vec<Expr>,
+    },
+    /// `callee(args)` for any other callee; `this` is `undefined`. `text`
+    /// names the callee in the error when it is not a function.
+    CallValue {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        text: Arc<str>,
+    },
+    /// `object.key(args)`: `this` is the object.
+    CallMethod {
+        object: Box<Expr>,
+        key: Key,
+        args: Vec<Expr>,
+        text: Arc<str>,
     },
     /// `{key: value, ...}`, keys in source order.
     Object(Vec<(Arc<str>, Expr)>),
@@ -117,6 +255,7 @@ pub(crate) enum Expr {
         key: Key,
         op: Option<ArithOp>,
         value: Box<Expr>,
+        strict: bool,
     },
     /// `++object.key` and the other updates of a property.
     UpdateMember {
@@ -124,6 +263,7 @@ pub(crate) enum Expr {
         key: Key,
         increment: bool,
         prefix: bool,
+        strict: bool,
     },
 }
 
@@ -221,12 +361,14 @@ fn stmt_completes(stmt: &Stmt) -> bool {
         Stmt::If {
             then, otherwise, ..
         } => completes(then) || completes(otherwise),
-        Stmt::Block(body) => completes(body),
+        Stmt::Block(body) | Stmt::Sequence(body) => completes(body),
         Stmt::While { condition, body } => !is_true(condition) || breaks(body),
         Stmt::For {
             condition, body, ..
         } => !condition.as_ref().is_none_or(is_true) || breaks(body),
-        Stmt::Expr(_) | Stmt::Declare { .. } => true,
+        Stmt::Expr(_) | Stmt::Declare { .. } | Stmt::FunctionDecl { .. } | Stmt::Enter { .. } => {
+            true
+        }
     }
 }
 
@@ -241,7 +383,7 @@ fn breaks(stmts: &[Stmt]) -> bool {
         Stmt::If {
             then, otherwise, ..
         } => breaks(then) || breaks(otherwise),
-        Stmt::Block(body) => breaks(body),
+        Stmt::Block(body) | Stmt::Sequence(body) => breaks(body),
         _ => false,
     })
 }

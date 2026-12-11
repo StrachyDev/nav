@@ -23,9 +23,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{
-    Error, Limits, MemoryStats, Options, Value, build_typed, exec, parser, reference, with_stack,
-};
+use crate::{Error, Limits, MemoryStats, Options, Value, build_typed, exec, reference, with_stack};
 
 /// A script to measure.
 #[derive(Clone, Debug)]
@@ -172,6 +170,15 @@ pub fn workloads() -> Vec<Workload> {
              total;",
         ),
         (
+            "closures",
+            "function counter() { let n = 0; return { inc: () => ++n, get: () => n }; }\n\
+             const c = counter();\n\
+             const add = (a) => (b) => a + b;\n\
+             let total = 0;\n\
+             for (let i = 0; i < 20000; i++) { c.inc(); total += add(i)(c.get()); }\n\
+             total;",
+        ),
+        (
             "union-loop",
             "let acc = 0;\n\
              let hits = 0;\n\
@@ -229,7 +236,7 @@ fn measure_here(
         ));
     };
     let native = program.native.as_ref();
-    let script = parser::parse(source)?;
+    let script = crate::parse(source)?;
 
     // Correctness first: the verified typed interpreter and the program with
     // machine code must both agree with the reference.

@@ -235,25 +235,19 @@ fn outside_the_subset_is_unsupported() {
     let cases = [
         "1 == 1;",
         "var x = 1;",
-        "let o = {f() {}};",
         "let a = [1, , 2];",
         "let o = {toString: 1};",
         "let o = {__proto__: null};",
         "let o = {[1]: 2};",
-        "let o = {}; o.f();",
         "let a = [...[1]];",
         "let s = `t`;",
         "Math.max(1, 2);",
-        "function f() { return y; } let y = 1; f();",
         "let x = 1; { x; let x = 2; }",
         "let x = 1; { let y = x; let x = 2; }",
         "\"\\uD800\";",
-        "function f() { function g() {} }",
         "let a = 1, b = 2; a, b;",
-        "function f(x) { return x; } let g = f;",
         "const c = 1; c = 2;",
         "for (let k in {}) {}",
-        "let f = (x) => x;",
         "let x = 5n;",
         "let x = 1_000;",
         "let x = 017;",
@@ -262,6 +256,17 @@ fn outside_the_subset_is_unsupported() {
         "let x = 1; x **= 2;",
         "let x = 1 ?? 2;",
         "function f() {} function f() {}",
+        "let o = {get x() { return 1; }};",
+        "function f(...rest) {}",
+        "function f(a = 1) {}",
+        "let f = async () => 1;",
+        "function* g() {}",
+        "new Object();",
+        "this;",
+        "let f = () => this;",
+        "function f() { return arguments; }",
+        "let o = {}; o?.x;",
+        "if (true) { function f() {} }",
     ];
     for source in cases {
         let error = compile(source).expect_err(source);
@@ -323,7 +328,8 @@ fn builtin_benchmark_workloads_compile() {
     for workload in nav_js::bench::workloads() {
         let program =
             compile(&workload.source).unwrap_or_else(|error| panic!("{}: {error}", workload.name));
-        assert!(program.stats().specializations <= 3, "{}", workload.name);
+        // One per function at most, the closures' generic versions included.
+        assert!(program.stats().specializations <= 6, "{}", workload.name);
     }
 }
 

@@ -1,0 +1,651 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Name resolution: replaces every name of the parsed script by what it
+//! refers to, and decides which variables closures capture.
+//!
+//! Scopes follow JavaScript: a block, a loop and a function body each open
+//! one, a `let` or `const` is visible in its whole block (it is declared when
+//! the block is entered, in its temporal dead zone until its declaration
+//! runs), and a function declared directly in a body exists from the start
+//! of that body. The rules that keep the subset exact:
+//!
+//! - a function that reads a variable before its declaration has run, in its
+//!   own body, is rejected: JavaScript would throw;
+//! - a closure may refer to a variable declared later in an enclosing scope,
+//!   as code often does; the variable is captured, and reading it before its
+//!   declaration has run throws the `ReferenceError` JavaScript throws;
+//! - a variable used by a nested function is marked captured: it lives in a
+//!   cell, created each time its scope is entered, that the closures share;
+//! - a variable of the script's outermost scope used by a function is
+//!   global: one cell for the whole run, so that functions declared at the
+//!   top level capture nothing and can be called directly;
+//! - names that are declared nowhere would be globals of the browser, which
+//!   the subset does not have yet.
+
+use std::sync::Arc;
+
+use crate::ast::{
+    Capture, Expr, FuncId, Function, FunctionKind, Ident, Key, LocalId, SCRIPT, Script, Stmt, Var,
+};
+use crate::{Error, ErrorKind};
+
+pub(crate) fn resolve(script: &mut Script, source: &str) -> Result<(), Error> {
+    let mut resolver = Resolver {
+        source,
+        functions: &mut script.functions,
+        stack: Vec::new(),
+    };
+    resolver.function(SCRIPT)
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Local(LocalId),
+    /// A function declared at the top level of the script.
+    TopFunction(FuncId),
+}
+
+struct Binding {
+    name: Arc<str>,
+    target: Target,
+    constant: bool,
+    /// Whether its declaration has run, as far as the code of its own
+    /// function can tell.
+    initialized: bool,
+}
+
+#[derive(Default)]
+struct Scope {
+    bindings: Vec<Binding>,
+    /// The outermost scope of the script, whose captured variables are
+    /// global.
+    outermost: bool,
+}
+
+/// A function being resolved.
+struct Frame {
+    func: FuncId,
+    arrow: bool,
+    scopes: Vec<Scope>,
+}
+
+/// What a name refers to.
+enum Found {
+    Var(Var),
+    Function(FuncId),
+}
+
+struct Resolver<'a> {
+    source: &'a str,
+    functions: &'a mut Vec<Function>,
+    stack: Vec<Frame>,
+}
+
+impl Resolver<'_> {
+    fn error(&self, kind: ErrorKind, message: impl Into<String>, offset: usize) -> Error {
+        Error::at(kind, message, self.source, offset)
+    }
+
+    fn function_mut(&mut self, func: FuncId) -> Result<&mut Function, Error> {
+        self.functions
+            .get_mut(func)
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "a function is missing"))
+    }
+
+    fn new_local(&mut self, func: FuncId, name: Arc<str>) -> Result<LocalId, Error> {
+        let function = self.function_mut(func)?;
+        function.locals.push(name);
+        function.captured.push(false);
+        Ok(function.locals.len() - 1)
+    }
+
+    fn frame(&mut self) -> Result<&mut Frame, Error> {
+        self.stack
+            .last_mut()
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "no function to resolve in"))
+    }
+
+    fn scope(&mut self) -> Result<&mut Scope, Error> {
+        self.frame()?
+            .scopes
+            .last_mut()
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "no scope to declare in"))
+    }
+
+    fn function(&mut self, id: FuncId) -> Result<(), Error> {
+        let parent = self.stack.last().map(|frame| frame.func);
+        let function = self.function_mut(id)?;
+        function.parent = parent;
+        let kind = function.kind;
+        let binds_own_name = function.binds_own_name;
+        let name = Arc::clone(&function.name);
+        let params = function.param_names.clone();
+        let mut body = std::mem::take(&mut function.body);
+
+        self.stack.push(Frame {
+            func: id,
+            arrow: kind == FunctionKind::Arrow,
+            scopes: vec![Scope::default()],
+        });
+        let result = self.function_body(id, binds_own_name, name, &params, &mut body);
+        self.stack.pop();
+        self.function_mut(id)?.body = body;
+        result
+    }
+
+    fn function_body(
+        &mut self,
+        id: FuncId,
+        binds_own_name: bool,
+        name: Arc<str>,
+        params: &[(Arc<str>, usize)],
+        body: &mut Vec<Stmt>,
+    ) -> Result<(), Error> {
+        // Parameters and the declarations of the body share one scope; the
+        // name of a named function expression is bound outside it.
+        self.frame()?.scopes.push(Scope {
+            bindings: Vec::new(),
+            outermost: id == SCRIPT,
+        });
+        for (param, _) in params {
+            let local = self.new_local(id, Arc::clone(param))?;
+            self.scope()?.bindings.push(Binding {
+                name: Arc::clone(param),
+                target: Target::Local(local),
+                constant: false,
+                initialized: true,
+            });
+        }
+        if binds_own_name {
+            let local = self.new_local(id, Arc::clone(&name))?;
+            self.function_mut(id)?.self_local = Some(local);
+            self.frame()?.scopes[0].bindings.push(Binding {
+                name,
+                target: Target::Local(local),
+                // Assigning it is ignored or throws; rejected here.
+                constant: true,
+                initialized: true,
+            });
+        }
+        self.statements(body)
+    }
+
+    /// Resolves a list of statements in a scope opened by the caller.
+    fn statements(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), Error> {
+        let mut declared = Vec::new();
+        let mut hoisted = Vec::new();
+        for stmt in stmts.iter() {
+            self.predeclare(stmt, &mut declared, &mut hoisted)?;
+        }
+        for stmt in stmts.iter_mut() {
+            self.stmt(stmt)?;
+        }
+        stmts.retain(|stmt| !matches!(stmt, Stmt::FunctionDecl { .. }));
+        let global = self.stack.len() == 1
+            && self
+                .stack
+                .last()
+                .is_some_and(|frame| frame.scopes.last().is_some_and(|scope| scope.outermost));
+        let mut prologue = Vec::new();
+        if !declared.is_empty() {
+            prologue.push(Stmt::Enter {
+                locals: declared,
+                global,
+            });
+        }
+        for (local, func, offset) in hoisted {
+            let name = Arc::clone(&self.function_mut(func)?.name);
+            prologue.push(Stmt::Declare {
+                target: Ident {
+                    name,
+                    offset,
+                    var: Some(Var::Local(local)),
+                },
+                constant: false,
+                init: Some(Expr::Function(func)),
+            });
+        }
+        stmts.splice(0..0, prologue);
+        Ok(())
+    }
+
+    /// Resolves a list of statements in a scope of its own.
+    fn block(&mut self, stmts: &mut Vec<Stmt>) -> Result<(), Error> {
+        self.frame()?.scopes.push(Scope::default());
+        let result = self.statements(stmts);
+        self.frame()?.scopes.pop();
+        result
+    }
+
+    /// Declares in the current scope what `stmt` declares there, before any
+    /// statement of the scope is resolved.
+    fn predeclare(
+        &mut self,
+        stmt: &Stmt,
+        declared: &mut Vec<LocalId>,
+        hoisted: &mut Vec<(LocalId, FuncId, usize)>,
+    ) -> Result<(), Error> {
+        match stmt {
+            Stmt::Declare {
+                target, constant, ..
+            } => {
+                self.check_new_name(&target.name, target.offset)?;
+                let func = self.frame()?.func;
+                let local = self.new_local(func, Arc::clone(&target.name))?;
+                self.scope()?.bindings.push(Binding {
+                    name: Arc::clone(&target.name),
+                    target: Target::Local(local),
+                    constant: *constant,
+                    initialized: false,
+                });
+                declared.push(local);
+            }
+            Stmt::FunctionDecl { func, offset } => {
+                let name = Arc::clone(&self.function_mut(*func)?.name);
+                self.check_new_name(&name, *offset)?;
+                let frame_func = self.frame()?.func;
+                let outermost = self.scope()?.outermost;
+                let target = if frame_func == SCRIPT && outermost {
+                    self.function_mut(*func)?.top_level = true;
+                    Target::TopFunction(*func)
+                } else {
+                    let local = self.new_local(frame_func, Arc::clone(&name))?;
+                    declared.push(local);
+                    hoisted.push((local, *func, *offset));
+                    Target::Local(local)
+                };
+                self.scope()?.bindings.push(Binding {
+                    name,
+                    target,
+                    constant: false,
+                    initialized: true,
+                });
+            }
+            Stmt::Sequence(stmts) => {
+                for stmt in stmts {
+                    self.predeclare(stmt, declared, hoisted)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check_new_name(&mut self, name: &str, offset: usize) -> Result<(), Error> {
+        let scope = self.scope()?;
+        if let Some(binding) = scope.bindings.iter().find(|binding| &*binding.name == name) {
+            let both_functions = matches!(binding.target, Target::TopFunction(_));
+            return Err(if both_functions {
+                self.error(
+                    ErrorKind::Unsupported,
+                    format!("`{name}` is declared twice"),
+                    offset,
+                )
+            } else {
+                self.error(
+                    ErrorKind::Syntax,
+                    format!("`{name}` is already declared"),
+                    offset,
+                )
+            });
+        }
+        Ok(())
+    }
+
+    /// Marks the declaration of `name` in the current scope as run, and
+    /// returns its slot.
+    fn initialize(&mut self, name: &str) -> Result<LocalId, Error> {
+        let scope = self.scope()?;
+        let Some(binding) = scope
+            .bindings
+            .iter_mut()
+            .rev()
+            .find(|binding| &*binding.name == name)
+        else {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "a declaration was not declared",
+            ));
+        };
+        binding.initialized = true;
+        match binding.target {
+            Target::Local(local) => Ok(local),
+            Target::TopFunction(_) => Err(Error::new(
+                ErrorKind::Internal,
+                "a declaration resolved to a function",
+            )),
+        }
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) -> Result<(), Error> {
+        match stmt {
+            Stmt::Expr(expr) => self.expr(expr),
+            Stmt::Declare { target, init, .. } => {
+                if let Some(init) = init {
+                    self.expr(init)?;
+                }
+                let local = self.initialize(&target.name)?;
+                target.var = Some(Var::Local(local));
+                Ok(())
+            }
+            Stmt::FunctionDecl { func, .. } => self.function(*func),
+            Stmt::Enter { .. } => Ok(()),
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expr(condition)?;
+                self.block(then)?;
+                self.block(otherwise)
+            }
+            Stmt::While { condition, body } => {
+                self.expr(condition)?;
+                self.block(body)
+            }
+            Stmt::For {
+                init,
+                condition,
+                update,
+                body,
+                per_iteration,
+            } => {
+                self.frame()?.scopes.push(Scope::default());
+                let result = self.for_parts(init, condition, update, body);
+                self.frame()?.scopes.pop();
+                let declared = result?;
+                if !declared.is_empty() {
+                    init.insert(
+                        0,
+                        Stmt::Enter {
+                            locals: declared.clone(),
+                            global: false,
+                        },
+                    );
+                }
+                *per_iteration = declared;
+                Ok(())
+            }
+            Stmt::Return(value) => match value {
+                Some(value) => self.expr(value),
+                None => Ok(()),
+            },
+            Stmt::Break | Stmt::Continue => Ok(()),
+            Stmt::Block(body) => self.block(body),
+            Stmt::Sequence(stmts) => {
+                for stmt in stmts {
+                    self.stmt(stmt)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The parts of a `for` loop, in the loop's scope; returns the variables
+    /// its initialiser declares.
+    fn for_parts(
+        &mut self,
+        init: &mut [Stmt],
+        condition: &mut Option<Expr>,
+        update: &mut Option<Expr>,
+        body: &mut Vec<Stmt>,
+    ) -> Result<Vec<LocalId>, Error> {
+        let mut declared = Vec::new();
+        let mut hoisted = Vec::new();
+        for stmt in init.iter() {
+            self.predeclare(stmt, &mut declared, &mut hoisted)?;
+        }
+        for stmt in init.iter_mut() {
+            self.stmt(stmt)?;
+        }
+        if let Some(condition) = condition {
+            self.expr(condition)?;
+        }
+        if let Some(update) = update {
+            self.expr(update)?;
+        }
+        self.block(body)?;
+        Ok(declared)
+    }
+
+    fn expr(&mut self, expr: &mut Expr) -> Result<(), Error> {
+        match expr {
+            Expr::Literal(_) | Expr::Var(_) | Expr::FunctionRef(_) => Ok(()),
+            Expr::Name(ident) => {
+                *expr = match self.lookup(&ident.name, ident.offset)? {
+                    (Found::Var(var), _) => Expr::Var(var),
+                    (Found::Function(func), _) => Expr::FunctionRef(func),
+                };
+                Ok(())
+            }
+            Expr::Function(func) => self.function(*func),
+            Expr::This {
+                offset,
+                var,
+                strict,
+            } => {
+                let (found, owner_strict) = self.this(*offset)?;
+                *var = Some(found);
+                *strict = owner_strict;
+                Ok(())
+            }
+            Expr::Assign { target, value, .. } => {
+                self.expr(value)?;
+                target.var = Some(self.assignable(&target.name, target.offset)?);
+                Ok(())
+            }
+            Expr::Update { target, .. } => {
+                target.var = Some(self.assignable(&target.name, target.offset)?);
+                Ok(())
+            }
+            Expr::Unary { operand, .. } => self.expr(operand),
+            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                self.expr(left)?;
+                self.expr(right)
+            }
+            Expr::Conditional {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.expr(condition)?;
+                self.expr(then)?;
+                self.expr(otherwise)
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
+            Expr::CallValue { callee, args, .. } => {
+                self.expr(callee)?;
+                for arg in args.iter_mut() {
+                    self.expr(arg)?;
+                }
+                // A function declared at the top level is called directly,
+                // and specialised for its argument types.
+                if let Expr::FunctionRef(func) = **callee {
+                    *expr = Expr::Call {
+                        callee: func,
+                        args: std::mem::take(args),
+                    };
+                }
+                Ok(())
+            }
+            Expr::CallMethod {
+                object, key, args, ..
+            } => {
+                self.expr(object)?;
+                self.key(key)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                Ok(())
+            }
+            Expr::Object(properties) => {
+                for (_, value) in properties {
+                    self.expr(value)?;
+                }
+                Ok(())
+            }
+            Expr::Array(elements) => {
+                for element in elements {
+                    self.expr(element)?;
+                }
+                Ok(())
+            }
+            Expr::Member { object, key } | Expr::UpdateMember { object, key, .. } => {
+                self.expr(object)?;
+                self.key(key)
+            }
+            Expr::AssignMember {
+                object, key, value, ..
+            } => {
+                self.expr(object)?;
+                self.key(key)?;
+                self.expr(value)
+            }
+        }
+    }
+
+    fn key(&mut self, key: &mut Key) -> Result<(), Error> {
+        match key {
+            Key::Static(_) => Ok(()),
+            Key::Computed(expr) => self.expr(expr),
+        }
+    }
+
+    /// Resolves the target of an assignment or of `++` and `--`.
+    fn assignable(&mut self, name: &str, offset: usize) -> Result<Var, Error> {
+        match self.lookup(name, offset)? {
+            (Found::Var(var), false) => Ok(var),
+            (Found::Var(_), true) => Err(self.error(
+                ErrorKind::Unsupported,
+                format!("`{name}` is a constant"),
+                offset,
+            )),
+            (Found::Function(_), _) => Err(self.error(
+                ErrorKind::Unsupported,
+                format!("cannot assign to function `{name}`"),
+                offset,
+            )),
+        }
+    }
+
+    /// Finds what `name` refers to from the innermost function, capturing it
+    /// when it belongs to an enclosing one. Also returns whether it is a
+    /// constant.
+    fn lookup(&mut self, name: &str, offset: usize) -> Result<(Found, bool), Error> {
+        let innermost = self.stack.len() - 1;
+        for depth in (0..=innermost).rev() {
+            let frame = &self.stack[depth];
+            let found = frame.scopes.iter().rev().find_map(|scope| {
+                scope
+                    .bindings
+                    .iter()
+                    .rev()
+                    .find(|binding| &*binding.name == name)
+                    .map(|binding| {
+                        (
+                            binding.target,
+                            binding.constant,
+                            binding.initialized,
+                            scope.outermost,
+                        )
+                    })
+            });
+            let Some((target, constant, initialized, outermost)) = found else {
+                continue;
+            };
+            let owner = frame.func;
+            let local = match target {
+                Target::TopFunction(func) => return Ok((Found::Function(func), true)),
+                Target::Local(local) => local,
+            };
+            if depth == innermost {
+                if !initialized {
+                    return Err(self.error(
+                        ErrorKind::Unsupported,
+                        format!("`{name}` is used before its declaration"),
+                        offset,
+                    ));
+                }
+                return Ok((Found::Var(Var::Local(local)), constant));
+            }
+            self.function_mut(owner)?.captured[local] = true;
+            if owner == SCRIPT && outermost {
+                return Ok((Found::Var(Var::Global(local)), constant));
+            }
+            let var = self.thread_capture(depth, local, name)?;
+            return Ok((Found::Var(var), constant));
+        }
+        Err(self.error(
+            ErrorKind::Unsupported,
+            format!("`{name}` is not declared; global variables are not supported yet"),
+            offset,
+        ))
+    }
+
+    /// Makes slot `local` of the function at `owner_depth` reachable from the
+    /// innermost function, through a capture of every function in between.
+    fn thread_capture(
+        &mut self,
+        owner_depth: usize,
+        local: LocalId,
+        name: &str,
+    ) -> Result<Var, Error> {
+        let mut from = Var::Local(local);
+        for depth in owner_depth + 1..self.stack.len() {
+            let func = self.stack[depth].func;
+            let captures = &mut self.function_mut(func)?.captures;
+            let index = match captures.iter().position(|capture| capture.from == from) {
+                Some(index) => index,
+                None => {
+                    captures.push(Capture {
+                        from,
+                        name: Arc::from(name),
+                    });
+                    captures.len() - 1
+                }
+            };
+            from = Var::Capture(index);
+        }
+        Ok(from)
+    }
+
+    /// Resolves `this`: the `this` of the nearest function that is not an
+    /// arrow function. Also returns whether that function is strict.
+    fn this(&mut self, offset: usize) -> Result<(Var, bool), Error> {
+        let innermost = self.stack.len() - 1;
+        let mut depth = innermost;
+        while depth > 0 && self.stack[depth].arrow {
+            depth -= 1;
+        }
+        let func = self.stack[depth].func;
+        if func == SCRIPT {
+            return Err(self.error(
+                ErrorKind::Unsupported,
+                "`this` outside a function is the global object, which is not supported yet",
+                offset,
+            ));
+        }
+        let function = self.function_mut(func)?;
+        let strict = function.strict;
+        let local = match function.this_local {
+            Some(local) => local,
+            None => {
+                let local = self.new_local(func, Arc::from("this"))?;
+                self.function_mut(func)?.this_local = Some(local);
+                local
+            }
+        };
+        if depth == innermost {
+            return Ok((Var::Local(local), strict));
+        }
+        self.function_mut(func)?.captured[local] = true;
+        Ok((self.thread_capture(depth, local, "this")?, strict))
+    }
+}

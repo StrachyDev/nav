@@ -20,12 +20,14 @@ pub(crate) enum Token {
     Eof,
 }
 
-/// A token with its byte offset and whether a line break precedes it, which
+/// A token with its byte offsets and whether a line break precedes it, which
 /// automatic semicolon insertion needs.
 #[derive(Clone, Debug)]
 pub(crate) struct Lexed {
     pub(crate) token: Token,
     pub(crate) offset: usize,
+    /// The offset just past the token.
+    pub(crate) end: usize,
     pub(crate) newline_before: bool,
 }
 
@@ -141,6 +143,7 @@ impl Lexer<'_> {
         self.tokens.push(Lexed {
             token,
             offset,
+            end: self.pos,
             newline_before: self.newline,
         });
         self.newline = false;

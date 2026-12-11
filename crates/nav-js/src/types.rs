@@ -22,16 +22,19 @@ pub(crate) enum Kind {
     String,
     /// A plain object or an array.
     Object,
+    /// A function: an object that can be called, whose `typeof` differs.
+    Function,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 6] = [
+    pub(crate) const ALL: [Kind; 7] = [
         Kind::Undefined,
         Kind::Null,
         Kind::Boolean,
         Kind::Number,
         Kind::String,
         Kind::Object,
+        Kind::Function,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -42,14 +45,16 @@ impl Kind {
             Kind::Number => "number",
             Kind::String => "string",
             Kind::Object => "object",
+            Kind::Function => "function",
         }
     }
 
     /// Whether `ToPrimitive` turns a value of this kind into a string: a
-    /// string, or an object (which converts through its string, since
-    /// scripts cannot define `valueOf` or `toString` yet).
+    /// string, an object (which converts through its string, since scripts
+    /// cannot define `valueOf` or `toString` yet) or a function (its source
+    /// text).
     pub(crate) fn becomes_string(self) -> bool {
-        matches!(self, Kind::String | Kind::Object)
+        matches!(self, Kind::String | Kind::Object | Kind::Function)
     }
 
     /// The result of `typeof` for a value of this kind.
@@ -75,7 +80,8 @@ impl TypeSet {
     pub(crate) const NUMBER: Self = Self(1 << 3);
     pub(crate) const STRING: Self = Self(1 << 4);
     pub(crate) const OBJECT: Self = Self(1 << 5);
-    pub(crate) const ANY: Self = Self(0b11_1111);
+    pub(crate) const FUNCTION: Self = Self(1 << 6);
+    pub(crate) const ANY: Self = Self(0b111_1111);
 
     pub(crate) fn of(kind: Kind) -> Self {
         Self(kind.bit())
@@ -132,7 +138,7 @@ impl fmt::Display for TypeSet {
 }
 
 /// `result` when every input can produce a value, the empty set otherwise.
-fn reachable(inputs: &[TypeSet], result: TypeSet) -> TypeSet {
+pub(crate) fn reachable(inputs: &[TypeSet], result: TypeSet) -> TypeSet {
     if inputs.iter().any(|input| input.is_empty()) {
         TypeSet::EMPTY
     } else {
@@ -211,6 +217,16 @@ pub(crate) fn member_result(object: TypeSet, string_length: bool) -> TypeSet {
         TypeSet::EMPTY
     } else if string_length && object == TypeSet::STRING {
         TypeSet::NUMBER
+    } else {
+        TypeSet::ANY
+    }
+}
+
+/// A call through a value: the function is not known, so neither is the
+/// result.
+pub(crate) fn call_result(callee: TypeSet, args: &[TypeSet]) -> TypeSet {
+    if callee.is_empty() || args.iter().any(|arg| arg.is_empty()) {
+        TypeSet::EMPTY
     } else {
         TypeSet::ANY
     }

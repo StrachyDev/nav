@@ -14,12 +14,14 @@
 //! and the result of each expression. A mismatch is reported as an internal
 //! error, so the tests catch an unsound inference instead of a wrong result.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::LogicalOp;
-use crate::heap;
+use crate::ast::{FuncId, LogicalOp};
+use crate::builtins::{self, Invoke};
+use crate::heap::{self, Callable, ObjectRef};
 use crate::infer::SpecId;
-use crate::ir::{DynamicOp, Expr, ExprKind, PropKey, Spec, Stmt, Target};
+use crate::ir::{DynamicOp, Expr, ExprKind, Place, PropKey, Spec, Stmt, Target};
 use crate::native::{self, NativeCode, NativeContext};
 use crate::runtime::{Counters, Flow, Outcome};
 use crate::types::{Kind, TypeSet};
@@ -64,6 +66,8 @@ fn run_values(
         nesting: 0,
         completion: JsValue::Undefined,
         counters: Counters::default(),
+        globals: vec![None; entry.locals.len()],
+        function_objects: HashMap::new(),
     };
     if let Some(code) = native
         && code.has(0)
@@ -76,6 +80,7 @@ fn run_values(
     let mut frame = Frame {
         spec: entry,
         locals: vec![JsValue::Undefined; entry.locals.len()],
+        closure: None,
     };
     machine.block(&entry.body, &mut frame)?;
     Ok((machine.completion.to_value(), machine.counters))
@@ -102,7 +107,14 @@ fn expect_kind(value: &JsValue, kind: Kind) -> Result<(), Error> {
 
 struct Frame<'a> {
     spec: &'a Spec,
+    /// The slots; a captured slot holds its cell.
     locals: Vec<JsValue>,
+    /// The closure being run, whose elements are its captured cells.
+    closure: Option<ObjectRef>,
+}
+
+fn type_error(message: String) -> Error {
+    Error::new(ErrorKind::Uncaught, format!("TypeError: {message}"))
 }
 
 /// Deepest recursion of the interpreter, statements and expressions across
@@ -120,6 +132,23 @@ struct Machine<'a> {
     nesting: usize,
     completion: JsValue,
     counters: Counters,
+    /// The cells of the script's outermost variables that functions use.
+    globals: Vec<Option<ObjectRef>>,
+    /// The objects of the functions declared at the top level, created when
+    /// first used as values.
+    function_objects: HashMap<FuncId, ObjectRef>,
+}
+
+impl Invoke for Machine<'_> {
+    fn invoke(
+        &mut self,
+        callee: &JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        self.call_value(callee.clone(), this, args, text)
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -192,6 +221,12 @@ impl<'a> Machine<'a> {
                 let result = self.eval(value, frame)?;
                 self.set(frame, *local, result)?;
             }
+            Stmt::Init { local, value, .. } => {
+                let result = self.eval(value, frame)?;
+                let cell = self.cell(Place::Cell(*local), frame)?;
+                heap::cell_init(&cell, result);
+            }
+            Stmt::Enter { locals, global } => self.enter(locals, *global, frame)?,
             Stmt::If {
                 condition,
                 then,
@@ -219,8 +254,10 @@ impl<'a> Machine<'a> {
                 condition,
                 update,
                 body,
+                per_iteration,
             } => {
                 self.block(init, frame)?;
+                self.copy_cells(per_iteration, frame)?;
                 loop {
                     if let Some(condition) = condition
                         && !self.boolean(condition, frame)?
@@ -233,6 +270,7 @@ impl<'a> Machine<'a> {
                         Flow::Return(result) => return Ok(Flow::Return(result)),
                         Flow::Normal | Flow::Continue => {}
                     }
+                    self.copy_cells(per_iteration, frame)?;
                     if let Some(update) = update {
                         self.eval(update, frame)?;
                     }
@@ -441,7 +479,40 @@ impl<'a> Machine<'a> {
                 for arg in extra {
                     self.eval(arg, frame)?;
                 }
-                self.call(*spec, values)?
+                self.call(*spec, values, JsValue::Undefined, None)?
+            }
+            ExprKind::Load { place, name } => {
+                let cell = self.cell(*place, frame)?;
+                heap::cell_get(&cell, name)?
+            }
+            ExprKind::Store { place, name, value } => {
+                let result = self.eval(value, frame)?;
+                let cell = self.cell(*place, frame)?;
+                heap::cell_set(&cell, result.clone(), name)?;
+                result
+            }
+            ExprKind::IncrementPlace {
+                place,
+                name,
+                delta,
+                prefix,
+            } => {
+                self.counters.dynamic += 1;
+                let cell = self.cell(*place, frame)?;
+                let old = value::to_number(&heap::cell_get(&cell, name)?)?;
+                let new = old + delta;
+                heap::cell_set(&cell, JsValue::Number(new), name)?;
+                JsValue::Number(if *prefix { new } else { old })
+            }
+            ExprKind::Closure { .. } | ExprKind::FunctionObject { .. } => {
+                self.function_value(&expr.kind, frame)?
+            }
+            ExprKind::This { value, strict } => {
+                let this = self.eval(value, frame)?;
+                check_this(this, *strict)?
+            }
+            ExprKind::CallValue { .. } | ExprKind::CallMethod { .. } => {
+                self.eval_call(&expr.kind, frame)?
             }
             ExprKind::Unreachable(operands) => {
                 for operand in operands {
@@ -474,6 +545,7 @@ impl<'a> Machine<'a> {
                 key,
                 op,
                 value: operand,
+                strict,
             } => {
                 let receiver = self.eval(object, frame)?;
                 let key = self.key_value(key, frame)?;
@@ -482,7 +554,12 @@ impl<'a> Machine<'a> {
                     // The right-hand side runs before the receiver is checked.
                     None => {
                         let result = self.eval(operand, frame)?;
-                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        heap::set(
+                            &receiver,
+                            &heap::property_key(&key)?,
+                            result.clone(),
+                            *strict,
+                        )?;
                         result
                     }
                     // The property is read before the right-hand side runs.
@@ -492,7 +569,12 @@ impl<'a> Machine<'a> {
                         let old = heap::get(&receiver, &heap::property_key(&key)?)?;
                         let right = self.eval(operand, frame)?;
                         let result = value::binary_arith(*op, &old, &right)?;
-                        heap::set(&receiver, &heap::property_key(&key)?, result.clone())?;
+                        heap::set(
+                            &receiver,
+                            &heap::property_key(&key)?,
+                            result.clone(),
+                            *strict,
+                        )?;
                         result
                     }
                 }
@@ -502,13 +584,14 @@ impl<'a> Machine<'a> {
                 key,
                 delta,
                 prefix,
+                strict,
             } => {
                 let receiver = self.eval(object, frame)?;
                 let key = heap::property_key(&self.key_value(key, frame)?)?;
                 self.counters.dynamic += 1;
                 let old = value::to_number(&heap::get(&receiver, &key)?)?;
                 let new = old + delta;
-                heap::set(&receiver, &key, JsValue::Number(new))?;
+                heap::set(&receiver, &key, JsValue::Number(new), *strict)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
         };
@@ -553,13 +636,22 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn call(&mut self, id: SpecId, args: Vec<JsValue>) -> Result<JsValue, Error> {
+    /// Calls specialisation `id`. Missing arguments are `undefined` and
+    /// extra ones are dropped; `callee` is the closure being called, if any.
+    fn call(
+        &mut self,
+        id: SpecId,
+        mut args: Vec<JsValue>,
+        this: JsValue,
+        callee: Option<ObjectRef>,
+    ) -> Result<JsValue, Error> {
         self.limits.tick(&mut self.steps)?;
         self.limits.check_depth(self.depth)?;
         let specs = self.specs;
         let Some(spec) = specs.get(id) else {
             return Err(internal("a call names a missing specialisation"));
         };
+        args.resize(spec.params.len(), JsValue::Undefined);
         if self.verify {
             for (arg, ty) in args.iter().zip(spec.params.iter()) {
                 if !ty.contains(arg.kind()) {
@@ -575,10 +667,22 @@ impl<'a> Machine<'a> {
         let mut frame = Frame {
             spec,
             locals: vec![JsValue::Undefined; spec.locals.len()],
+            closure: None,
         };
         for (slot, arg) in frame.locals.iter_mut().zip(args) {
             *slot = arg;
         }
+        if let Some(local) = spec.this_local {
+            frame.locals[local] = this;
+        }
+        if let (Some(local), Some(callee)) = (spec.self_local, &callee) {
+            frame.locals[local] = JsValue::Function(callee.clone());
+        }
+        for &local in &spec.boxed {
+            let value = std::mem::replace(&mut frame.locals[local], JsValue::Undefined);
+            frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
+        }
+        frame.closure = callee;
         self.depth += 1;
         let flow = self.block(&spec.body, &mut frame);
         self.depth -= 1;
@@ -590,5 +694,168 @@ impl<'a> Machine<'a> {
             return Err(mismatch(spec.ret, &result, "a return value"));
         }
         Ok(result)
+    }
+
+    /// Calls any value: a closure runs its generic specialisation, a
+    /// built-in its Rust code, and a bound function its target.
+    #[inline(never)]
+    fn call_value(
+        &mut self,
+        mut callee: JsValue,
+        mut this: JsValue,
+        mut args: Vec<JsValue>,
+        text: &str,
+    ) -> Result<JsValue, Error> {
+        loop {
+            let JsValue::Function(function) = &callee else {
+                return Err(type_error(format!("{text} is not a function")));
+            };
+            match heap::callable(function)? {
+                Callable::Script { spec, .. } => {
+                    let function = function.clone();
+                    return self.call(spec, args, this, Some(function));
+                }
+                Callable::Builtin(builtin) => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result = builtins::call(builtin, self, this, args, text);
+                    self.depth -= 1;
+                    return result;
+                }
+                Callable::Bound { .. } => {
+                    let (target, bound_this, mut bound_args) = heap::bound_parts(function)?;
+                    bound_args.append(&mut args);
+                    callee = target;
+                    this = bound_this;
+                    args = bound_args;
+                }
+            }
+        }
+    }
+
+    /// `callee(args)` and `object[key](args)`.
+    #[inline(never)]
+    fn eval_call(&mut self, kind: &ExprKind, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+        let (callee, this, args, text) = match kind {
+            ExprKind::CallValue { callee, args, text } => {
+                (self.eval(callee, frame)?, JsValue::Undefined, args, text)
+            }
+            ExprKind::CallMethod {
+                object,
+                key,
+                args,
+                text,
+            } => {
+                let receiver = self.eval(object, frame)?;
+                let key = heap::property_key(&self.key_value(key, frame)?)?;
+                (heap::get(&receiver, &key)?, receiver, args, text)
+            }
+            _ => return Err(internal("not a call")),
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, frame)?);
+        }
+        self.counters.dynamic += 1;
+        self.call_value(callee, this, values, text)
+    }
+
+    /// Creates a closure, or returns the object of a top-level function.
+    #[inline(never)]
+    fn function_value(&mut self, kind: &ExprKind, frame: &Frame<'a>) -> Result<JsValue, Error> {
+        match kind {
+            ExprKind::Closure {
+                func,
+                spec,
+                meta,
+                captures,
+            } => {
+                let mut cells = Vec::with_capacity(captures.len());
+                for place in captures {
+                    cells.push(JsValue::Object(self.cell(*place, frame)?));
+                }
+                let callable = Callable::Script {
+                    func: *func,
+                    spec: *spec,
+                    meta: Arc::clone(meta),
+                };
+                Ok(JsValue::Function(heap::new_function(callable, cells)?))
+            }
+            ExprKind::FunctionObject { func, spec, meta } => {
+                if let Some(object) = self.function_objects.get(func) {
+                    return Ok(JsValue::Function(object.clone()));
+                }
+                let callable = Callable::Script {
+                    func: *func,
+                    spec: *spec,
+                    meta: Arc::clone(meta),
+                };
+                let object = heap::new_function(callable, Vec::new())?;
+                self.function_objects.insert(*func, object.clone());
+                Ok(JsValue::Function(object))
+            }
+            _ => Err(internal("not a function value")),
+        }
+    }
+
+    /// The cell of a variable shared with closures.
+    fn cell(&self, place: Place, frame: &Frame<'_>) -> Result<ObjectRef, Error> {
+        match place {
+            Place::Cell(local) => match frame.locals.get(local) {
+                Some(JsValue::Object(cell)) => Ok(cell.clone()),
+                _ => Err(internal("a captured slot has no cell")),
+            },
+            Place::Capture(index) => match &frame.closure {
+                Some(closure) => heap::capture(closure, index),
+                None => Err(internal("a capture outside a closure")),
+            },
+            Place::Global(local) => self
+                .globals
+                .get(local)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| internal("a global has no cell")),
+        }
+    }
+
+    /// Entering a scope: fresh cells for its captured variables.
+    fn enter(
+        &mut self,
+        locals: &[usize],
+        global: bool,
+        frame: &mut Frame<'a>,
+    ) -> Result<(), Error> {
+        for &local in locals {
+            let cell = heap::new_cell(None)?;
+            if global && let Some(slot) = self.globals.get_mut(local) {
+                *slot = Some(cell.clone());
+            }
+            frame.locals[local] = JsValue::Object(cell);
+        }
+        Ok(())
+    }
+
+    /// Gives each variable of a loop its own copy for the next iteration.
+    fn copy_cells(&mut self, locals: &[usize], frame: &mut Frame<'a>) -> Result<(), Error> {
+        for &local in locals {
+            let cell = self.cell(Place::Cell(local), frame)?;
+            let value = heap::cell_get(&cell, "")?;
+            frame.locals[local] = JsValue::Object(heap::new_cell(Some(value))?);
+        }
+        Ok(())
+    }
+}
+
+/// Outside strict mode, a `this` that is not an object is replaced by the
+/// global object or a wrapper object, which the engine does not have.
+fn check_this(this: JsValue, strict: bool) -> Result<JsValue, Error> {
+    if strict || this.as_object().is_some() {
+        Ok(this)
+    } else {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "`this` outside a method call (the global object or a wrapper) is not supported yet",
+        ))
     }
 }

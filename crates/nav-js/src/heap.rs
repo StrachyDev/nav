@@ -19,11 +19,14 @@
 //! evaluation, an allocation (the cycle pass borrows every object) or the
 //! drop of a value.
 //!
-//! Property semantics follow ECMAScript for plain objects and arrays.
-//! Names that objects inherit from their prototypes (`toString`, `push`,
-//! `__proto__`...) would be functions or accessors: reading or writing them
-//! is reported as unsupported until functions exist, rather than answered
-//! wrongly.
+//! Property semantics follow ECMAScript for plain objects, arrays and
+//! functions. Names that values inherit from their prototypes and that the
+//! engine does not provide yet (`toString`, `push`, `__proto__`...) are
+//! reported as unsupported rather than answered wrongly.
+//!
+//! Functions and the cells that hold captured variables are objects of this
+//! heap too: a closure keeps its cells in its elements, and a cell its value,
+//! so that the cycle pass sees every reference between them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -32,6 +35,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::ast::{FuncId, FunctionKind};
+use crate::builtins::Builtin;
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -175,6 +180,10 @@ const NUMBER_INHERITED: &[&str] = &[
 /// Properties booleans inherit from `Boolean.prototype`.
 const BOOLEAN_INHERITED: &[&str] = &["constructor", "toString", "valueOf"];
 
+/// Properties functions inherit from `Function.prototype`, or own outside
+/// strict mode, that the engine does not provide yet.
+const FUNCTION_INHERITED: &[&str] = &["arguments", "caller", "constructor"];
+
 /// Returns whether a plain object inherits `name`; object literals may not
 /// use these names as keys yet.
 pub(crate) fn is_inherited_by_objects(name: &str) -> bool {
@@ -185,10 +194,47 @@ pub(crate) fn is_inherited_by_objects(name: &str) -> bool {
 pub(crate) enum Class {
     Object,
     Array,
+    /// Its elements are the cells it captured, or for a bound function its
+    /// target, `this` and arguments; none of them are properties.
+    Function,
+    /// The cell of a captured variable: no element while the variable is in
+    /// its temporal dead zone, its value otherwise. Never a JavaScript value.
+    Cell,
+}
+
+/// What calling a function runs.
+#[derive(Clone, Debug)]
+pub(crate) enum Callable {
+    /// A function of the script, with the specialisation that runs it when
+    /// it is called as a value.
+    Script {
+        func: FuncId,
+        spec: usize,
+        meta: Arc<FunctionMeta>,
+    },
+    Builtin(Builtin),
+    /// `target.bind(this, ...args)`, bound `depth` times over a function
+    /// named `base`: its name is `bound ` repeated `depth` times then
+    /// `base`, built only when read.
+    Bound {
+        depth: u32,
+        base: Arc<str>,
+        length: u32,
+    },
+}
+
+/// What a function of the script reports about itself.
+#[derive(Debug)]
+pub(crate) struct FunctionMeta {
+    pub(crate) name: Arc<str>,
+    pub(crate) length: u32,
+    pub(crate) source: Arc<str>,
+    pub(crate) kind: FunctionKind,
 }
 
 struct JsObject {
     class: Class,
+    callable: Option<Callable>,
     /// Named properties in insertion order. An array keeps its indexed
     /// elements apart.
     properties: Vec<(Arc<str>, JsValue)>,
@@ -217,6 +263,10 @@ impl ObjectRef {
 
     fn class(&self) -> Class {
         self.0.borrow().class
+    }
+
+    fn callable(&self) -> Option<Callable> {
+        self.0.borrow().callable.clone()
     }
 }
 
@@ -248,6 +298,9 @@ struct Heap {
     /// Every allocated object, to find cycles. Dead entries are pruned by the
     /// cycle pass.
     registry: RefCell<Vec<Weak<RefCell<JsObject>>>>,
+    /// The built-in function objects of the run, one per built-in so that
+    /// `f.call === g.call`.
+    builtins: RefCell<Vec<(Builtin, ObjectRef)>>,
     live: Cell<usize>,
     peak: Cell<usize>,
     allocated: Cell<u64>,
@@ -261,6 +314,7 @@ thread_local! {
     static HEAP: Heap = const {
         Heap {
             registry: RefCell::new(Vec::new()),
+            builtins: RefCell::new(Vec::new()),
             live: Cell::new(0),
             peak: Cell::new(0),
             allocated: Cell::new(0),
@@ -274,6 +328,7 @@ thread_local! {
 
 /// Starts counting a run, after freeing what a failed run may have left.
 pub(crate) fn begin_run(max_live: usize) {
+    drop_builtins();
     collect_cycles();
     HEAP.with(|heap| {
         heap.peak.set(heap.live.get());
@@ -286,6 +341,7 @@ pub(crate) fn begin_run(max_live: usize) {
 
 /// Ends a run whose values have all been dropped, and reports its memory.
 pub(crate) fn end_run() -> MemoryStats {
+    drop_builtins();
     collect_cycles();
     HEAP.with(|heap| MemoryStats {
         allocated: heap.allocated.get(),
@@ -337,6 +393,7 @@ pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef,
     drop(replaced);
     allocate(JsObject {
         class: Class::Object,
+        callable: None,
         properties,
         elements: Vec::new(),
     })
@@ -348,6 +405,7 @@ pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
     }
     allocate(JsObject {
         class: Class::Array,
+        callable: None,
         properties: Vec::new(),
         elements,
     })
@@ -355,6 +413,167 @@ pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
 
 fn array_too_long() -> Error {
     Error::new(ErrorKind::Limit, "an array grew too long")
+}
+
+fn drop_builtins() {
+    let builtins = HEAP.with(|heap| std::mem::take(&mut *heap.builtins.borrow_mut()));
+    drop(builtins);
+}
+
+/// A new function; `captures` are the cells of a closure, or the target,
+/// `this` and arguments of a bound function.
+pub(crate) fn new_function(callable: Callable, captures: Vec<JsValue>) -> Result<ObjectRef, Error> {
+    allocate(JsObject {
+        class: Class::Function,
+        callable: Some(callable),
+        properties: Vec::new(),
+        elements: captures,
+    })
+}
+
+/// The object of a built-in function, the same for the whole run.
+pub(crate) fn builtin_function(builtin: Builtin) -> Result<JsValue, Error> {
+    let existing = HEAP.with(|heap| {
+        heap.builtins
+            .borrow()
+            .iter()
+            .find(|(other, _)| *other == builtin)
+            .map(|(_, object)| object.clone())
+    });
+    if let Some(object) = existing {
+        return Ok(JsValue::Function(object));
+    }
+    let object = new_function(Callable::Builtin(builtin), Vec::new())?;
+    HEAP.with(|heap| heap.builtins.borrow_mut().push((builtin, object.clone())));
+    Ok(JsValue::Function(object))
+}
+
+/// What calling `function` runs.
+pub(crate) fn callable(function: &ObjectRef) -> Result<Callable, Error> {
+    function
+        .callable()
+        .ok_or_else(|| Error::new(ErrorKind::Internal, "called an object that is no function"))
+}
+
+/// The element `index` of a function: a captured cell.
+pub(crate) fn capture(function: &ObjectRef, index: usize) -> Result<ObjectRef, Error> {
+    match function.0.borrow().elements.get(index) {
+        Some(JsValue::Object(cell)) => Ok(cell.clone()),
+        _ => Err(Error::new(ErrorKind::Internal, "a capture is missing")),
+    }
+}
+
+/// The target, `this` and arguments of a bound function.
+pub(crate) fn bound_parts(function: &ObjectRef) -> Result<(JsValue, JsValue, Vec<JsValue>), Error> {
+    let inner = function.0.borrow();
+    match inner.elements.as_slice() {
+        [target, this, args @ ..] => Ok((target.clone(), this.clone(), args.to_vec())),
+        _ => Err(Error::new(
+            ErrorKind::Internal,
+            "a bound function lost its target",
+        )),
+    }
+}
+
+/// A new cell, in its temporal dead zone when `value` is `None`.
+pub(crate) fn new_cell(value: Option<JsValue>) -> Result<ObjectRef, Error> {
+    allocate(JsObject {
+        class: Class::Cell,
+        callable: None,
+        properties: Vec::new(),
+        elements: value.into_iter().collect(),
+    })
+}
+
+fn uninitialized(name: &str) -> Error {
+    Error::new(
+        ErrorKind::Uncaught,
+        format!("ReferenceError: Cannot access '{name}' before initialization"),
+    )
+}
+
+/// Reads the variable `name` held by `cell`.
+pub(crate) fn cell_get(cell: &ObjectRef, name: &str) -> Result<JsValue, Error> {
+    cell.0
+        .borrow()
+        .elements
+        .first()
+        .cloned()
+        .ok_or_else(|| uninitialized(name))
+}
+
+/// Assigns the variable `name` held by `cell`.
+pub(crate) fn cell_set(cell: &ObjectRef, value: JsValue, name: &str) -> Result<(), Error> {
+    let previous = {
+        let mut inner = cell.0.borrow_mut();
+        match inner.elements.first_mut() {
+            Some(slot) => std::mem::replace(slot, value),
+            None => return Err(uninitialized(name)),
+        }
+    };
+    drop(previous);
+    Ok(())
+}
+
+/// Runs the declaration of the variable held by `cell`.
+pub(crate) fn cell_init(cell: &ObjectRef, value: JsValue) {
+    let previous = {
+        let mut inner = cell.0.borrow_mut();
+        let previous = std::mem::take(&mut inner.elements);
+        inner.elements.push(value);
+        previous
+    };
+    drop(previous);
+}
+
+/// The source text of a function, which converting it to a string gives.
+pub(crate) fn function_source(function: &ObjectRef) -> Arc<str> {
+    match function.callable() {
+        Some(Callable::Script { meta, .. }) => Arc::clone(&meta.source),
+        Some(Callable::Builtin(builtin)) => {
+            Arc::from(format!("function {}() {{ [native code] }}", builtin.name()))
+        }
+        _ => Arc::from("function () { [native code] }"),
+    }
+}
+
+fn function_name(callable: Option<&Callable>) -> Arc<str> {
+    match callable {
+        Some(Callable::Script { meta, .. }) => Arc::clone(&meta.name),
+        Some(Callable::Builtin(builtin)) => Arc::from(builtin.name()),
+        Some(Callable::Bound { depth, base, .. }) => {
+            let depth = usize::try_from(*depth).unwrap_or(usize::MAX);
+            Arc::from(format!("{}{base}", "bound ".repeat(depth)))
+        }
+        None => Arc::from(""),
+    }
+}
+
+/// What `bind` needs of its target: the `length` of the new function and
+/// its name, as a number of `bound ` prefixes over a base name.
+pub(crate) fn bind_signature(function: &ObjectRef, bound: usize) -> (u32, u32, Arc<str>) {
+    let callable = function.callable();
+    let (length, depth, base) = match &callable {
+        Some(Callable::Script { meta, .. }) => (meta.length, 0, Arc::clone(&meta.name)),
+        Some(Callable::Builtin(builtin)) => (builtin.length(), 0, Arc::from(builtin.name())),
+        Some(Callable::Bound {
+            depth,
+            base,
+            length,
+        }) => (*length, *depth, Arc::clone(base)),
+        None => (0, 0, Arc::from("")),
+    };
+    let length = length.saturating_sub(u32::try_from(bound).unwrap_or(u32::MAX));
+    (length, depth.saturating_add(1), base)
+}
+
+fn function_length(function: &ObjectRef) -> u32 {
+    match function.callable() {
+        Some(Callable::Script { meta, .. }) => meta.length,
+        Some(Callable::Builtin(builtin)) => builtin.length(),
+        Some(Callable::Bound { length, .. }) => length,
+        None => 0,
+    }
 }
 
 impl Drop for JsObject {
@@ -385,10 +604,11 @@ fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>
         .map(|(_, value)| value)
         .chain(object.elements.iter_mut());
     for value in values {
-        if matches!(value, JsValue::Object(_))
-            && let JsValue::Object(child) = std::mem::replace(value, JsValue::Undefined)
-        {
-            pending.push(child.0);
+        if value.as_object().is_some() {
+            match std::mem::replace(value, JsValue::Undefined) {
+                JsValue::Object(child) | JsValue::Function(child) => pending.push(child.0),
+                _ => {}
+            }
         }
     }
 }
@@ -399,10 +619,7 @@ fn children(object: &JsObject) -> impl Iterator<Item = usize> + '_ {
         .iter()
         .map(|(_, value)| value)
         .chain(object.elements.iter())
-        .filter_map(|value| match value {
-            JsValue::Object(child) => Some(child.address()),
-            _ => None,
-        })
+        .filter_map(|value| value.as_object().map(ObjectRef::address))
 }
 
 /// Frees the objects that are only reachable from each other.
@@ -583,6 +800,50 @@ pub(crate) fn get(receiver: &JsValue, key: &PropertyKey) -> Result<JsValue, Erro
             }
         }
         JsValue::Object(object) => object_property(object, key),
+        JsValue::Function(function) => function_property(function, key),
+    }
+}
+
+fn function_property(function: &ObjectRef, key: &PropertyKey) -> Result<JsValue, Error> {
+    let name = key.name();
+    let (callable, own) = {
+        let inner = function.0.borrow();
+        let own = inner
+            .properties
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone());
+        (inner.callable.clone(), own)
+    };
+    if let Some(value) = own {
+        return Ok(value);
+    }
+    match &*name {
+        "length" => Ok(JsValue::Number(f64::from(function_length(function)))),
+        "name" => Ok(JsValue::String(function_name(callable.as_ref()))),
+        // Only functions that can construct have a prototype object.
+        "prototype" => match callable {
+            Some(Callable::Script { meta, .. })
+                if matches!(
+                    meta.kind,
+                    FunctionKind::Declaration | FunctionKind::Expression
+                ) =>
+            {
+                Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "the `prototype` of a function is not supported yet",
+                ))
+            }
+            _ => Ok(JsValue::Undefined),
+        },
+        "call" => builtin_function(Builtin::Call),
+        "apply" => builtin_function(Builtin::Apply),
+        "bind" => builtin_function(Builtin::Bind),
+        "toString" => builtin_function(Builtin::FunctionToString),
+        _ if inherited(&[FUNCTION_INHERITED, OBJECT_INHERITED], key) => {
+            Err(unsupported_inherited(key))
+        }
+        _ => Ok(JsValue::Undefined),
     }
 }
 
@@ -638,8 +899,8 @@ fn object_property(object: &ObjectRef, key: &PropertyKey) -> Result<JsValue, Err
         return Ok(value);
     }
     let lists: &[&[&str]] = match object.class() {
-        Class::Object => &[OBJECT_INHERITED],
         Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
+        Class::Object | Class::Function | Class::Cell => &[OBJECT_INHERITED],
     };
     if inherited(lists, key) {
         Err(unsupported_inherited(key))
@@ -648,24 +909,84 @@ fn object_property(object: &ObjectRef, key: &PropertyKey) -> Result<JsValue, Err
     }
 }
 
-/// `receiver[key] = value`. Setting a property of a primitive is ignored,
-/// as in sloppy mode.
-pub(crate) fn set(receiver: &JsValue, key: &PropertyKey, value: JsValue) -> Result<(), Error> {
+/// `receiver[key] = value`. Setting a property of a primitive is ignored
+/// outside strict mode, and throws in strict mode.
+pub(crate) fn set(
+    receiver: &JsValue,
+    key: &PropertyKey,
+    value: JsValue,
+    strict: bool,
+) -> Result<(), Error> {
     match receiver {
         JsValue::Undefined | JsValue::Null => Err(type_error(format!(
             "Cannot set properties of {} (setting '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) => Ok(()),
+        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) => {
+            if strict {
+                Err(type_error(format!(
+                    "Cannot create property '{key}' on {} '{}'",
+                    value::type_name(receiver),
+                    value::to_js_string(receiver)?
+                )))
+            } else {
+                Ok(())
+            }
+        }
         JsValue::Object(object) => set_object_property(object, key, value),
+        JsValue::Function(function) => set_function_property(function, key, value, strict),
+    }
+}
+
+fn set_function_property(
+    function: &ObjectRef,
+    key: &PropertyKey,
+    value: JsValue,
+    strict: bool,
+) -> Result<(), Error> {
+    let name = key.name();
+    match &*name {
+        // Read only: ignored outside strict mode.
+        "length" | "name" => {
+            if strict {
+                Err(type_error(format!(
+                    "Cannot assign to read only property '{name}' of function '{}'",
+                    function_source(function)
+                )))
+            } else {
+                Ok(())
+            }
+        }
+        "prototype" | "call" | "apply" | "bind" | "toString" => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("assigning the property `{name}` of a function is not supported yet"),
+        )),
+        _ if inherited(&[FUNCTION_INHERITED, OBJECT_INHERITED], key) => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("assigning the inherited property `{key}` is not supported yet"),
+        )),
+        _ => {
+            let previous = {
+                let mut inner = function.0.borrow_mut();
+                match inner.properties.iter_mut().find(|(key, _)| *key == name) {
+                    Some(slot) => Some(std::mem::replace(&mut slot.1, value)),
+                    None => {
+                        inner.properties.push((name, value));
+                        None
+                    }
+                }
+            };
+            drop(previous);
+            Ok(())
+        }
     }
 }
 
 fn set_object_property(object: &ObjectRef, key: &PropertyKey, value: JsValue) -> Result<(), Error> {
     let class = object.class();
     let lists: &[&[&str]] = match class {
-        Class::Object => &[OBJECT_INHERITED],
         Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
+        Class::Object | Class::Function | Class::Cell => &[OBJECT_INHERITED],
     };
     if inherited(lists, key) {
         return Err(Error::new(
@@ -782,7 +1103,7 @@ pub(crate) fn render(object: &ObjectRef) -> String {
 
 fn render_value(value: &JsValue, text: &mut String, active: &mut Vec<usize>) {
     match value {
-        JsValue::Object(object) => render_into(object, text, active),
+        JsValue::Object(object) | JsValue::Function(object) => render_into(object, text, active),
         JsValue::String(string) => {
             let _ = write!(text, "{:?}", &**string);
         }
@@ -791,6 +1112,15 @@ fn render_value(value: &JsValue, text: &mut String, active: &mut Vec<usize>) {
 }
 
 fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
+    if object.class() == Class::Function {
+        let name = function_name(object.callable().as_ref());
+        if name.is_empty() {
+            text.push_str("[Function (anonymous)]");
+        } else {
+            let _ = write!(text, "[Function: {name}]");
+        }
+        return;
+    }
     if active.contains(&object.address()) {
         text.push_str("[Circular]");
         return;
@@ -810,7 +1140,7 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
     };
     let (open, close) = match class {
         Class::Array => ('[', ']'),
-        Class::Object => ('{', '}'),
+        Class::Object | Class::Function | Class::Cell => ('{', '}'),
     };
     text.push(open);
     let mut first = true;

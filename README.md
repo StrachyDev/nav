@@ -142,7 +142,7 @@ du moteur, voir [`docs/compilation.md`](docs/compilation.md)) :
 cargo run -p nav-js -- dump script.js           # spécialisations inférées
 cargo run -p nav-js -- run script.js            # résultat de la dernière expression
 cargo run -p nav-js --release -- bench          # benchmark intégré
-cargo run -p nav-js --release -- batch scripts.txt  # scripts séparés par //---
+cargo run -p nav-js --release -- batch scripts.txt  # scripts séparés par //---, exécutés de trois façons
 cargo run -p nav-js --release -- bench --runs 9 script.js
 ```
 

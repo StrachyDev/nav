@@ -9,13 +9,14 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nav_js::bench::{self, Measurement, Workload};
-use nav_js::{Limits, Value, compile};
+use nav_js::{Limits, Value, compile, evaluate};
 
 const USAGE: &str = "usage:
   nav-js dump <file.js>                print the specialisations of a script
   nav-js run <file.js>                 compile a script, run it and print its result
   nav-js batch <file>                  run every script of a file, separated by lines
-                                       `//---`, and print one result per line
+                                       `//---`, three ways, and print one result per line
+                                       (`mismatch` when the three ways disagree)
   nav-js bench [--runs N] [file.js...] compare the compiled program with the reference
                                        interpreter (built-in workloads when no file is given)";
 
@@ -80,15 +81,35 @@ fn run(workload: Workload) -> Result<(), String> {
 
 /// Runs many scripts in one process, for comparisons with another engine:
 /// `ok<TAB>value` or `error<TAB>kind<TAB>message` per script.
+/// Runs every script three ways: compiled with machine code, compiled and
+/// interpreted with every type checked, and with the reference interpreter.
+/// Prints the result they agree on, or `mismatch` with all three.
 fn batch(workload: Workload) -> Result<(), String> {
     let text = workload.source.replace("\r\n", "\n");
     for source in text.split("\n//---\n") {
-        match compile(source).and_then(|program| program.run(Limits::default())) {
-            Ok(value) => println!("ok\t{value}"),
-            Err(error) => println!("error\t{:?}\t{}", error.kind(), error.message()),
+        let limits = Limits::default();
+        let (native, typed) = match compile(source) {
+            Ok(program) => (program.run(limits), program.interpret(limits)),
+            Err(error) => (Err(error.clone()), Err(error)),
+        };
+        let reference = evaluate(source, limits);
+        let native = describe(&native);
+        let typed = describe(&typed);
+        let reference = describe(&reference);
+        if native == typed && typed == reference {
+            println!("{native}");
+        } else {
+            println!("mismatch\tnative {native}\ttyped {typed}\treference {reference}");
         }
     }
     Ok(())
+}
+
+fn describe(result: &Result<Value, nav_js::Error>) -> String {
+    match result {
+        Ok(value) => format!("ok\t{value}"),
+        Err(error) => format!("error\t{:?}\t{}", error.kind(), error.message()),
+    }
 }
 
 fn bench_command(args: &[String]) -> Result<(), String> {

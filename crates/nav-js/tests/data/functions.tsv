@@ -1,0 +1,161 @@
+"let add = (a, b) => a + b; add(2, 3)"	ok	5
+"function counter() { let n = 0; return () => ++n; } const c = counter(); c(); c(); c()"	ok	3
+"function counter() { let n = 0; return () => ++n; } const a = counter(), b = counter(); a(); a(); b(); '' + a() + b()"	ok	"32"
+"const fns = []; for (let i = 0; i < 3; i++) { fns[i] = () => i; } '' + fns[0]() + fns[1]() + fns[2]()"	ok	"012"
+"const fns = []; for (let i = 0; i < 3; i++) { fns[i] = () => i++; } '' + fns[0]() + fns[0]() + fns[1]() + fns.length"	ok	"0113"
+"const fns = []; for (let i = 0; i < 3; i++) { let j = i * 10; fns[i] = () => j + i; } fns[2]()"	ok	22
+"const fns = []; let i = 0; while (i < 3) { let j = i; fns[i] = () => j; i++; } '' + fns[0]() + fns[2]()"	ok	"02"
+"const fns = []; for (let i = 0; i < 3; i++) { fns[i] = () => i; i = i + 1; } '' + fns.length + fns[0]() + fns[2]()"	ok	"313"
+"let r = ''; for (let i = 0, f = () => i; i < 3; i++) { if (i === 2) { r = f() + '' + i; } } r"	ok	"02"
+"let r; for (let i = 0, f = () => i; i < 3; i++) { r = f(); } r"	ok	0
+"function f() { return config.x; } const config = {x: 7}; f()"	ok	7
+"function f() { return later; } f(); let later = 1;"	error	Uncaught	ReferenceError: Cannot access 'later' before initialization
+"{ const f = () => x; f(); let x = 1; }"	error	Uncaught	ReferenceError: Cannot access 'x' before initialization
+"const f = () => { x = 2; }; f(); let x = 1;"	error	Uncaught	ReferenceError: Cannot access 'x' before initialization
+"let x = 1; { const f = () => x; let x = 2; f(); }"	ok	2
+"let x = 1; const g = () => x; x = 's'; g()"	ok	"s"
+"let x = 1; const g = () => { x = x + 1; return x; }; g(); g() + x"	ok	6
+"let make = (k) => (x) => x * k; let double = make(2); let triple = make(3); double(5) + triple(5)"	ok	25
+"let f = (a) => (b) => (c) => a + b + c; f(1)(2)(3)"	ok	6
+"function outer() { let a = 1; function mid() { let b = 2; return () => a + b; } return mid()(); } outer()"	ok	3
+"function outer() { function inner(n) { return n ? inner(n - 1) + 1 : 0; } return inner(5); } outer()"	ok	5
+"function outer() { return later(); function later() { return 'hoisted'; } } outer()"	ok	"hoisted"
+"function outer(p) { const get = () => p; p = p + 1; return get(); } outer(1)"	ok	2
+"function outer(p) { return [() => p, (v) => { p = v; }]; } const pair = outer(1); pair[1](5); pair[0]()"	ok	5
+"let f = function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); }; f(10)"	ok	3628800
+"let f = function g() { return typeof g; }; f()"	ok	"function"
+"let f = function g() { return g === f; }; f()"	ok	true
+"function apply(f, x) { return f(x); } apply((n) => n * 2, 21)"	ok	42
+"function twice(f) { return (x) => f(f(x)); } twice((x) => x + '!')('a')"	ok	"a!!"
+"let compose = (f, g) => (x) => f(g(x)); compose((x) => x + 1, (x) => x * 2)(5)"	ok	11
+"const memo = {}; const get = (k) => memo[k] === undefined ? (memo[k] = k * 2) : memo[k]; get(2) + get(2)"	ok	8
+"let f = (a, b) => '' + a + b; f(1)"	ok	"1undefined"
+"let f = (a) => a; f(1, 2, 3)"	ok	1
+"let log = ''; let f = (a) => a; f(log = log + 'x'); f(log = log + 'y') + log"	ok	"xyxy"
+"let log = ''; const note = (x) => { log = log + x; return x; }; const f = (a, b) => a; f(note(1), note(2)); log"	ok	"12"
+"let log = ''; const note = (x) => { log = log + x; return x; }; let o = {}; o.m(note(1)); log"	error	Uncaught	TypeError: o.m is not a function
+"let o = {x: 41, m() { return this.x + 1; }}; o.m()"	ok	42
+"let o = {x: 1, m: function () { return this.x; }}; o.m()"	ok	1
+"let o = {x: 1, m() { return () => this.x; }}; o.m()()"	ok	1
+"let o = {x: 1, m() { const f = () => () => this.x; return f()(); }}; o.m()"	ok	1
+"let o = {x: 1, m() { return this; }}; o.m() === o"	ok	true
+"let o = {x: 1, m() { return this.x; }}; let p = {x: 2, m: o.m}; p.m()"	ok	2
+"let o = {inner: {x: 5, m() { return this.x; }}}; o.inner.m()"	ok	5
+"let o = {x: 1, m() { return this.x; }}; o['m']()"	ok	1
+"let o = {m() { return this.n(); }, n() { return 'n'; }}; o.m()"	ok	"n"
+"let o = {count: 0, inc() { this.count++; return this; }}; o.inc().inc().inc().count"	ok	3
+"let a = [function () { return this.length; }]; a[0]()"	ok	1
+"let f = function () { return this; }; let o = {f}; o.f() === o"	ok	true
+"let f = function (a, b) { return this.x + a + b; }; f.call({x: 1}, 2, 3) + f.apply({x: 10}, [20, 30]) + f.bind({x: 100}, 200)(300)"	ok	666
+"let f = function (a) { return this.x + a; }; let g = f.bind({x: 1}); g.call({x: 100}, 2)"	ok	3
+"let f = function (a, b, c, d) {}; f.bind(null, 1, 2, 3, 4, 5).length"	ok	0
+"let f = function () {}; f.bind().bind().name"	ok	"bound bound f"
+"let f = function (a, b, c) {}; let g = f.bind(null, 1); g.name + '|' + g.length"	ok	"bound f|2"
+"let f = (a, b) => a + b; f.apply(null, {length: 2, 0: 1, 1: 2})"	ok	3
+"let f = (a, b) => a + b; f.apply(null, [1, 2, 3])"	ok	3
+"let f = (a, b) => a + b; f.apply(null)"	ok	NaN
+"let f = (a, b) => '' + a + b; f.apply(null, null)"	ok	"undefinedundefined"
+"let f = (a, b) => a; f.apply(null, {length: -1})"	ok	undefined
+"let f = (a, b) => a; f.apply(null, {length: 1.7, 0: 'x'})"	ok	"x"
+"let f = (a, b) => a; f.apply(null, {length: '2', 0: 'x'})"	ok	"x"
+"let f = (a, b) => a + b; f.apply(null, 5)"	error	Uncaught	TypeError: CreateListFromArrayLike called on non-object
+"let f = () => 1; f.call.call(5)"	error	Uncaught	TypeError: f.call.call is not a function
+"let f = () => 1; f.apply.call(5)"	error	Uncaught	TypeError: f.apply.call is not a function
+"let f = () => 1; f.bind.call(5)"	error	Uncaught	TypeError: Bind must be called on a function
+"let f = () => 1; f.toString.call(5)"	error	Uncaught	TypeError: Function.prototype.toString requires that 'this' be a Function
+"let f = () => 1; f.call.name + f.apply.length + f.bind.length + f.call.length"	ok	"call211"
+"let f = () => 1; let g = () => 2; f.call === g.call"	ok	true
+"let o = {x: 3}; let f = function () { return this.x; }; f.call(o) + f.apply(o) + f.bind(o)()"	ok	9
+"let f = (x) => x * 2; f.call(null, 21)"	ok	42
+"let f = function () { 'use strict'; return this; }.bind(null); let o = {f}; o.f()"	ok	null
+"let f = function (a, b) {}; f.length + f.name"	ok	"2f"
+"let f = (a) => a; f.name"	ok	"f"
+"let o = {m() {}}; o.m.name"	ok	"m"
+"let o = {m: function () {}}; o.m.name"	ok	"m"
+"let o = {'x y': () => 1}; o['x y'].name"	ok	"x y"
+"let f = function g() {}; f.name"	ok	"g"
+"let f; f = () => 1; f.name"	ok	"f"
+"function h(a, b, c) {} h.length + h.name"	ok	"3h"
+"let f = [() => 1][0]; f.name === ''"	ok	true
+"'' + function (a) { return a }"	ok	"function (a) { return a }"
+"'' + (x => x)"	ok	"x => x"
+"let o = {m(a) { return 1 }}; '' + o.m"	ok	"m(a) { return 1 }"
+"function   spaced ( a )  {  return a ; } '' + spaced"	ok	"function   spaced ( a )  {  return a ; }"
+"'' + function () {}.bind()"	ok	"function () { [native code] }"
+"let f = () => 1; '' + f.call"	ok	"function call() { [native code] }"
+"typeof (() => 1)"	ok	"function"
+"let f = () => 1; [f] + ''"	ok	"() => 1"
+"let f = () => 1; [f, 2].length"	ok	2
+"let f = () => 1; f + 1"	ok	"() => 11"
+"let f = () => 1; f < 2"	ok	false
+"let f = () => 1; f === f"	ok	true
+"let f = () => 1; let g = () => 1; f === g"	ok	false
+"function f() {} f === f"	ok	true
+"function f() {} let g = f; g === f"	ok	true
+"let f = () => 1; !f"	ok	false
+"let f = () => 1; -f"	ok	NaN
+"let o = {}; o[() => 1] = 'k'; o['() => 1']"	ok	"k"
+"let f = () => 1; f.x = 5; f.x + f()"	ok	6
+"function f() {} f.count = 1; f.count++; f.count"	ok	2
+"let f = () => 1; f.name = 'other'; f.name"	ok	"f"
+"let f = () => 1; f.length = 9; f.length"	ok	0
+"let f = () => 1; f.missing"	ok	undefined
+"let f = () => 1; f.prototype"	ok	undefined
+"let o = {m() {}}; o.m.prototype"	ok	undefined
+"let f = () => 1; f[0]"	ok	undefined
+"'use strict'; 'abc'.x = 1"	error	Uncaught	TypeError: Cannot create property 'x' on string 'abc'
+"'use strict'; let n = 5; n.x = 1"	error	Uncaught	TypeError: Cannot create property 'x' on number '5'
+"'use strict'; true.x = 1"	error	Uncaught	TypeError: Cannot create property 'x' on boolean 'true'
+"'use strict'; let f = function g() {}; f.name = 1"	error	Uncaught	TypeError: Cannot assign to read only property 'name' of function 'function g() {}'
+"'use strict'; let f = () => {}; f.length = 1"	error	Uncaught	TypeError: Cannot assign to read only property 'length' of function '() => {}'
+"'use strict'; let f = function () { return this; }; f()"	ok	undefined
+"'use strict'; let f = function () { return typeof this; }; f.call(5)"	ok	"number"
+"let f = function () { 'use strict'; return this; }; f()"	ok	undefined
+"let f = function () { 'use strict'; return () => this; }; f()()"	ok	undefined
+"let s = 'abc'; s.x = 1; s.x"	ok	undefined
+"'use strict'; 1"	ok	1
+"'use strict'"	ok	"use strict"
+"let o = {m() { 'use strict'; let s = 'a'; s.y = 1; }}; o.m()"	error	Uncaught	TypeError: Cannot create property 'y' on string 'a'
+"let o = {}; o.m()"	error	Uncaught	TypeError: o.m is not a function
+"let o = {a: {}}; o.a.b()"	error	Uncaught	TypeError: o.a.b is not a function
+"let o = {}; let k = 'x'; o[k]()"	error	Uncaught	TypeError: o[k] is not a function
+"let o = {}; o['x y']()"	error	Uncaught	TypeError: o.x y is not a function
+"let o = {}; o[1]()"	error	Uncaught	TypeError: o[1] is not a function
+"let f = 1; f()"	error	Uncaught	TypeError: f is not a function
+"let f = () => 1; f()()"	error	Uncaught	TypeError: f(...) is not a function
+"(1)()"	error	Uncaught	TypeError: 1 is not a function
+"'abc'()"	error	Uncaught	TypeError: "abc" is not a function
+"let a = [1]; a[0]()"	error	Uncaught	TypeError: a[0] is not a function
+"let o = {a: [1]}; o.a[0]()"	error	Uncaught	TypeError: o.a[0] is not a function
+"let f = () => 0; f(1)(2)"	error	Uncaught	TypeError: f(...) is not a function
+"let o = {}; o.m(1)(2)"	error	Uncaught	TypeError: o.m is not a function
+"let x; x()"	error	Uncaught	TypeError: x is not a function
+"null()"	error	Uncaught	TypeError: null is not a function
+"let o = {}; (o.m)()"	error	Uncaught	TypeError: o.m is not a function
+"let o = {f: () => 0}; o.f()()"	error	Uncaught	TypeError: o.f(...) is not a function
+"let f = () => ({}); f().g()"	error	Uncaught	TypeError: f(...).g is not a function
+"let o = {}; o.a.b.c()"	error	Uncaught	TypeError: Cannot read properties of undefined (reading 'b')
+"let a = [[1]]; a[0][0]()"	error	Uncaught	TypeError: a[0][0] is not a function
+"let o = {}; o[o]()"	error	Uncaught	TypeError: o[o] is not a function
+"let t = true; t()"	error	Uncaught	TypeError: t is not a function
+"let o = {}; let a = 1, b = 2; o[a + b]()"	error	Uncaught	TypeError: o[(a + b)] is not a function
+"let a, b; (a || b)()"	error	Uncaught	TypeError: (a || b) is not a function
+"(() => 1)()()"	error	Uncaught	TypeError: (intermediate value)(...) is not a function
+"[1][0]()"	error	Uncaught	TypeError: [1][0] is not a function
+"({}).x()"	error	Uncaught	TypeError: {}.x is not a function
+"let o = {}; o.a = {}; o.a['b']()"	error	Uncaught	TypeError: o.a.b is not a function
+"let o = {}; o[-1]()"	error	Uncaught	TypeError: o[-1] is not a function
+"let o = {}; o[1.5]()"	error	Uncaught	TypeError: o[1.5] is not a function
+"let o = {}; o[true]()"	error	Uncaught	TypeError: o[true] is not a function
+"let o = {}; o[null]()"	error	Uncaught	TypeError: o[null] is not a function
+"let o = {}; o[undefined]()"	error	Uncaught	TypeError: o[undefined] is not a function
+"let f = () => 0; (f() + 1)()"	error	Uncaught	TypeError: (f(...) + 1) is not a function
+"let o = {}; o['0']()"	error	Uncaught	TypeError: o.0 is not a function
+"let x = 1; (-x)()"	error	Uncaught	TypeError: (-x) is not a function
+"let o = {}; o[o.x]()"	error	Uncaught	TypeError: o[o.x] is not a function
+"let o = {}; o[o[0]]()"	error	Uncaught	TypeError: o[o[0]] is not a function
+"let o = {}; let k; o[k = 1]()"	error	Uncaught	TypeError: o[k] is not a function
+"(function () {})()()"	error	Uncaught	TypeError: (intermediate value)(...) is not a function
+"let o = {}; o.m = 5; o.m()"	error	Uncaught	TypeError: o.m is not a function
+"let u; u.m()"	error	Uncaught	TypeError: Cannot read properties of undefined (reading 'm')
+"let n = null; n.m()"	error	Uncaught	TypeError: Cannot read properties of null (reading 'm')

@@ -11,7 +11,7 @@
 use std::fmt::Write;
 
 use crate::ast::SCRIPT;
-use crate::ir::{Expr, ExprKind, FunctionInfo, PropKey, Spec, Stmt};
+use crate::ir::{Expr, ExprKind, FunctionInfo, Place, PropKey, Spec, Stmt};
 use crate::types::Kind;
 
 pub(crate) fn program(specs: &[Spec], functions: &[FunctionInfo]) -> String {
@@ -102,6 +102,19 @@ impl Printer<'_> {
             Stmt::Set { local, value } => {
                 let _ = writeln!(out, "{indent}{} = {}", self.local(*local), self.expr(value));
             }
+            Stmt::Init { local, value, .. } => {
+                let _ = writeln!(
+                    out,
+                    "{indent}init cell {} = {}",
+                    self.local(*local),
+                    self.expr(value)
+                );
+            }
+            Stmt::Enter { locals, global } => {
+                let names: Vec<String> = locals.iter().map(|local| self.local(*local)).collect();
+                let kind = if *global { "global cells" } else { "cells" };
+                let _ = writeln!(out, "{indent}new {kind} {}", names.join(", "));
+            }
             Stmt::If {
                 condition,
                 then,
@@ -125,6 +138,7 @@ impl Printer<'_> {
                 condition,
                 update,
                 body,
+                ..
             } => {
                 let init: Vec<String> = init.iter().map(|stmt| self.inline(stmt)).collect();
                 let condition = condition
@@ -160,6 +174,13 @@ impl Printer<'_> {
         match stmt {
             Stmt::Expr { value, .. } => self.expr(value),
             Stmt::Set { local, value } => format!("{} = {}", self.local(*local), self.expr(value)),
+            Stmt::Init { local, value, .. } => {
+                format!("init cell {} = {}", self.local(*local), self.expr(value))
+            }
+            Stmt::Enter { locals, .. } => {
+                let names: Vec<String> = locals.iter().map(|local| self.local(*local)).collect();
+                format!("new cells {}", names.join(", "))
+            }
             _ => String::from("?"),
         }
     }
@@ -314,6 +335,7 @@ impl Printer<'_> {
                 key,
                 op,
                 value,
+                ..
             } => {
                 let operation =
                     op.map_or_else(|| String::from("set"), |op| format!("set.{}", op.name()));
@@ -329,11 +351,67 @@ impl Printer<'_> {
                 key,
                 delta,
                 prefix,
+                ..
             } => {
                 let symbol = if *delta > 0.0 { "inc" } else { "dec" };
                 let order = if *prefix { "pre" } else { "post" };
                 format!("{order}{symbol}({}, {})", self.expr(object), self.key(key))
             }
+            ExprKind::Load { place, name } => format!("load({})", place_name(*place, name)),
+            ExprKind::Store { place, name, value } => {
+                format!("store({}, {})", place_name(*place, name), self.expr(value))
+            }
+            ExprKind::IncrementPlace {
+                place,
+                name,
+                delta,
+                prefix,
+            } => {
+                let symbol = if *delta > 0.0 { "inc" } else { "dec" };
+                let order = if *prefix { "pre" } else { "post" };
+                format!("{order}{symbol}({})", place_name(*place, name))
+            }
+            ExprKind::Closure { spec, captures, .. } => {
+                let name = self
+                    .specs
+                    .get(*spec)
+                    .map_or_else(|| String::from("<missing>"), |spec| self.spec_name(spec));
+                let captures: Vec<String> = captures
+                    .iter()
+                    .map(|place| place_name(*place, ""))
+                    .collect();
+                format!("closure {name} [{}]", captures.join(", "))
+            }
+            ExprKind::FunctionObject { spec, .. } => {
+                let name = self
+                    .specs
+                    .get(*spec)
+                    .map_or_else(|| String::from("<missing>"), |spec| self.spec_name(spec));
+                format!("function {name}")
+            }
+            ExprKind::This { value, strict } => {
+                let check = if *strict { "" } else { ".checked" };
+                format!("this{check}({})", self.expr(value))
+            }
+            ExprKind::CallValue { callee, args, .. } => {
+                format!("call({}; {})", self.expr(callee), self.list(args))
+            }
+            ExprKind::CallMethod {
+                object, key, args, ..
+            } => format!(
+                "call_method({}, {}; {})",
+                self.expr(object),
+                self.key(key),
+                self.list(args)
+            ),
         }
+    }
+}
+
+fn place_name(place: Place, name: &str) -> String {
+    match place {
+        Place::Cell(local) => format!("cell {name}#{local}"),
+        Place::Capture(index) => format!("capture {name}#{index}"),
+        Place::Global(local) => format!("global {name}#{local}"),
     }
 }

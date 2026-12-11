@@ -35,6 +35,8 @@ pub enum Value {
     /// An object or an array, as a readable rendering: objects do not
     /// outlive the run that created them.
     Object(Arc<str>),
+    /// A function, as a readable rendering such as `[Function: f]`.
+    Function(Arc<str>),
 }
 
 impl Value {
@@ -50,6 +52,7 @@ impl Value {
             Self::Number(_) => Kind::Number,
             Self::String(_) => Kind::String,
             Self::Object(_) => Kind::Object,
+            Self::Function(_) => Kind::Function,
         }
     }
 
@@ -62,7 +65,9 @@ impl Value {
             }
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Boolean(a), Self::Boolean(b)) => a == b,
-            (Self::String(a), Self::String(b)) | (Self::Object(a), Self::Object(b)) => a == b,
+            (Self::String(a), Self::String(b))
+            | (Self::Object(a), Self::Object(b))
+            | (Self::Function(a), Self::Function(b)) => a == b,
             _ => false,
         }
     }
@@ -76,7 +81,7 @@ impl fmt::Display for Value {
             Self::Boolean(value) => write!(f, "{value}"),
             Self::Number(value) => f.write_str(&number_to_string(*value)),
             Self::String(text) => write!(f, "{:?}", &**text),
-            Self::Object(rendering) => f.write_str(rendering),
+            Self::Object(rendering) | Self::Function(rendering) => f.write_str(rendering),
         }
     }
 }
@@ -90,6 +95,7 @@ pub(crate) enum JsValue {
     Number(f64),
     String(Arc<str>),
     Object(ObjectRef),
+    Function(ObjectRef),
 }
 
 impl From<&Value> for JsValue {
@@ -100,7 +106,9 @@ impl From<&Value> for JsValue {
             Value::Null => Self::Null,
             Value::Boolean(boolean) => Self::Boolean(*boolean),
             Value::Number(number) => Self::Number(*number),
-            Value::String(text) | Value::Object(text) => Self::String(Arc::clone(text)),
+            Value::String(text) | Value::Object(text) | Value::Function(text) => {
+                Self::String(Arc::clone(text))
+            }
         }
     }
 }
@@ -118,6 +126,15 @@ impl JsValue {
             Self::Number(_) => Kind::Number,
             Self::String(_) => Kind::String,
             Self::Object(_) => Kind::Object,
+            Self::Function(_) => Kind::Function,
+        }
+    }
+
+    /// The object of an object or a function.
+    pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
+        match self {
+            Self::Object(object) | Self::Function(object) => Some(object),
+            _ => None,
         }
     }
 
@@ -130,6 +147,7 @@ impl JsValue {
             Self::Number(number) => Value::Number(*number),
             Self::String(text) => Value::String(Arc::clone(text)),
             Self::Object(object) => Value::Object(Arc::from(heap::render(object))),
+            Self::Function(function) => Value::Function(Arc::from(heap::render(function))),
         }
     }
 }
@@ -139,10 +157,12 @@ pub(crate) fn type_name(value: &JsValue) -> &'static str {
     value.kind().name()
 }
 
-/// `ToPrimitive`: an object becomes its string; a primitive stays itself.
+/// `ToPrimitive`: an object becomes its string, a function its source text;
+/// a primitive stays itself.
 pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
         JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
+        JsValue::Function(function) => Ok(JsValue::String(heap::function_source(function))),
         other => Ok(other.clone()),
     }
 }
@@ -155,6 +175,7 @@ pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
         JsValue::Number(value) => *value,
         JsValue::String(text) => string_to_number(text),
         JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
+        JsValue::Function(function) => string_to_number(&heap::function_source(function)),
     })
 }
 
@@ -167,6 +188,7 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
         JsValue::Number(value) => Arc::from(number_to_string(*value)),
         JsValue::String(text) => Arc::clone(text),
         JsValue::Object(object) => heap::object_to_string(object)?,
+        JsValue::Function(function) => heap::function_source(function),
     })
 }
 
@@ -176,7 +198,7 @@ pub(crate) fn to_boolean(value: &JsValue) -> bool {
         JsValue::Boolean(value) => *value,
         JsValue::Number(value) => !(*value == 0.0 || value.is_nan()),
         JsValue::String(text) => !text.is_empty(),
-        JsValue::Object(_) => true,
+        JsValue::Object(_) | JsValue::Function(_) => true,
     }
 }
 
@@ -191,7 +213,9 @@ pub(crate) fn strict_equals(a: &JsValue, b: &JsValue) -> bool {
         (JsValue::Boolean(a), JsValue::Boolean(b)) => a == b,
         (JsValue::Number(a), JsValue::Number(b)) => a == b,
         (JsValue::String(a), JsValue::String(b)) => a == b,
-        (JsValue::Object(a), JsValue::Object(b)) => a.ptr_eq(b),
+        (JsValue::Object(a), JsValue::Object(b)) | (JsValue::Function(a), JsValue::Function(b)) => {
+            a.ptr_eq(b)
+        }
         _ => false,
     }
 }

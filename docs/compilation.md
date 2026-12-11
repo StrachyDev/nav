@@ -629,7 +629,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | --- | --- | --- | --- |
 | ✅ | Socle (M6a, M6b) | inférence, monomorphisation, code natif numérique | l'idée de `dream.md` validée |
 | ◐ 1 | Objets et tableaux (M6c) | fait : littéraux, propriétés, `length`, comptage de références et passe de cycles ; reste : typage des propriétés, propriété déduite à la compilation (couche 1) | manipuler des données |
-| 2 | Fonctions comme valeurs | fonctions anonymes, `=>`, fermetures, méthodes, `this` | les callbacks |
+| ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | 3 | Bibliothèque de base | `Math`, méthodes des chaînes et tableaux, `JSON`, `console` | le code utilitaire courant |
 | 4 | Reste de la syntaxe | `try`/`catch`, `==`, `var`, classes, templates, déstructuration | du code écrit comme sur le web |
 | 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
@@ -778,6 +778,98 @@ son analyse d'échappement supprime les allocations, sans que ce soit vérifié.
 des propriétés (pour typer et compiler ce code), puis déduire à la compilation
 les objets qui ne s'échappent pas (la couche 1 du modèle mémoire).
 
+### M6d — fonctions comme valeurs (étape 2)
+
+Ajouté au sous-ensemble :
+
+- fonctions anonymes `function () {}`, nommées `function g() {}` (le nom
+  désigne la fonction dans son propre corps), fléchées `(a) => …` et
+  `a => …` à corps expression ou bloc, méthodes `{m() {}}`, fonctions
+  déclarées dans d'autres fonctions (créées à l'entrée du corps, comme le veut
+  le hissage) ;
+- appel de n'importe quelle valeur : `f(x)`, `o.m(x)` avec `this` valant `o`,
+  `a[0](x)`, `f(1)(2)`, `(function () {})()` ; arguments manquants à
+  `undefined`, arguments en trop évalués puis ignorés ;
+- fermetures : une fonction lit et modifie les variables des fonctions qui
+  l'entourent et celles du script, même déclarées plus loin (lire avant la
+  déclaration lève la `ReferenceError` de JavaScript) ; chaque tour d'une
+  boucle `for (let …)` a sa propre copie de la variable ;
+- `this` : celui de l'appel de méthode, et pour une fonction fléchée celui de
+  la fonction qui l'entoure ; `call`, `apply`, `bind` (fonctions liées) et
+  `toString` ;
+- `typeof f === "function"`, `f.name` (y compris le nom reçu à l'affectation :
+  `let f = () => 1` donne `"f"`), `f.length`, propriétés posées sur une
+  fonction, conversion en chaîne par le texte source exact (`"" + (x => x)`
+  donne `"x => x"`) ;
+- mode strict (`"use strict"` en tête du script ou d'une fonction) pour ce qui
+  change à ce stade : `this` transmis tel quel, et écrire une propriété d'une
+  primitive ou `name`/`length` d'une fonction lève une `TypeError` ;
+- erreurs au texte de V8 : `o.m is not a function`, `f(...) is not a
+  function`, `o[(a + b)] is not a function`, formes relevées sur Node.js.
+
+Refusé plutôt qu'approché : `this` d'un appel simple hors mode strict (ce
+serait l'objet global, que le moteur n'a pas) et `this` primitif hors mode
+strict (un objet enveloppe), refusés à l'exécution ; `this` au niveau du
+script ; `new`, `prototype`, `arguments`, paramètres par défaut et reste,
+`async`, générateurs, accesseurs, fonctions déclarées dans un bloc (règles de
+l'annexe B).
+
+Conception :
+
+- la résolution des noms sort du parseur : une passe (`src/resolve.rs`)
+  déclare chaque `let`/`const` à l'entrée de son bloc, dans sa zone morte
+  temporelle, et décide ce que capturent les fermetures. Le parseur ne fait
+  plus que la syntaxe ;
+- une variable capturée vit dans une cellule, objet du tas compté comme les
+  autres : la fermeture garde ses cellules dans ses éléments, la cellule sa
+  valeur. La passe de cycles voit donc toutes les références : dans une
+  fonction, `o.f = () => o` forme le cycle objet → fermeture → cellule →
+  objet, récupéré. Une cellule neuve est créée à chaque entrée dans sa portée,
+  et copiée à chaque tour de `for (let …)` ;
+- les variables du niveau supérieur du script utilisées par des fonctions ont
+  une cellule pour toute l'exécution. Les fonctions déclarées au niveau
+  supérieur ne capturent donc rien et existent une fois par exécution
+  (`f === f`, propriétés conservées), et leurs appels directs restent
+  spécialisés par types d'arguments et compilés en code natif ;
+- un appel par valeur ne connaît pas la fonction appelée : il exécute la
+  spécialisation générique de la cible, aux paramètres de type quelconque, et
+  rend un type quelconque ; une variable capturée a un type quelconque. C'est
+  sûr, pas encore rapide ;
+- fonctions intégrées (`src/builtins.rs`) : des objets fonctions comme les
+  autres, uniques pour une exécution (`f.call === g.call`). Celles qui
+  rappellent une fonction passent par l'interprète courant, comptées et
+  limitées comme tout appel. C'est le point d'entrée de l'étape 3 ;
+- un genre `function` rejoint les types, puisque `typeof` en dépend et que sa
+  conversion en chaîne diffère de celle d'un objet.
+
+Vérification :
+
+- 160 programmes calculés par Node.js (`tests/data/gen-functions.js`) :
+  fermetures, boucles, méthodes, `this`, `call`/`apply`/`bind`, noms, textes
+  source, mode strict et 40 formes d'appel d'une non-fonction, chacun par les
+  trois exécutants ;
+- 300 programmes aléatoires à fermetures dans les tests, et 2 000 comparés à
+  Node.js hors tests (`tests/data/gen-closure-programs.js`) : 2 000
+  identiques. `nav-js batch` exécute maintenant chaque programme de trois
+  façons et signale tout désaccord. Les 2 000 programmes à objets de l'étape 1
+  restent identiques ;
+- mémoire : 20 000 cycles passant par des fermetures récupérés, aucun objet
+  vivant à la fin ; des fermetures sans cycle libérées aussitôt (pic de 7
+  objets) ; une chaîne de 300 000 fermetures libérée sans récursion ;
+  100 000 `bind` empilés appelés sans récursion ;
+- piège trouvé : le nom d'une fonction liée (`bound bound … f`), recopié à
+  chaque `bind`, rendait 100 000 `bind` quadratiques (74 s en debug) ; il est
+  maintenant construit à la lecture (1,8 s) ;
+- limite connue : le résultat d'un script est la valeur de sa dernière
+  instruction-expression de premier niveau, comme l'annonce l'API, alors que
+  l'`eval` de JavaScript compte aussi celles des boucles et des blocs ; les
+  programmes de test se terminent par une expression de premier niveau.
+
+Mesures release, médiane de 7 exécutions : le chemin numérique est intact
+(`fib` ×101, `numeric-loop` ×30, `collatz` ×31). Nouvelle charge `closures` :
+31 ms, ×1,0 par rapport à la référence, 40 000 objets alloués, pic de 7,
+aucune fuite.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -808,6 +900,7 @@ les objets qui ne s'échappent pas (la couche 1 du modèle mémoire).
 | 2026-12-11 | `10b3088` | M6a | Crate `nav-js` : inférence par signature d'appel, IR typé, réutilisation des spécialisations chaîne, `nav-js bench` | répartition dynamique −100 % sur 6 charges monomorphes, −81 % sur la charge à union ; temps 0,92× à 1,09× (interprète contre interprète) ; compilation 12 à 30 µs |
 | 2026-12-11 | `10b3088` | M6b | Code natif Cranelift pour les spécialisations numériques et booléennes ; `unsafe` limité à `nav-js/src/native.rs` | `fib` 87,5× (38,3× compilation comprise), `numeric-loop` 22,3× (20,0×), `collatz` 26,5× (20,2×) ; génération 0,2 à 0,7 ms ; chaînes et unions inchangées |
 | 2026-12-11 | — | M6c | Objets et tableaux, comptage de références et passe de cycles, `nav-js batch` | 2 000 programmes à objets identiques à Node.js ; `cycles` : 40 000 objets récupérés, pic 4 098, aucune fuite ; code à objets interprété, 0,8× à 0,9× de la référence |
+| 2026-12-11 | — | M6d | Fonctions comme valeurs : fermetures en cellules comptées, `this`, `call`/`apply`/`bind`, passe de résolution des noms | 2 000 programmes à fermetures identiques à Node.js ; `closures` : pic 7 objets, aucune fuite ; `fib` toujours ×101 |
 
 ## 8. Questions ouvertes
 

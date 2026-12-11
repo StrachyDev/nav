@@ -2,33 +2,36 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, step M6a of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6d of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
-//! source language to compile. A script is parsed, the types flowing through
-//! every function are inferred from the calls that actually happen, and each
-//! function is specialised for every combination of argument types it
-//! receives (monomorphisation). Implicit conversions become explicit
-//! operations in a typed intermediate representation; values whose type is a
-//! union keep a dynamic operation that dispatches at run time.
+//! source language to compile. A script is parsed, its names are resolved,
+//! the types flowing through every function are inferred from the calls that
+//! actually happen, and each function is specialised for every combination
+//! of argument types it receives (monomorphisation). Implicit conversions
+//! become explicit operations in a typed intermediate representation; values
+//! whose type is a union keep a dynamic operation that dispatches at run
+//! time.
 //!
-//! This first step accepts a deliberately small subset: primitive values
-//! (numbers, strings, booleans, `null`, `undefined`), `let` and `const`,
-//! `if`, `while`, `for`, top-level function declarations and direct calls.
-//! Anything else is rejected with [`ErrorKind::Unsupported`]; nothing is
-//! approximated. The engine does not run JavaScript yet.
+//! The subset grows step by step: primitive values, objects and arrays,
+//! functions as values with closures and `this`, `let` and `const`, `if`,
+//! `while` and `for`. Anything else is rejected with
+//! [`ErrorKind::Unsupported`]; nothing is approximated. The engine does not
+//! run JavaScript yet.
 //!
 //! Specialisations whose values are all numbers, booleans, `undefined` or
 //! `null` are compiled to machine code with Cranelift (step M6b); the others
 //! are executed by an interpreter of the typed representation, which can
-//! check every type the inference promised.
+//! check every type the inference promised. Memory is reference counted,
+//! with a pass that frees the cycles (step M6c).
 //!
 //! [`evaluate`] runs the same subset with a direct, untyped interpreter. It
 //! is the reference the compiled program is tested and benchmarked against.
 
 mod ast;
 pub mod bench;
+mod builtins;
 mod dump;
 mod exec;
 mod heap;
@@ -39,6 +42,7 @@ mod native;
 mod number;
 mod parser;
 mod reference;
+mod resolve;
 mod reuse;
 mod runtime;
 mod types;
@@ -246,7 +250,7 @@ pub fn compile_with(source: &str, options: Options) -> Result<Program, Error> {
 /// Runs `source` with the reference interpreter and reports its memory use.
 pub fn evaluate_with_memory(source: &str, limits: Limits) -> Result<(Value, MemoryStats), Error> {
     with_stack(|| {
-        let script = parser::parse(source)?;
+        let script = parse(source)?;
         reference::run(&script, limits).map(|outcome| (outcome.value, outcome.memory))
     })?
 }
@@ -255,13 +259,20 @@ pub fn evaluate_with_memory(source: &str, limits: Limits) -> Result<(Value, Memo
 /// returns the value of the last top-level expression statement.
 pub fn evaluate(source: &str, limits: Limits) -> Result<Value, Error> {
     with_stack(|| {
-        let script = parser::parse(source)?;
+        let script = parse(source)?;
         reference::run(&script, limits).map(|outcome| outcome.value)
     })?
 }
 
-/// The whole pipeline: parse, infer, lower, reuse, drop what the script
-/// cannot reach, then generate machine code.
+/// Parses `source` and resolves its names.
+pub(crate) fn parse(source: &str) -> Result<ast::Script, Error> {
+    let mut script = parser::parse(source)?;
+    resolve::resolve(&mut script, source)?;
+    Ok(script)
+}
+
+/// The whole pipeline: parse, resolve, infer, lower, reuse, drop what the
+/// script cannot reach, then generate machine code.
 fn build(source: &str, options: Options) -> Result<Program, Error> {
     let mut program = build_typed(source, options)?;
     if options.native {
@@ -281,7 +292,7 @@ impl Program {
 
 /// Everything up to the typed representation, without machine code.
 fn build_typed(source: &str, options: Options) -> Result<Program, Error> {
-    let script = parser::parse(source)?;
+    let script = parse(source)?;
     let analysis = infer::analyze(&script);
     let mut specs = ir::lower(&script, &analysis)?;
     let reused = if options.reuse_string_specializations {
