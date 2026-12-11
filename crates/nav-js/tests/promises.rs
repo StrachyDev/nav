@@ -184,3 +184,17 @@ fn each_job_costs_a_step() {
         assert_eq!(error.kind(), ErrorKind::Limit, "{error}");
     }
 }
+
+/// Async functions and `await`; `tests/data/gen-async.js` generates the
+/// table.
+#[test]
+fn async_functions_match_javascript() {
+    check_table(include_str!("data/async.tsv"), 100);
+}
+
+/// Random async programs; `tests/data/gen-async-programs.js` generates the
+/// table.
+#[test]
+fn random_async_programs_match_javascript() {
+    check_table(include_str!("data/async-programs.tsv"), 200);
+}

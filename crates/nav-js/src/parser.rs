@@ -210,6 +210,8 @@ pub(crate) fn parse(source: &str) -> Result<Script, Error> {
         depth: 0,
         no_in: false,
         hidden: 0,
+        pending_async: false,
+        async_start: None,
     };
     parser.script()
 }
@@ -267,6 +269,10 @@ struct Context {
     /// The hidden variables destructuring and spread need, declared with
     /// `var` at the start of the function.
     temps: Vec<Arc<str>>,
+    /// Inside the body of an async function, where `await` is an operator.
+    in_async: bool,
+    /// The function is async: its body, once its parameters are parsed.
+    async_function: bool,
 }
 
 impl Context {
@@ -279,6 +285,8 @@ impl Context {
             in_function,
             strict,
             temps: Vec::new(),
+            in_async: false,
+            async_function: false,
         }
     }
 }
@@ -343,6 +351,10 @@ struct Parser<'a> {
     no_in: bool,
     /// Numbers the hidden names the parser makes.
     hidden: usize,
+    /// Set by `async` before the function it marks is parsed.
+    pending_async: bool,
+    /// Where an `async` arrow function starts, its `async` included.
+    async_start: Option<usize>,
 }
 
 /// A destructuring pattern as written, before the parser turns it into
@@ -696,6 +708,7 @@ fn new_function(
         home: None,
         new_target_local: None,
         length: None,
+        is_async: false,
     }
 }
 
@@ -909,6 +922,7 @@ impl Parser<'_> {
             home: None,
             new_target_local: None,
             length: None,
+            is_async: false,
         });
         let functions = self
             .functions
@@ -976,12 +990,24 @@ impl Parser<'_> {
         if self.is_punct("*") {
             return Err(self.unsupported("generator functions are not supported"));
         }
+        let is_async = std::mem::take(&mut self.pending_async);
         self.expect_punct("(")?;
         let id = self.functions.len();
         self.functions.push(None);
         let strict = self.context.strict;
-        let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
-        let result = self.function_parts();
+        let mut context = Context::new(true, strict);
+        context.async_function = is_async;
+        let outer = std::mem::replace(&mut self.context, context);
+        let result = self
+            .function_parts()
+            .and_then(|(parameters, body, strict)| {
+                let body = if is_async {
+                    self.lift_stmts(body)?
+                } else {
+                    body
+                };
+                Ok((parameters, body, strict))
+            });
         let temps = std::mem::take(&mut self.context.temps);
         self.context = outer;
         let (mut parameters, body, strict) = result?;
@@ -990,12 +1016,14 @@ impl Parser<'_> {
         let mut function = new_function(name, kind, parameters.names, body, strict, source);
         function.rest = parameters.rest;
         function.length = parameters.length;
+        function.is_async = is_async;
         self.functions[id] = Some(function);
         Ok(id)
     }
 
     fn function_parts(&mut self) -> Result<(Parameters, Vec<Stmt>, bool), Error> {
         let params = self.parameters()?;
+        self.context.in_async = self.context.async_function;
         self.expect_punct("{")?;
         self.context.strict = self.directives();
         let body = self.statements_until_brace()?;
@@ -1015,6 +1043,645 @@ impl Parser<'_> {
         all.extend(body);
         declare_temps(temps, &mut all);
         Ok(all)
+    }
+
+    /// Whether evaluating `expr` awaits, outside the functions it creates.
+    fn awaits(expr: &Expr) -> bool {
+        match expr {
+            Expr::Await(_) => true,
+            Expr::Literal(_)
+            | Expr::Name(_)
+            | Expr::Var(_)
+            | Expr::FunctionRef(_)
+            | Expr::Function(_)
+            | Expr::Global(_)
+            | Expr::This { .. }
+            | Expr::Unbound(_)
+            | Expr::Fail(_)
+            | Expr::Update { .. } => false,
+            Expr::UpdateMember { object, key, .. } => Self::awaits(object) || Self::key_awaits(key),
+            Expr::Assign { value, .. } => Self::awaits(value),
+            Expr::Unary { operand, .. } => Self::awaits(operand),
+            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                Self::awaits(left) || Self::awaits(right)
+            }
+            Expr::Conditional {
+                condition,
+                then,
+                otherwise,
+            } => Self::awaits(condition) || Self::awaits(then) || Self::awaits(otherwise),
+            Expr::Call { args, .. } => args.iter().any(Self::awaits),
+            Expr::CallValue { callee, args, .. } | Expr::New { callee, args, .. } => {
+                Self::awaits(callee) || args.iter().any(Self::awaits)
+            }
+            Expr::CallMethod {
+                object, key, args, ..
+            } => Self::awaits(object) || Self::key_awaits(key) || args.iter().any(Self::awaits),
+            Expr::Member { object, key } | Expr::Delete { object, key, .. } => {
+                Self::awaits(object) || Self::key_awaits(key)
+            }
+            Expr::AssignMember {
+                object, key, value, ..
+            } => Self::awaits(object) || Self::key_awaits(key) || Self::awaits(value),
+            Expr::Array(elements) | Expr::Sequence(elements) => elements.iter().any(Self::awaits),
+            Expr::Intrinsic { args, .. } => args.iter().any(Self::awaits),
+            Expr::Object(properties) => properties
+                .iter()
+                .any(|property| Self::key_awaits(&property.key) || Self::awaits(&property.value)),
+            Expr::Spread(inner) | Expr::OptionalChain(inner) | Expr::Optional(inner) => {
+                Self::awaits(inner)
+            }
+            Expr::Class(class) => class.extends.as_ref().is_some_and(Self::awaits),
+            Expr::SuperCall { args, spread, .. } => {
+                args.iter().any(Self::awaits) || spread.as_deref().is_some_and(Self::awaits)
+            }
+            Expr::SuperMember { key, call, .. } => {
+                Self::key_awaits(key)
+                    || call
+                        .as_ref()
+                        .is_some_and(|(args, _)| args.iter().any(Self::awaits))
+            }
+            Expr::InitFields { .. } | Expr::DefineField { .. } => false,
+        }
+    }
+
+    fn key_awaits(key: &Key) -> bool {
+        matches!(key, Key::Computed(expr) if Self::awaits(expr))
+    }
+
+    /// Stores `value` in a new hidden variable, read by what comes back.
+    fn spill(&mut self, value: Expr, pre: &mut Vec<Stmt>) -> Expr {
+        let name = self.spill_name(value, pre);
+        name_at(&name, 0)
+    }
+
+    /// Stores `value` in a new hidden variable, whose name comes back.
+    fn spill_name(&mut self, value: Expr, pre: &mut Vec<Stmt>) -> Arc<str> {
+        let name = self.temp();
+        pre.push(Stmt::Expr(Expr::Assign {
+            target: Ident::new(Arc::clone(&name), 0),
+            op: None,
+            value: Box::new(value),
+        }));
+        name
+    }
+
+    /// Lifts each `await` of `exprs`, spilling the values computed before
+    /// a later one awaits, so that they keep JavaScript's order.
+    fn lift_list(&mut self, exprs: Vec<Expr>, pre: &mut Vec<Stmt>) -> Result<Vec<Expr>, Error> {
+        let last = exprs.iter().rposition(Self::awaits);
+        let mut out = Vec::with_capacity(exprs.len());
+        for (index, expr) in exprs.into_iter().enumerate() {
+            let expr = self.lift_expr(expr, pre)?;
+            if last.is_some_and(|last| index < last) && !matches!(expr, Expr::Literal(_)) {
+                out.push(self.spill(expr, pre));
+            } else {
+                out.push(expr);
+            }
+        }
+        Ok(out)
+    }
+
+    fn lift_key(&mut self, key: Key, pre: &mut Vec<Stmt>) -> Result<Key, Error> {
+        Ok(match key {
+            Key::Computed(expr) => Key::Computed(Box::new(self.lift_expr(*expr, pre)?)),
+            other => other,
+        })
+    }
+
+    /// `expr` with each `await` it evaluates moved to a statement of
+    /// `pre`, which runs first, in order.
+    fn lift_expr(&mut self, expr: Expr, pre: &mut Vec<Stmt>) -> Result<Expr, Error> {
+        if !Self::awaits(&expr) {
+            return Ok(expr);
+        }
+        let unsupported =
+            |parser: &Self| Err(parser.unsupported("this place of `await` is not supported yet"));
+        Ok(match expr {
+            Expr::Await(inner) => {
+                let value = self.lift_expr(*inner, pre)?;
+                let name = self.temp();
+                pre.push(Stmt::Await {
+                    temp: Ident::new(Arc::clone(&name), 0),
+                    value,
+                });
+                name_at(&name, 0)
+            }
+            Expr::Assign { target, op, value } => match op {
+                None => Expr::Assign {
+                    target,
+                    op: None,
+                    value: Box::new(self.lift_expr(*value, pre)?),
+                },
+                // The variable is read before the value awaits.
+                Some(op) => {
+                    let old = self.spill(
+                        Expr::Name(Ident::new(Arc::clone(&target.name), target.offset)),
+                        pre,
+                    );
+                    let value = self.lift_expr(*value, pre)?;
+                    Expr::Assign {
+                        target,
+                        op: None,
+                        value: Box::new(binary(BinaryOp::Arith(op), old, value)),
+                    }
+                }
+            },
+            Expr::Unary { op, operand } => Expr::Unary {
+                op,
+                operand: Box::new(self.lift_expr(*operand, pre)?),
+            },
+            Expr::Binary { op, left, right } => {
+                let mut parts = self.lift_list(vec![*left, *right], pre)?;
+                let right = parts.pop();
+                let left = parts.pop();
+                match (left, right) {
+                    (Some(left), Some(right)) => binary(op, left, right),
+                    _ => {
+                        return Err(
+                            self.error(ErrorKind::Internal, "a lifted operator lost an operand")
+                        );
+                    }
+                }
+            }
+            Expr::Logical { op, left, right } if Self::awaits(&right) => {
+                // `a && await b` runs `b` only as `a` says: an `if`.
+                let left = self.lift_expr(*left, pre)?;
+                let name = self.temp();
+                pre.push(Stmt::Expr(Expr::Assign {
+                    target: Ident::new(Arc::clone(&name), 0),
+                    op: None,
+                    value: Box::new(left),
+                }));
+                let mut inner = Vec::new();
+                let right = self.lift_expr(*right, &mut inner)?;
+                inner.push(Stmt::Expr(Expr::Assign {
+                    target: Ident::new(Arc::clone(&name), 0),
+                    op: None,
+                    value: Box::new(right),
+                }));
+                let condition = match op {
+                    LogicalOp::And => name_at(&name, 0),
+                    LogicalOp::Or => Expr::Unary {
+                        op: UnaryOp::Not,
+                        operand: Box::new(name_at(&name, 0)),
+                    },
+                    LogicalOp::Nullish => binary(
+                        BinaryOp::LooseEq,
+                        name_at(&name, 0),
+                        Expr::Literal(Value::Null),
+                    ),
+                };
+                pre.push(Stmt::If {
+                    condition,
+                    then: inner,
+                    otherwise: Vec::new(),
+                });
+                name_at(&name, 0)
+            }
+            Expr::Logical { op, left, right } => Expr::Logical {
+                op,
+                left: Box::new(self.lift_expr(*left, pre)?),
+                right,
+            },
+            Expr::Conditional {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = self.lift_expr(*condition, pre)?;
+                if !Self::awaits(&then) && !Self::awaits(&otherwise) {
+                    return Ok(Expr::Conditional {
+                        condition: Box::new(condition),
+                        then,
+                        otherwise,
+                    });
+                }
+                let name = self.temp();
+                let mut branches = Vec::new();
+                for branch in [*then, *otherwise] {
+                    let mut inner = Vec::new();
+                    let value = self.lift_expr(branch, &mut inner)?;
+                    inner.push(Stmt::Expr(Expr::Assign {
+                        target: Ident::new(Arc::clone(&name), 0),
+                        op: None,
+                        value: Box::new(value),
+                    }));
+                    branches.push(inner);
+                }
+                let otherwise = branches.pop().unwrap_or_default();
+                let then = branches.pop().unwrap_or_default();
+                pre.push(Stmt::If {
+                    condition,
+                    then,
+                    otherwise,
+                });
+                name_at(&name, 0)
+            }
+            Expr::Member { object, key } => {
+                let object = self.lift_expr(*object, pre)?;
+                let object = if Self::key_awaits(&key) {
+                    self.spill(object, pre)
+                } else {
+                    object
+                };
+                Expr::Member {
+                    object: Box::new(object),
+                    key: self.lift_key(key, pre)?,
+                }
+            }
+            Expr::CallValue {
+                callee,
+                args,
+                text,
+                optional: false,
+            } => {
+                let mut parts = vec![*callee];
+                parts.extend(args);
+                let mut parts = self.lift_list(parts, pre)?;
+                let callee = parts.remove(0);
+                Expr::CallValue {
+                    callee: Box::new(callee),
+                    args: parts,
+                    text,
+                    optional: false,
+                }
+            }
+            // The method is read before the arguments run: its receiver
+            // and itself are spilled, then called with them.
+            Expr::CallMethod {
+                object,
+                key,
+                args,
+                text,
+                optional: false,
+            } => {
+                let object = self.lift_expr(*object, pre)?;
+                let holder = self.spill_name(object, pre);
+                let receiver = name_at(&holder, 0);
+                let key = self.lift_key(key, pre)?;
+                let method = self.spill(
+                    Expr::Member {
+                        object: Box::new(name_at(&holder, 0)),
+                        key,
+                    },
+                    pre,
+                );
+                let args = self.lift_list(args, pre)?;
+                let mask: Box<[bool]> = args.iter().map(|_| false).collect();
+                Expr::Intrinsic {
+                    op: Intrinsic::Apply(text),
+                    args: vec![
+                        method,
+                        receiver,
+                        Expr::Intrinsic {
+                            op: Intrinsic::Spread(mask),
+                            args,
+                        },
+                    ],
+                }
+            }
+            Expr::New { callee, args, text } => {
+                let mut parts = vec![*callee];
+                parts.extend(args);
+                let mut parts = self.lift_list(parts, pre)?;
+                let callee = parts.remove(0);
+                Expr::New {
+                    callee: Box::new(callee),
+                    args: parts,
+                    text,
+                }
+            }
+            Expr::AssignMember {
+                object,
+                key,
+                op,
+                value,
+                strict,
+            } => {
+                let object = self.lift_expr(*object, pre)?;
+                let holder = self.spill_name(object, pre);
+                let key_name = match self.lift_key(key, pre)? {
+                    Key::Computed(expr) => Err(self.spill_name(*expr, pre)),
+                    Key::Static(name) => Ok(name),
+                };
+                let key_of = |key: &Result<Arc<str>, Arc<str>>| match key {
+                    Ok(name) => Key::Static(Arc::clone(name)),
+                    Err(hidden) => Key::Computed(Box::new(name_at(hidden, 0))),
+                };
+                let object = name_at(&holder, 0);
+                let key = key_of(&key_name);
+                let value = match op {
+                    None => self.lift_expr(*value, pre)?,
+                    // The property is read before the value awaits.
+                    Some(op) => {
+                        let old = self.spill(
+                            Expr::Member {
+                                object: Box::new(name_at(&holder, 0)),
+                                key: key_of(&key_name),
+                            },
+                            pre,
+                        );
+                        let value = self.lift_expr(*value, pre)?;
+                        binary(BinaryOp::Arith(op), old, value)
+                    }
+                };
+                Expr::AssignMember {
+                    object: Box::new(object),
+                    key,
+                    op: None,
+                    value: Box::new(value),
+                    strict,
+                }
+            }
+            Expr::Array(elements) => Expr::Array(self.lift_list(elements, pre)?),
+            Expr::Intrinsic { op, args } => Expr::Intrinsic {
+                op,
+                args: self.lift_list(args, pre)?,
+            },
+            Expr::Sequence(exprs) => {
+                let count = exprs.len();
+                let mut out = Vec::new();
+                for (index, expr) in exprs.into_iter().enumerate() {
+                    let expr = self.lift_expr(expr, pre)?;
+                    if index + 1 == count {
+                        out.push(expr);
+                    } else {
+                        pre.push(Stmt::Expr(expr));
+                    }
+                }
+                Expr::Sequence(out)
+            }
+            Expr::Object(properties) => {
+                let last = properties.iter().rposition(|property| {
+                    Self::key_awaits(&property.key) || Self::awaits(&property.value)
+                });
+                let mut out = Vec::new();
+                for (index, property) in properties.into_iter().enumerate() {
+                    let key = self.lift_key(property.key, pre)?;
+                    let value = self.lift_expr(property.value, pre)?;
+                    let earlier = last.is_some_and(|last| index < last);
+                    let (key, value) = if earlier
+                        && property.kind != PropKind::Getter
+                        && property.kind != PropKind::Setter
+                    {
+                        let key = match key {
+                            Key::Computed(expr) => Key::Computed(Box::new(self.spill(*expr, pre))),
+                            other => other,
+                        };
+                        (key, self.spill(value, pre))
+                    } else {
+                        (key, value)
+                    };
+                    out.push(PropDef {
+                        key,
+                        kind: property.kind,
+                        value,
+                    });
+                }
+                Expr::Object(out)
+            }
+            _ => return unsupported(self),
+        })
+    }
+
+    /// Statements whose `await`s all stand alone, as `Stmt::Await`.
+    fn lift_stmts(&mut self, stmts: Vec<Stmt>) -> Result<Vec<Stmt>, Error> {
+        let mut out = Vec::with_capacity(stmts.len());
+        for stmt in stmts {
+            self.lift_stmt(stmt, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    fn lift_stmt(&mut self, stmt: Stmt, out: &mut Vec<Stmt>) -> Result<(), Error> {
+        let unsupported =
+            |parser: &Self| Err(parser.unsupported("this place of `await` is not supported yet"));
+        match stmt {
+            Stmt::Expr(expr) => {
+                let expr = self.lift_expr(expr, out)?;
+                out.push(Stmt::Expr(expr));
+            }
+            Stmt::Declare {
+                target,
+                constant,
+                init,
+            } => {
+                let init = match init {
+                    Some(init) => Some(self.lift_expr(init, out)?),
+                    None => None,
+                };
+                out.push(Stmt::Declare {
+                    target,
+                    constant,
+                    init,
+                });
+            }
+            Stmt::Var(declared) => {
+                for (target, init) in declared {
+                    let init = match init {
+                        Some(init) => Some(self.lift_expr(init, out)?),
+                        None => None,
+                    };
+                    out.push(Stmt::Var(vec![(target, init)]));
+                }
+            }
+            Stmt::Return(value) => {
+                let value = match value {
+                    Some(value) => Some(self.lift_expr(value, out)?),
+                    None => None,
+                };
+                out.push(Stmt::Return(value));
+            }
+            Stmt::Throw(value) => {
+                let value = self.lift_expr(value, out)?;
+                out.push(Stmt::Throw(value));
+            }
+            Stmt::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let condition = self.lift_expr(condition, out)?;
+                out.push(Stmt::If {
+                    condition,
+                    then: self.lift_stmts(then)?,
+                    otherwise: self.lift_stmts(otherwise)?,
+                });
+            }
+            Stmt::While {
+                condition,
+                body,
+                test_first,
+                labels,
+            } => {
+                let mut body = self.lift_stmts(body)?;
+                let condition = if Self::awaits(&condition) {
+                    if !test_first {
+                        return unsupported(self);
+                    }
+                    // `while (await c)` tests at the top of its body.
+                    let mut test = Vec::new();
+                    let condition = self.lift_expr(condition, &mut test)?;
+                    test.push(Stmt::If {
+                        condition: Expr::Unary {
+                            op: UnaryOp::Not,
+                            operand: Box::new(condition),
+                        },
+                        then: vec![Stmt::Break(None)],
+                        otherwise: Vec::new(),
+                    });
+                    test.append(&mut body);
+                    body = test;
+                    Expr::Literal(Value::Boolean(true))
+                } else {
+                    condition
+                };
+                out.push(Stmt::While {
+                    condition,
+                    body,
+                    test_first,
+                    labels,
+                });
+            }
+            Stmt::For {
+                init,
+                condition,
+                update,
+                body,
+                per_iteration,
+                labels,
+            } => {
+                if update.as_ref().is_some_and(Self::awaits) {
+                    return unsupported(self);
+                }
+                let mut body = self.lift_stmts(body)?;
+                let condition = match condition {
+                    Some(condition) if Self::awaits(&condition) => {
+                        let mut test = Vec::new();
+                        let condition = self.lift_expr(condition, &mut test)?;
+                        test.push(Stmt::If {
+                            condition: Expr::Unary {
+                                op: UnaryOp::Not,
+                                operand: Box::new(condition),
+                            },
+                            then: vec![Stmt::Break(None)],
+                            otherwise: Vec::new(),
+                        });
+                        test.append(&mut body);
+                        body = test;
+                        None
+                    }
+                    other => other,
+                };
+                let lifted_init = self.lift_stmts(init)?;
+                let awaits_in_init = lifted_init
+                    .iter()
+                    .any(|stmt| matches!(stmt, Stmt::Await { .. }));
+                let hidden_only = lifted_init.iter().all(|stmt| match stmt {
+                    Stmt::Declare { target, .. } => target.name.starts_with('%'),
+                    _ => true,
+                });
+                let mut init = lifted_init;
+                if awaits_in_init {
+                    // The loop's own variables would lose their copy per
+                    // iteration if their initialisers ran outside it.
+                    if !hidden_only {
+                        return unsupported(self);
+                    }
+                    out.append(&mut init);
+                }
+                out.push(Stmt::For {
+                    init,
+                    condition,
+                    update,
+                    body,
+                    per_iteration,
+                    labels,
+                });
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+                locals,
+            } => {
+                let discriminant = self.lift_expr(discriminant, out)?;
+                let mut lifted = Vec::with_capacity(cases.len());
+                for (test, body) in cases {
+                    if test.as_ref().is_some_and(Self::awaits) {
+                        return unsupported(self);
+                    }
+                    lifted.push((test, self.lift_stmts(body)?));
+                }
+                out.push(Stmt::Switch {
+                    discriminant,
+                    cases: lifted,
+                    locals,
+                });
+            }
+            Stmt::Labeled { label, body } => out.push(Stmt::Labeled {
+                label,
+                body: self.lift_stmts(body)?,
+            }),
+            Stmt::Try {
+                body,
+                param,
+                handler,
+                finalizer,
+            } => {
+                let finalizer = match finalizer {
+                    Some(finalizer) => {
+                        let lifted = self.lift_stmts(finalizer)?;
+                        if Self::stmts_await(&lifted) {
+                            return Err(self
+                                .unsupported("`await` in a `finally` block is not supported yet"));
+                        }
+                        Some(lifted)
+                    }
+                    None => None,
+                };
+                out.push(Stmt::Try {
+                    body: self.lift_stmts(body)?,
+                    param,
+                    handler: match handler {
+                        Some(handler) => Some(self.lift_stmts(handler)?),
+                        None => None,
+                    },
+                    finalizer,
+                });
+            }
+            Stmt::Block(body) => out.push(Stmt::Block(self.lift_stmts(body)?)),
+            Stmt::Sequence(body) => out.push(Stmt::Sequence(self.lift_stmts(body)?)),
+            other => out.push(other),
+        }
+        Ok(())
+    }
+
+    /// Whether lifted statements await anywhere.
+    fn stmts_await(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|stmt| match stmt {
+            Stmt::Await { .. } => true,
+            Stmt::If {
+                then, otherwise, ..
+            } => Self::stmts_await(then) || Self::stmts_await(otherwise),
+            Stmt::While { body, .. }
+            | Stmt::Block(body)
+            | Stmt::Sequence(body)
+            | Stmt::Labeled { body, .. } => Self::stmts_await(body),
+            Stmt::For { init, body, .. } => Self::stmts_await(init) || Self::stmts_await(body),
+            Stmt::Switch { cases, .. } => cases.iter().any(|(_, body)| Self::stmts_await(body)),
+            Stmt::Try {
+                body,
+                handler,
+                finalizer,
+                ..
+            } => {
+                Self::stmts_await(body)
+                    || handler.as_deref().is_some_and(Self::stmts_await)
+                    || finalizer.as_deref().is_some_and(Self::stmts_await)
+            }
+            _ => false,
+        })
     }
 
     /// The parameters after `(`, through `)`.
@@ -1942,7 +2609,8 @@ impl Parser<'_> {
 
     /// `(a, b) => body` or `a => body`, from its first token.
     fn arrow_function(&mut self) -> Result<Expr, Error> {
-        let start = self.offset();
+        let is_async = std::mem::take(&mut self.pending_async);
+        let start = self.async_start.take().unwrap_or_else(|| self.offset());
         // The parameters' hidden variables belong to the arrow function.
         let outer_temps = std::mem::take(&mut self.context.temps);
         let parameters = if self.eat_punct("(") {
@@ -1966,8 +2634,17 @@ impl Parser<'_> {
         let id = self.functions.len();
         self.functions.push(None);
         let strict = self.context.strict;
-        let outer = std::mem::replace(&mut self.context, Context::new(true, strict));
-        let result = self.arrow_body();
+        let mut context = Context::new(true, strict);
+        context.in_async = is_async;
+        let outer = std::mem::replace(&mut self.context, context);
+        let result = self.arrow_body().and_then(|(body, strict)| {
+            let body = if is_async {
+                self.lift_stmts(body)?
+            } else {
+                body
+            };
+            Ok((body, strict))
+        });
         temps.append(&mut self.context.temps);
         self.context = outer;
         let (body, strict) = result?;
@@ -1983,6 +2660,7 @@ impl Parser<'_> {
         );
         function.rest = parameters.rest;
         function.length = parameters.length;
+        function.is_async = is_async;
         self.functions[id] = Some(function);
         Ok(Expr::Function(id))
     }
@@ -2066,8 +2744,12 @@ impl Parser<'_> {
             Some("break") => self.jump_statement(true),
             Some("continue") => self.jump_statement(false),
             Some("function") => self.function_declaration(),
-            Some("async") if matches!(self.tokens.get(self.pos + 1), Some(Lexed { token: Token::Ident(word), newline_before: false, .. }) if &**word == "function") => {
-                Err(self.unsupported("async functions are not supported yet"))
+            Some("async") if matches!(self.tokens.get(self.pos + 1), Some(Lexed { token: Token::Ident(word), newline_before: false, .. }) if &**word == "function") =>
+            {
+                let start = self.offset();
+                self.advance();
+                self.pending_async = true;
+                self.function_declaration_at(start)
             }
             Some("throw") => self.throw_statement(),
             Some("try") => self.try_statement(),
@@ -2111,7 +2793,14 @@ impl Parser<'_> {
     /// in the script, where it is hoisted.
     fn function_declaration(&mut self) -> Result<Stmt, Error> {
         let start = self.offset();
+        self.function_declaration_at(start)
+    }
+
+    /// A function declaration whose text starts at `start`, before an
+    /// `async` already read.
+    fn function_declaration_at(&mut self, start: usize) -> Result<Stmt, Error> {
         if self.context.nested > 0 {
+            self.pending_async = false;
             return Err(self.unsupported(
                 "functions can only be declared directly in a function body or the script",
             ));
@@ -2514,7 +3203,12 @@ impl Parser<'_> {
                     })
                 }
                 Token::Ident(word) if &**word == "async" && !ends_name(self, self.pos + 1) => {
-                    return Err(self.unsupported("async methods are not supported yet"));
+                    if self.punct_at(self.pos + 1) == Some("*") {
+                        return Err(self.unsupported("async generator methods are not supported"));
+                    }
+                    self.advance();
+                    self.pending_async = true;
+                    None
                 }
                 _ => None,
             };
@@ -3291,6 +3985,29 @@ impl Parser<'_> {
             return self.update(operand, increment, true, offset);
         }
         match self.token() {
+            Token::Ident(word) if &**word == "await" && self.context.in_async => {
+                self.advance();
+                let operand = self.unary()?;
+                return Ok(Expr::Await(Box::new(operand)));
+            }
+            // `await x` outside an async function is a syntax error; `await`
+            // alone would be a name, which is not supported.
+            Token::Ident(word)
+                if &**word == "await"
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|lexed| &lexed.token),
+                        Some(
+                            Token::Ident(_)
+                                | Token::Number(_)
+                                | Token::String(_)
+                                | Token::Template { .. }
+                        )
+                    ) =>
+            {
+                return Err(self.syntax(
+                    "await is only valid in async functions and the top level bodies of modules",
+                ));
+            }
             Token::Ident(word) if matches!(&**word, "await" | "yield") => {
                 return Err(self.unsupported(format!("`{word}` is not supported yet")));
             }
@@ -3606,7 +4323,12 @@ impl Parser<'_> {
                     if &**word == "async"
                         && !matches!(self.punct_at(self.pos + 1), Some(":" | "," | "}" | "(")) =>
                 {
-                    return Err(self.unsupported("async methods are not supported yet"));
+                    if self.punct_at(self.pos + 1) == Some("*") {
+                        return Err(self.unsupported("async generator methods are not supported"));
+                    }
+                    self.advance();
+                    self.pending_async = true;
+                    None
                 }
                 _ => None,
             };
@@ -3843,7 +4565,29 @@ impl Parser<'_> {
                         .flatten()
                         .is_some_and(|close| self.punct_at(close + 1) == Some("=>")) =>
                 {
-                    Err(self.unsupported("async functions are not supported yet"))
+                    self.advance();
+                    self.pending_async = true;
+                    if self.is_word("function") {
+                        self.advance();
+                        if self.is_punct("*") {
+                            return Err(
+                                self.unsupported("async generator functions are not supported")
+                            );
+                        }
+                        let named = matches!(self.token(), Token::Ident(_));
+                        let name = if named {
+                            self.binding_name()?.0
+                        } else {
+                            Arc::from("")
+                        };
+                        let id = self.function_rest(name, FunctionKind::Expression, offset)?;
+                        if let Some(Some(function)) = self.functions.get_mut(id) {
+                            function.binds_own_name = named;
+                        }
+                        return Ok(Expr::Function(id));
+                    }
+                    self.async_start = Some(offset);
+                    self.arrow_function()
                 }
                 "class" => {
                     self.advance();

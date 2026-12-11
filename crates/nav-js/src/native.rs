@@ -423,7 +423,11 @@ fn stmt_supported(stmt: &Stmt) -> bool {
             test_first, labels, ..
         } => *test_first && labels.is_empty(),
         Stmt::For { labels, .. } => labels.is_empty(),
-        Stmt::Switch { .. } | Stmt::Labeled { .. } | Stmt::Throw(_) | Stmt::Try { .. } => false,
+        Stmt::Switch { .. }
+        | Stmt::Labeled { .. }
+        | Stmt::Throw(_)
+        | Stmt::Try { .. }
+        | Stmt::Await { .. } => false,
         Stmt::Break(label) | Stmt::Continue(label) => label.is_none(),
         _ => true,
     }
@@ -765,7 +769,11 @@ impl Codegen<'_, '_> {
                 self.builder.ins().jump(merge, &[]);
                 self.builder.switch_to_block(merge);
             }
-            Stmt::Switch { .. } | Stmt::Labeled { .. } | Stmt::Throw(_) | Stmt::Try { .. } => {
+            Stmt::Switch { .. }
+            | Stmt::Labeled { .. }
+            | Stmt::Throw(_)
+            | Stmt::Try { .. }
+            | Stmt::Await { .. } => {
                 return Err(unsupported());
             }
             Stmt::While {

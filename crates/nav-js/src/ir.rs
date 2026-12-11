@@ -57,6 +57,8 @@ pub(crate) struct Spec {
     /// puts in `new_target_local`, while its `this` waits for `super()`.
     pub(crate) derived: bool,
     pub(crate) new_target_local: Option<usize>,
+    /// An async function: a call gives a promise.
+    pub(crate) is_async: bool,
     pub(crate) body: Vec<Stmt>,
 }
 
@@ -171,6 +173,11 @@ pub(crate) enum Stmt {
     },
     Return(Expr),
     Throw(Expr),
+    /// `local = await value`: see [`ast::Stmt::Await`].
+    Await {
+        local: usize,
+        value: Expr,
+    },
     Try {
         body: Vec<Stmt>,
         catch: Option<Catch>,
@@ -943,6 +950,7 @@ pub(crate) fn walk_stmts(stmts: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
             | Stmt::Enter { .. }
             | Stmt::Return(_)
             | Stmt::Throw(_)
+            | Stmt::Await { .. }
             | Stmt::Break(_)
             | Stmt::Continue(_) => {}
         }
@@ -986,7 +994,7 @@ pub(crate) fn walk_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                 }
             }
             Stmt::Labeled { body, .. } => walk_exprs(body, f),
-            Stmt::Throw(value) => f(value),
+            Stmt::Throw(value) | Stmt::Await { value, .. } => f(value),
             Stmt::Try {
                 body,
                 catch,
@@ -1057,7 +1065,7 @@ pub(crate) fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
                 }
             }
             Stmt::Labeled { body, .. } => walk_exprs_mut(body, f),
-            Stmt::Throw(value) => f(value),
+            Stmt::Throw(value) | Stmt::Await { value, .. } => f(value),
             Stmt::Try {
                 body,
                 catch,
@@ -1108,6 +1116,7 @@ pub(crate) fn function_metas(script: &Script) -> Vec<Arc<FunctionMeta>> {
                 .unwrap_or(u32::MAX),
                 source: Arc::clone(&function.source),
                 kind: function.kind,
+                is_async: function.is_async,
             })
         })
         .collect()
@@ -1145,6 +1154,7 @@ pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, E
                 rest: function.rest,
                 derived: function.kind == FunctionKind::DerivedConstructor,
                 new_target_local: function.new_target_local,
+                is_async: function.is_async,
                 body: lowerer.block(&function.body, true)?,
             })
         })
@@ -1331,6 +1341,18 @@ impl Lowerer<'_> {
                 });
             }
             ast::Stmt::Throw(value) => out.push(Stmt::Throw(self.expr(value)?)),
+            ast::Stmt::Await { temp, value } => {
+                let Some(Var::Local(local)) = temp.var else {
+                    return Err(internal("an await into something other than a slot"));
+                };
+                if self.place(Var::Local(local)).is_some() {
+                    return Err(internal("an await into a captured slot"));
+                }
+                out.push(Stmt::Await {
+                    local,
+                    value: self.expr(value)?,
+                });
+            }
             ast::Stmt::Try {
                 body,
                 param,
@@ -1670,6 +1692,7 @@ impl Lowerer<'_> {
                 }
             }
             ast::Expr::Spread(_) => return Err(internal("a spread was not rewritten")),
+            ast::Expr::Await(_) => return Err(internal("an await was not lifted")),
             ast::Expr::SuperCall {
                 args,
                 spread,

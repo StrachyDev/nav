@@ -505,6 +505,16 @@ impl Resolver<'_> {
             }
             Stmt::Labeled { body, .. } => self.block(body),
             Stmt::Throw(value) => self.expr(value),
+            Stmt::Await { temp, value } => {
+                self.expr(value)?;
+                match self.assignable(&temp.name, temp.offset)? {
+                    Assignable::Var(var) => temp.var = Some(var),
+                    _ => {
+                        return Err(Error::new(ErrorKind::Internal, "an await into a constant"));
+                    }
+                }
+                Ok(())
+            }
             Stmt::Try {
                 body,
                 param,
@@ -794,6 +804,7 @@ impl Resolver<'_> {
                 }
                 Ok(())
             }
+            Expr::Await(_) => Err(Error::new(ErrorKind::Internal, "an await was not lifted")),
             Expr::Spread(_) => Err(Error::new(
                 ErrorKind::Internal,
                 "a spread was not rewritten",

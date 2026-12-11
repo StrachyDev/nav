@@ -367,7 +367,11 @@ fn machine_error(error: JsValue) -> Result<JsValue, Error> {
 
 /// A function of the script's view, nameless, whose calls run `builtin`
 /// with `state` as `this`.
-fn hidden_function(builtin: Builtin, state: JsValue, length: u32) -> Result<JsValue, Error> {
+pub(crate) fn hidden_function(
+    builtin: Builtin,
+    state: JsValue,
+    length: u32,
+) -> Result<JsValue, Error> {
     let target = heap::builtin_function(builtin)?;
     let callable = Callable::Bound {
         depth: 0,
@@ -841,6 +845,15 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             invoke_then(cx.invoke, &JsValue::Object(promise), vec![thunk])
         }
         Builtin::PromiseValueThunk => Ok(cx.this.clone()),
+        // The reactions of an `await`: `this` is the waiting frame.
+        Builtin::AsyncFulfilled | Builtin::AsyncRejected => match cx.this.clone() {
+            JsValue::Object(continuation) => {
+                let value = cx.arg(0);
+                cx.invoke
+                    .resume_async(&continuation, value, builtin == Builtin::AsyncRejected)
+            }
+            _ => Err(internal("an await without its frame")),
+        },
         Builtin::PromiseThrower => Err(heap::throw(cx.this.clone())),
         Builtin::PromiseResolveFunction | Builtin::PromiseRejectFunction => {
             if let Some(promise) = claim(&cx.this)? {

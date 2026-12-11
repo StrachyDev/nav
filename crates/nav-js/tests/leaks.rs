@@ -340,3 +340,60 @@ fn maps_and_sets_free_their_entries() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }
+
+#[test]
+fn waiting_async_functions_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 2_000_000,
+        ..Limits::default()
+    };
+    let scripts = [
+        // A frame waiting for a promise nobody keeps.
+        (
+            "async function f() { const o = {}; o.o = o; await new Promise(() => {}); } f(); 1;",
+            true,
+        ),
+        // A frame that holds the promise it waits for, and itself.
+        (
+            "let keep; async function f() { const p = new Promise(() => {}); keep = {p}; keep.self = keep; await p; } f(); 1;",
+            true,
+        ),
+        // Frames resumed, rejected and failed.
+        (
+            "async function f() { let o = {}; o.o = o; await null; throw o; } f().catch((e) => e.o); 1;",
+            true,
+        ),
+        (
+            "async function f() { await Promise.reject(new Error('x')); } f(); 1;",
+            false,
+        ),
+        (
+            "async function f() { while (true) { await null; } } f(); 1;",
+            false,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+    // Thousands of abandoned waits fit in few objects: each is freed with
+    // its promise during the run, not at its end.
+    let small = Limits {
+        max_objects: 2_000,
+        ..limits
+    };
+    let source = "async function f(i) { const o = {i}; await new Promise(() => {}); return o; } for (let i = 0; i < 20000; i++) f(i); 'done';";
+    assert!(evaluate(source, small).is_ok(), "reference interpreter");
+    let program = compile(source).expect("compiles");
+    assert!(program.run(small).is_ok(), "compiled program");
+    assert!(program.interpret(small).is_ok(), "typed interpreter");
+    assert_eq!(live_objects(), 0);
+}

@@ -263,6 +263,7 @@ pub(crate) struct FunctionMeta {
     pub(crate) length: u32,
     pub(crate) source: Arc<str>,
     pub(crate) kind: FunctionKind,
+    pub(crate) is_async: bool,
 }
 
 struct JsObject {
@@ -982,6 +983,7 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
                     &inner.callable,
                     Some(Callable::Script { meta, .. })
                         if matches!(meta.kind, FunctionKind::Declaration | FunctionKind::Expression)
+                            && !meta.is_async
                 ) || matches!(&inner.callable, Some(Callable::Builtin(builtin)) if is_constructor(*builtin))
             }
             _ => matches!(
@@ -1307,7 +1309,9 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
     let mut function = function.clone();
     for _ in 0..MAX_PROTO_CHAIN {
         match function.callable() {
-            Some(Callable::Script { meta, .. }) => return Ok(meta.kind.is_constructor()),
+            Some(Callable::Script { meta, .. }) => {
+                return Ok(meta.kind.is_constructor() && !meta.is_async);
+            }
             Some(Callable::Builtin(builtin)) => return Ok(is_constructor(builtin)),
             Some(Callable::Bound { .. }) => match bound_parts(&function)?.0 {
                 JsValue::Function(target) => function = target,
@@ -1566,6 +1570,15 @@ pub(crate) fn tag(object: &ObjectRef) -> &'static str {
 pub(crate) fn function_label(function: &ObjectRef) -> String {
     let callable = function.callable();
     let name = function_name(callable.as_ref());
+    if let Some(Callable::Script { meta, .. }) = &callable
+        && meta.is_async
+    {
+        return if name.is_empty() {
+            "[AsyncFunction (anonymous)]".to_owned()
+        } else {
+            format!("[AsyncFunction: {name}]")
+        };
+    }
     if let Some(Callable::Script { meta, .. }) = &callable
         && meta.kind.is_class()
     {
@@ -2175,7 +2188,7 @@ fn function_own(
                 if matches!(
                     meta.kind,
                     FunctionKind::Declaration | FunctionKind::Expression
-                ) =>
+                ) && !meta.is_async =>
             {
                 JsValue::Object(prototype_object(function)?)
             }

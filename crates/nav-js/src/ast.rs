@@ -119,6 +119,8 @@ pub(crate) struct Function {
     pub(crate) home: Option<Home>,
     /// For a derived constructor, the slot that receives `new.target`.
     pub(crate) new_target_local: Option<LocalId>,
+    /// `async function`: a call gives a promise, and the body may wait.
+    pub(crate) is_async: bool,
     /// `length`, when parameters with defaults or the rest one make it
     /// shorter than the parameters.
     pub(crate) length: Option<usize>,
@@ -269,6 +271,14 @@ pub(crate) enum Stmt {
     Return(Option<Expr>),
     /// `throw value`.
     Throw(Expr),
+    /// `temp = await value`: the function waits for `value` to settle,
+    /// then goes on with its value in `temp`, or throws its reason. Every
+    /// `await` stands alone this way, so that a waiting function only
+    /// ever stops between statements.
+    Await {
+        temp: Ident,
+        value: Expr,
+    },
     /// `try`, with a `catch` (and its parameter) and a `finally`, at least
     /// one of them.
     Try {
@@ -320,6 +330,8 @@ pub(crate) enum Expr {
     /// `...value` among arguments or elements, until the parser rewrites
     /// the call or the literal.
     Spread(Box<Expr>),
+    /// `await value`, until the parser lifts it into a [`Stmt::Await`].
+    Await(Box<Expr>),
     /// `super(args)`, in a derived constructor; `spread` is an array whose
     /// elements follow `args`. Binds `this`, then runs the instance fields.
     SuperCall {
@@ -663,6 +675,7 @@ pub(crate) fn completes(stmts: &[Stmt]) -> bool {
 fn stmt_completes(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) | Stmt::Throw(_) => false,
+        Stmt::Await { .. } => true,
         // Conservative: any of the three parts may complete.
         Stmt::Try { .. } => true,
         Stmt::If {

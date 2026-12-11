@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use crate::heap::MemoryStats;
+use crate::builtins::promise::{self, Handler};
+use crate::builtins::{self, Builtin};
+use crate::heap::{self, MemoryStats, ObjectRef};
 use crate::value::{JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
 
@@ -16,6 +18,148 @@ pub(crate) enum Flow {
     Break(Option<Arc<str>>),
     Continue(Option<Arc<str>>),
     Return(JsValue),
+    /// An async function stopped at an `await`: the path to it, and the
+    /// promise it waits for.
+    Suspend(Box<Suspension>),
+}
+
+/// Where a waiting async function stopped: at each level, from the
+/// innermost, the index of the statement or of the part (branch, loop
+/// body, case) that holds the `await`.
+pub(crate) struct Suspension {
+    pub(crate) path: Vec<u32>,
+    pub(crate) awaited: ObjectRef,
+}
+
+/// What resuming an async function walks down to its `await`, and the
+/// value or the reason the awaited promise settled with.
+pub(crate) struct Resume {
+    pub(crate) path: Vec<u32>,
+    pub(crate) pos: usize,
+    pub(crate) value: JsValue,
+    pub(crate) rejected: bool,
+}
+
+impl Resume {
+    /// The next index down the path.
+    pub(crate) fn next(&mut self) -> Option<usize> {
+        let index = *self.path.get(self.pos)?;
+        self.pos += 1;
+        Some(index as usize)
+    }
+}
+
+impl Flow {
+    /// The flow out of part `part` of a statement: a suspension records it.
+    pub(crate) fn within(self, part: usize) -> Flow {
+        match self {
+            Flow::Suspend(mut suspension) => {
+                suspension
+                    .path
+                    .push(u32::try_from(part).unwrap_or(u32::MAX));
+                Flow::Suspend(suspension)
+            }
+            other => other,
+        }
+    }
+}
+
+/// The frame of an async function that waits, saved in a hidden array so
+/// that reference counting frees it with the promise it waits for: the
+/// function, its own promise, the code it runs, the path to its `await`
+/// and its slots.
+pub(crate) struct Saved {
+    pub(crate) callee: Option<ObjectRef>,
+    pub(crate) promise: ObjectRef,
+    pub(crate) code: usize,
+    pub(crate) path: Vec<u32>,
+    pub(crate) locals: Vec<JsValue>,
+}
+
+impl Saved {
+    /// Makes the function resume when `awaited` settles.
+    pub(crate) fn wait(self, awaited: &ObjectRef) -> Result<(), Error> {
+        let mut elements = Vec::with_capacity(4 + self.path.len() + self.locals.len());
+        elements.push(self.callee.map_or(JsValue::Undefined, JsValue::Function));
+        elements.push(JsValue::Object(self.promise));
+        elements.push(JsValue::Number(self.code as f64));
+        elements.push(JsValue::Number(self.path.len() as f64));
+        elements.extend(
+            self.path
+                .iter()
+                .map(|index| JsValue::Number(f64::from(*index))),
+        );
+        elements.extend(self.locals);
+        let continuation = JsValue::Object(heap::new_array(elements)?);
+        let fulfilled = promise::hidden_function(Builtin::AsyncFulfilled, continuation.clone(), 1)?;
+        let rejected = promise::hidden_function(Builtin::AsyncRejected, continuation, 1)?;
+        promise::perform_then(
+            awaited,
+            Handler::Function(fulfilled),
+            Handler::Function(rejected),
+            None,
+        )
+    }
+
+    /// The frame a continuation saved.
+    pub(crate) fn restore(continuation: &ObjectRef) -> Result<Self, Error> {
+        let elements = heap::array_values(continuation);
+        let number = |index: usize| match elements.get(index) {
+            Some(JsValue::Number(number)) => Ok(*number as usize),
+            _ => Err(Error::new(ErrorKind::Internal, "a broken continuation")),
+        };
+        let callee = match elements.first() {
+            Some(JsValue::Function(function)) => Some(function.clone()),
+            _ => None,
+        };
+        let Some(JsValue::Object(promise)) = elements.get(1).cloned() else {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "a continuation without promise",
+            ));
+        };
+        let code = number(2)?;
+        let length = number(3)?;
+        let mut path = Vec::with_capacity(length);
+        for index in 0..length {
+            path.push(u32::try_from(number(4 + index)?).unwrap_or(u32::MAX));
+        }
+        Ok(Self {
+            callee,
+            promise,
+            code,
+            path,
+            locals: elements
+                .get(4 + length..)
+                .map(<[JsValue]>::to_vec)
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// Settles the promise of an async function from how its body ended:
+/// fulfilled with what it returned, rejected with what it threw, or left
+/// waiting. A limit or an unsupported construction ends the run.
+pub(crate) fn settle_async(
+    invoke: &mut dyn builtins::Invoke,
+    flow: Result<Flow, Error>,
+    promise: &ObjectRef,
+    save: impl FnOnce(Vec<u32>) -> Saved,
+) -> Result<(), Error> {
+    match flow {
+        Ok(Flow::Suspend(suspension)) => {
+            let Suspension { mut path, awaited } = *suspension;
+            path.reverse();
+            save(path).wait(&awaited)
+        }
+        Ok(Flow::Return(value)) => promise::resolve(invoke, promise, value),
+        Ok(_) => promise::resolve(invoke, promise, JsValue::Undefined),
+        Err(error) if error.kind() == ErrorKind::Uncaught => {
+            let reason = heap::caught(&error)?;
+            promise::reject(promise, reason)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// What a loop does with how its body ended.

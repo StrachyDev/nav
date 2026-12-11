@@ -287,7 +287,7 @@ sont écrits sur la sortie d'erreur.
 
 ### `nav-js`
 
-Compilateur JavaScript expérimental (étapes M6a à M6k de
+Compilateur JavaScript expérimental (étapes M6a à M6n de
 [`compilation.md`](compilation.md)), isolé du moteur : aucune crate ne dépend
 de lui et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
 JavaScript dans les pages.

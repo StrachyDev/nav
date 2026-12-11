@@ -219,6 +219,10 @@ impl Analysis {
         if completes(&function.body) {
             ret = ret.union(TypeSet::UNDEFINED);
         }
+        // An async function returns its promise.
+        if function.is_async {
+            ret = TypeSet::OBJECT;
+        }
         // A derived constructor returns the object `super()` gave `this`.
         if function.kind == FunctionKind::DerivedConstructor {
             ret = ret.union(TypeSet::OBJECT.union(TypeSet::FUNCTION));
@@ -291,6 +295,12 @@ impl Typer<'_> {
             Stmt::Labeled { body, .. } => self.block(body),
             Stmt::Throw(value) => {
                 self.expr(value);
+            }
+            Stmt::Await { temp, value } => {
+                self.expr(value);
+                if let Some(var) = temp.var {
+                    self.assign(var, TypeSet::ANY);
+                }
             }
             Stmt::Try {
                 body,
@@ -470,7 +480,7 @@ impl Typer<'_> {
                 let args: Vec<TypeSet> = args.iter().map(|arg| self.expr(arg)).collect();
                 types::reachable(&args, intrinsic_result(op))
             }
-            Expr::Spread(_) => TypeSet::ANY,
+            Expr::Spread(_) | Expr::Await(_) => TypeSet::ANY,
             Expr::InitFields { fields, .. } => {
                 let fields = self.expr(fields);
                 types::reachable(&[fields], TypeSet::UNDEFINED)

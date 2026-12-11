@@ -255,6 +255,8 @@ builtins! {
     PromiseRejectFunction => "", 1, promise;
     PromiseThenFinally => "", 1, promise;
     PromiseCatchFinally => "", 1, promise;
+    AsyncFulfilled => "", 1, promise;
+    AsyncRejected => "", 1, promise;
     PromiseValueThunk => "", 0, promise;
     PromiseThrower => "", 0, promise;
     PromiseAllResolveElement => "", 1, promise;
@@ -699,6 +701,21 @@ pub(crate) trait Invoke {
 
     /// Leaves a level entered with [`Invoke::nest`].
     fn unnest(&mut self);
+
+    /// Resumes an async function that waited, from the continuation it
+    /// left, with the value or the reason its awaited promise settled with.
+    fn resume_async(
+        &mut self,
+        continuation: &heap::ObjectRef,
+        value: JsValue,
+        rejected: bool,
+    ) -> Result<JsValue, Error> {
+        let _ = (continuation, value, rejected);
+        Err(Error::new(
+            ErrorKind::Internal,
+            "an async function resumed in an interpreter that cannot",
+        ))
+    }
 
     /// `new callee(...args)`; `text` names it in the error thrown when it
     /// is not a constructor.

@@ -199,6 +199,14 @@ impl Printer<'_> {
             Stmt::Throw(value) => {
                 let _ = writeln!(out, "{indent}throw {}", self.expr(value));
             }
+            Stmt::Await { local, value } => {
+                let _ = writeln!(
+                    out,
+                    "{indent}{} = await {}",
+                    self.local(*local),
+                    self.expr(value)
+                );
+            }
             Stmt::Try {
                 body,
                 catch,

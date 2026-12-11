@@ -25,7 +25,7 @@ use crate::ir::{
     Catch, ClassIr, DynamicOp, Expr, ExprKind, InitTarget, Place, PropKey, Spec, Stmt, Target,
 };
 use crate::native::{self, NativeCode, NativeContext};
-use crate::runtime::{Counters, Flow, LoopStep, Outcome};
+use crate::runtime::{self, Counters, Flow, LoopStep, Outcome, Resume, Saved, Suspension};
 use crate::types::{Kind, TypeSet};
 use crate::value::{self, JsValue, Value};
 use crate::{Error, ErrorKind, Limits};
@@ -67,6 +67,7 @@ fn run_values(
         depth: 0,
         nesting: 0,
         completion: JsValue::Undefined,
+        resume: None,
         counters: Counters::default(),
         globals: vec![None; entry.locals.len()],
         function_objects: HashMap::new(),
@@ -141,6 +142,8 @@ struct Machine<'a> {
     /// The objects of the functions declared at the top level, created when
     /// first used as values.
     function_objects: HashMap<FuncId, ObjectRef>,
+    /// While an async function resumes: the path down to its `await`.
+    resume: Option<Resume>,
 }
 
 impl Invoke for Machine<'_> {
@@ -182,6 +185,37 @@ impl Invoke for Machine<'_> {
         text: &str,
     ) -> Result<JsValue, Error> {
         Machine::construct(self, callee.clone(), args, callee, text)
+    }
+
+    fn resume_async(
+        &mut self,
+        continuation: &ObjectRef,
+        value: JsValue,
+        rejected: bool,
+    ) -> Result<JsValue, Error> {
+        let saved = Saved::restore(continuation)?;
+        let specs = self.specs;
+        let Some(spec) = specs.get(saved.code) else {
+            return Err(internal("a continuation names a missing specialisation"));
+        };
+        self.limits.check_depth(self.depth)?;
+        let mut frame = Frame {
+            spec,
+            locals: saved.locals,
+            closure: saved.callee,
+        };
+        self.resume = Some(Resume {
+            path: saved.path,
+            pos: 0,
+            value,
+            rejected,
+        });
+        self.depth += 1;
+        let flow = self.block(&spec.body, &mut frame);
+        self.depth -= 1;
+        self.resume = None;
+        self.settle_async(flow, saved.code, frame, &saved.promise)?;
+        Ok(JsValue::Undefined)
     }
 }
 
@@ -226,13 +260,21 @@ impl<'a> Machine<'a> {
     }
 
     fn block(&mut self, stmts: &[Stmt], frame: &mut Frame<'a>) -> Result<Flow, Error> {
-        for stmt in stmts {
+        // Resuming an async function starts at the statement it waited in.
+        let start = self.resume_index().unwrap_or(0);
+        for (index, stmt) in stmts.iter().enumerate().skip(start) {
             let flow = self.stmt(stmt, frame)?;
             if !matches!(flow, Flow::Normal) {
-                return Ok(flow);
+                return Ok(flow.within(index));
             }
         }
         Ok(Flow::Normal)
+    }
+
+    /// While an async function resumes, the next index of the path down to
+    /// its `await`.
+    fn resume_index(&mut self) -> Option<usize> {
+        self.resume.as_mut().and_then(Resume::next)
     }
 
     fn stmt(&mut self, stmt: &Stmt, frame: &mut Frame<'a>) -> Result<Flow, Error> {
@@ -266,12 +308,12 @@ impl<'a> Machine<'a> {
                 then,
                 otherwise,
             } => {
-                let branch = if self.boolean(condition, frame)? {
-                    then
-                } else {
-                    otherwise
+                let part = match self.resume_index() {
+                    Some(part) => part,
+                    None => usize::from(!self.boolean(condition, frame)?),
                 };
-                return self.block(branch, frame);
+                let branch = if part == 0 { then } else { otherwise };
+                return Ok(self.block(branch, frame)?.within(part));
             }
             Stmt::While {
                 condition,
@@ -279,17 +321,19 @@ impl<'a> Machine<'a> {
                 test_first,
                 labels,
             } => {
+                let mut resumed = self.resume_index().is_some();
                 let mut first = true;
                 loop {
-                    if (*test_first || !first) && !self.boolean(condition, frame)? {
+                    if !resumed && (*test_first || !first) && !self.boolean(condition, frame)? {
                         break;
                     }
                     first = false;
+                    resumed = false;
                     self.limits.tick(&mut self.steps)?;
                     match self.block(body, frame)?.in_loop(labels) {
                         LoopStep::Next => {}
                         LoopStep::Exit => break,
-                        LoopStep::Propagate(flow) => return Ok(flow),
+                        LoopStep::Propagate(flow) => return Ok(flow.within(0)),
                     }
                 }
             }
@@ -301,19 +345,24 @@ impl<'a> Machine<'a> {
                 per_iteration,
                 labels,
             } => {
-                self.block(init, frame)?;
-                self.copy_cells(per_iteration, frame)?;
+                let mut resumed = self.resume_index().is_some();
+                if !resumed {
+                    self.block(init, frame)?;
+                    self.copy_cells(per_iteration, frame)?;
+                }
                 loop {
-                    if let Some(condition) = condition
+                    if !resumed
+                        && let Some(condition) = condition
                         && !self.boolean(condition, frame)?
                     {
                         break;
                     }
+                    resumed = false;
                     self.limits.tick(&mut self.steps)?;
                     match self.block(body, frame)?.in_loop(labels) {
                         LoopStep::Next => {}
                         LoopStep::Exit => break,
-                        LoopStep::Propagate(flow) => return Ok(flow),
+                        LoopStep::Propagate(flow) => return Ok(flow.within(0)),
                     }
                     self.copy_cells(per_iteration, frame)?;
                     if let Some(update) = update {
@@ -326,33 +375,56 @@ impl<'a> Machine<'a> {
                 cases,
                 locals,
             } => {
-                let value = self.eval(discriminant, frame)?;
-                self.enter(locals, false, frame)?;
-                let mut start = None;
-                for (index, (test, _)) in cases.iter().enumerate() {
-                    if let Some(test) = test
-                        && value::strict_equals(&value, &self.eval(test, frame)?)
-                    {
-                        start = Some(index);
-                        break;
+                let start = match self.resume_index() {
+                    Some(case) => Some(case),
+                    None => {
+                        let value = self.eval(discriminant, frame)?;
+                        self.enter(locals, false, frame)?;
+                        let mut start = None;
+                        for (index, (test, _)) in cases.iter().enumerate() {
+                            if let Some(test) = test
+                                && value::strict_equals(&value, &self.eval(test, frame)?)
+                            {
+                                start = Some(index);
+                                break;
+                            }
+                        }
+                        start.or_else(|| cases.iter().position(|(test, _)| test.is_none()))
                     }
-                }
-                let start = start.or_else(|| cases.iter().position(|(test, _)| test.is_none()));
+                };
                 if let Some(start) = start {
-                    for (_, body) in &cases[start..] {
+                    for (offset, (_, body)) in cases[start..].iter().enumerate() {
                         match self.block(body, frame)? {
                             Flow::Normal => {}
                             Flow::Break(None) => return Ok(Flow::Normal),
-                            other => return Ok(other),
+                            other => return Ok(other.within(start + offset)),
                         }
                     }
                 }
             }
             Stmt::Labeled { label, body } => {
+                self.resume_index();
                 return Ok(match self.block(body, frame)? {
                     Flow::Break(Some(other)) if other == *label => Flow::Normal,
-                    other => other,
+                    other => other.within(0),
                 });
+            }
+            Stmt::Await { local, value } => {
+                // Arriving at the `await` being resumed: its value, or its
+                // reason thrown here.
+                if let Some(resume) = self.resume.take() {
+                    if resume.rejected {
+                        return Err(heap::throw(resume.value));
+                    }
+                    self.set(frame, *local, resume.value)?;
+                    return Ok(Flow::Normal);
+                }
+                let value = self.eval(value, frame)?;
+                let awaited = builtins::promise::promise_resolve(self, value)?;
+                return Ok(Flow::Suspend(Box::new(Suspension {
+                    path: Vec::new(),
+                    awaited,
+                })));
             }
             Stmt::Return(value) => return Ok(Flow::Return(self.eval(value, frame)?)),
             Stmt::Throw(value) => {
@@ -941,9 +1013,15 @@ impl<'a> Machine<'a> {
         self.depth += 1;
         let flow = self.block(&spec.body, &mut frame);
         self.depth -= 1;
+        if spec.is_async {
+            let promise = builtins::promise::new_promise()?;
+            self.settle_async(flow, id, frame, &promise)?;
+            return Ok(JsValue::Object(promise));
+        }
         let mut result = match flow? {
             Flow::Return(result) => result,
             Flow::Normal | Flow::Break(_) | Flow::Continue(_) => JsValue::Undefined,
+            Flow::Suspend(_) => return Err(internal("a function that is not async waited")),
         };
         if spec.derived {
             result = derived_result(result, spec.this_local.map(|local| &frame.locals[local]))?;
@@ -1174,11 +1252,26 @@ impl<'a> Machine<'a> {
         finalizer: Option<&[Stmt]>,
         frame: &mut Frame<'a>,
     ) -> Result<Flow, Error> {
-        let mut result = self.block(body, frame);
-        if let Some(Catch {
-            param,
-            body: handler,
-        }) = catch
+        // A waiting function resumes in the body (0) or the handler (1).
+        let part = self.resume_index();
+        let mut result = if part == Some(1)
+            && let Some(Catch { body: handler, .. }) = catch
+        {
+            match self.block(handler, frame) {
+                Ok(Flow::Suspend(suspension)) => return Ok(Flow::Suspend(suspension).within(1)),
+                other => other,
+            }
+        } else {
+            self.block(body, frame)
+        };
+        if let Ok(Flow::Suspend(_)) = result {
+            return result.map(|flow| flow.within(0));
+        }
+        if part != Some(1)
+            && let Some(Catch {
+                param,
+                body: handler,
+            }) = catch
             && let Err(error) = &result
             && error.kind() == ErrorKind::Uncaught
         {
@@ -1191,6 +1284,9 @@ impl<'a> Machine<'a> {
                 }
             }
             result = self.block(handler, frame);
+            if let Ok(Flow::Suspend(_)) = result {
+                return result.map(|flow| flow.within(1));
+            }
         }
         match finalizer {
             Some(finalizer) => self.finally(result, finalizer, frame),
@@ -1421,7 +1517,7 @@ impl<'a> Machine<'a> {
             };
             match heap::callable(function)? {
                 Callable::Script { spec, meta, .. } => {
-                    if !meta.kind.is_constructor() {
+                    if !meta.kind.is_constructor() || meta.is_async {
                         return Err(type_error(format!("{text} is not a constructor")));
                     }
                     let function = function.clone();
@@ -1452,6 +1548,28 @@ impl<'a> Machine<'a> {
                 }
             }
         }
+    }
+
+    /// Settles the promise of an async function from how its body ended,
+    /// or saves its frame to wait.
+    fn settle_async(
+        &mut self,
+        flow: Result<Flow, Error>,
+        id: SpecId,
+        frame: Frame<'a>,
+        promise: &ObjectRef,
+    ) -> Result<(), Error> {
+        let Frame {
+            locals, closure, ..
+        } = frame;
+        let saved_promise = promise.clone();
+        runtime::settle_async(self, flow, promise, move |path| Saved {
+            callee: closure,
+            promise: saved_promise,
+            code: id,
+            path,
+            locals,
+        })
     }
 
     /// Gives each variable of a loop its own copy for the next iteration.

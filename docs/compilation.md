@@ -632,7 +632,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 2 | Fonctions comme valeurs (M6d) | fait : fonctions anonymes, `=>`, fermetures, méthodes, `this`, `call`/`apply`/`bind` ; reste pour l'étape 4 : `new`, prototypes, `arguments`, paramètres par défaut et reste | les callbacks |
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
-| 5 | Asynchrone | promesses, `async`/`await` | le code qui attend le réseau |
+| ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
 | 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
@@ -1647,6 +1647,54 @@ neuf à onze fois plus vite. Une opération sur une map coûte environ une
 microseconde, comme une écriture de propriété : c'est l'interprète, pas
 l'index, qui domine.
 
+### M6n — `async` et `await` (étape 5, seconde moitié)
+
+Une fonction qui attend doit s'arrêter au milieu de son corps et reprendre
+plus tard, depuis la file des microtâches. Plutôt que de réécrire le corps en
+machine à états, ce qui obligerait à refaire la portée des blocs, la zone
+morte, les copies par itération et `finally`, les deux interprètes savent
+reprendre un cadre :
+
+1. l'analyseur ramène chaque `await` au niveau d'une instruction
+   (`Stmt::Await`), en rangeant dans des variables cachées les valeurs déjà
+   calculées, dans l'ordre de JavaScript : opérandes à gauche, receveur et
+   méthode d'un appel (relus une fois), conditions de `&&`, `||`, `??` et
+   `?:` devenues des `if`, `while (await c)` testé en tête du corps ;
+2. à un `await`, l'exécution remonte un `Flow::Suspend` qui note à chaque
+   niveau l'indice de l'instruction ou de la partie (branche, corps de
+   boucle, cas, bloc `try` ou `catch`) qui le contient ;
+3. le cadre (ses emplacements, la fonction, sa promesse, ce chemin) est
+   rangé dans un tableau caché, état d'une fonction liée cachée qui sert de
+   réaction à la promesse attendue : le comptage de références le libère
+   avec elle, et un `await` abandonné ne garde rien jusqu'à la fin de
+   l'exécution ;
+4. à la reprise, l'interprète redescend le chemin avec le même cadre, sans
+   réévaluer ni condition ni initialisation de boucle, et donne la valeur au
+   `await`, ou y lève la raison du rejet, où un `try` l'attrape normalement.
+
+Une fonction `async` rend une promesse : résolue par son `return`, rejetée
+par ce qu'elle lève, y compris avant son premier `await`. `await` passe par
+`PromiseResolve` puis une réaction : un tick pour une promesse du moteur,
+trois pour un objet `then`, comme dans V8. Déclarations, expressions,
+fonctions fléchées, méthodes d'objet et de classe, statiques ; `new` d'une
+fonction `async` lève l'erreur de V8, qui n'a pas de `prototype` ;
+`console.log` montre `[AsyncFunction: f]`.
+
+Refusé : `await` dans un bloc `finally` (il faudrait ranger le résultat en
+attente avec le cadre), dans la condition d'un `do…while`, l'incrément d'un
+`for`, le test d'un `case` ou une chaîne optionnelle ; `for await` et les
+générateurs, y compris asynchrones. `await` hors d'une fonction `async`
+reste un nom, refusé, sauf suivi d'une valeur, où c'est l'erreur de
+syntaxe de V8.
+
+Vérification : 104 cas calculés par Node.js (`tests/data/gen-async.js`),
+dont l'ordre des ticks entre fonctions et chaînes de promesses ; 200
+programmes aléatoires dans le dépôt (`gen-async-programs.js`) et 3 000 de
+plus hors du dépôt, identiques à Node.js ; tests de fuite, dont 20 000
+attentes abandonnées dans une limite de 2 000 objets. Le banc d'essai
+fabrique sa console dans le royaume : une fonction de l'hôte comme réaction
+passe par la file de l'hôte, après celle du royaume, et faussait l'ordre.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1686,7 +1734,10 @@ l'index, qui domine.
 | 2026-12-11 | `8c19387` | M6h (4d, suite) | `stack` paresseux, `console.log` des erreurs, `constructor` des prototypes intégrés | 292 cas identiques à Node.js |
 | 2026-12-11 | `30579b6` | M6i (4e) | Classes, `extends`, `super`, champs, membres statiques, paramètres de reste, `new.target` transmis | 231 cas et 3 200 hiérarchies aléatoires identiques à Node.js |
 | 2026-12-12 | `b763292` | M6j (4f) | Déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` | 256 cas et 3 200 programmes aléatoires identiques à Node.js (types d'erreurs) |
-| 2026-12-12 | — | M6k | Conversions par le `toString` et le `valueOf` du script | 81 cas identiques à Node.js |
+| 2026-12-12 | `c99c886` | M6k | Conversions par le `toString` et le `valueOf` du script | 81 cas identiques à Node.js |
+| 2026-12-12 | `dca4709` | M6l (5, première moitié) | Promesses et microtâches (travail d'un agent, fusionné) | 368 cas et 15 300 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | `6fa5b81` | M6m | `Map` et `Set` (travail d'un agent, fusionné) | 406 cas et 5 300 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | — | M6n (5) | `async`/`await` par cadres repris | 104 cas et 3 200 programmes aléatoires identiques à Node.js |
 
 ## 8. Questions ouvertes
 
