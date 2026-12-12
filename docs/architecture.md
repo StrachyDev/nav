@@ -340,8 +340,9 @@ Liaisons DOM (étape M6t de [`compilation.md`](compilation.md)) : `Page`
 analyse un document avec `nav-html` et exécute ses scripts dans un royaume
 `nav-js` dont l'hôte est le document (`Node`, `Document`, `Element`,
 `Text`…), avec `nav-css` pour `querySelector`. Le moteur n'en dépend pas
-(invariant 7 de `compilation.md`) : les pages qu'il affiche restent sans
-JavaScript. Ce que Chromium ferait d'une `DOMException`, et les membres que
+encore : les pages qu'il affiche restent sans JavaScript. L'invariant 7 de
+`compilation.md` permet de l'y brancher, sur option et désactivé par défaut
+tant que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une `DOMException`, et les membres que
 les navigateurs ont et qui ne sont pas écrits, sont refusés.
 
 ### `nav-net`

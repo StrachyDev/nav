@@ -11,10 +11,10 @@
 //! `DOMException`, and the members not written yet, are refused rather
 //! than answered differently.
 //!
-//! The rendering engine does not depend on this crate: invariant 7 of
-//! `docs/compilation.md` keeps scripts out of the engine until its static
-//! cache is stable. The document lives on the realm's thread; [`Page`]
-//! reads it there.
+//! The rendering engine does not depend on this crate yet: invariant 7 of
+//! `docs/compilation.md` lets it run scripts only as an option, off by
+//! default, until its static cache is done. The document lives on the
+//! realm's thread; [`Page`] reads it there.
 
 mod dom;
 

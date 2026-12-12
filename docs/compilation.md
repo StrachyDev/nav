@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, sur option tant que M2 n'est pas fait (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2088,9 +2088,14 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 5. Les IDs doivent rester valides quand le DOM devient mutable (tombstones ou
    générations).
 6. L'invalidation commence conservatrice, puis se raffine avec les mesures.
-7. Pas de JavaScript branché dans le moteur avant que le cache statique et l'IR
-   soient stables. Le compilateur peut avancer à part, dans une crate dont le
-   moteur ne dépend pas (M6a).
+7. JavaScript dans le moteur seulement sur option, désactivé par défaut,
+   jusqu'à ce que le cache statique (M2) soit fait et sache traiter les pages
+   dont les scripts changent le contenu. Le compilateur et les liaisons DOM
+   restent dans des crates à part (M6a, M6t). Amendé le 12 décembre 2026 : la
+   première version interdisait tout branchement avant M2 ; le cache est une
+   optimisation, pas une condition pour que les pages fonctionnent, et une
+   page à scripts se met de toute façon mal en cache (y garder l'état d'avant
+   les scripts, ou ne pas la mettre en cache).
 8. Chaque étape est mesurée avant/après et documentée.
 
 ## 7. Journal de progression
