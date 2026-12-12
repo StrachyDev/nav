@@ -1924,7 +1924,7 @@ elle était quadratique.
 | 2026-12-12 | `378a128` | M6n (5) | `async`/`await` par cadres repris | 104 cas et 3 200 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
-| 2026-12-12 | — | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
+| 2026-12-12 | `c0d33de` | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 

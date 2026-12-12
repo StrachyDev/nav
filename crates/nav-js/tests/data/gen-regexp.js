@@ -5,7 +5,8 @@
 // Run from the crate directory:
 //   node tests/data/gen-regexp.js > tests/data/regexp.tsv
 // Generates tests/data/regexp.tsv: regular expressions, built with
-// `new RegExp` and `RegExp` (the engine has no literals yet), their syntax
+// `new RegExp` and `RegExp` (literals have their own table, made by
+// tests/data/gen-regexp-literals.js), their syntax
 // errors, matching, `lastIndex`, the `RegExp.prototype` methods and getters,
 // the string methods that take them, and how `console.log` shows them, run
 // by Node.js in a fresh realm each. Columns and the normalization of stacks

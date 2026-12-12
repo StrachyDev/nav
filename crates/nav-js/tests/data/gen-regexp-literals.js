@@ -30,6 +30,7 @@ const cases = [
   // A `/` that divides.
   "let a = 10, b = 2, g = 1; a / b / g", "(4) / 2", "[8][0] / 2", "let x = 1; x++ / 2", "'abc'.length / 1", "`tt`.length / 2", "let o = {valueOf() { return 6; }}; o / 2", "let y = {} / 1; y",
   "let b = 6, re = 2, g = 3; b\n/re/g", "let re = 1; re /2/ 1", "let x = 8; x /= 2; x", "let n = 9; n /2", "let f = () => 4; f() / 2", "let x = 4 / 2 / 1; x", "Math.PI / Math.PI", "1 /* c */ / 1",
+  "let o = {in: 4}; o.in / 2", "let o = {if(a) { return a; }}; o.if(6) / 2 / 1", "let o = {return: 8}; o.return / 2 / 2", "let o = {typeof: 4}; o?.typeof / 2", "let o = {while: () => 9}; o.while() / 3",
   "let q = 10; q / /2/.source.length", "let a = [4]; a[0] /= 2; a", "let z = 8; (z) / 2", "let v = 3; v-- / 1",
   // Early errors.
   "/(/", "/(/u", "/a/gg", "/a/x", "/a", "/a\\\n/", "/[/", "1; /a/uv", "/a/i\\u0067", "function f() { /(/; } 1",

@@ -496,6 +496,8 @@ impl Lexer<'_> {
         match &last.token {
             Token::Number(_) | Token::String(_) | Token::RegExp { .. } => false,
             Token::Template { tail, .. } => !tail,
+            // After `.` or `?.` a keyword is a property name.
+            Token::Ident(_) if self.after_dot(1) => false,
             Token::Ident(word) => matches!(
                 &**word,
                 "return"
@@ -516,6 +518,15 @@ impl Lexer<'_> {
             Token::Punct("]" | "++" | "--") => false,
             Token::Punct(_) | Token::Eof => true,
         }
+    }
+
+    /// Whether the token `back` places from the end follows `.` or `?.`.
+    fn after_dot(&self, back: usize) -> bool {
+        self.tokens.len() > back
+            && matches!(
+                self.tokens[self.tokens.len() - back - 1].token,
+                Token::Punct("." | "?.")
+            )
     }
 
     /// Whether a `{` here opens a block: after a statement's head or end,
@@ -608,10 +619,11 @@ impl Lexer<'_> {
                     self.braces = self.braces.saturating_sub(1);
                 }
                 "(" => {
-                    let head = matches!(
-                        self.tokens.last().map(|last| &last.token),
-                        Some(Token::Ident(word)) if matches!(&**word, "if" | "while" | "for" | "with")
-                    );
+                    let head = !self.after_dot(1)
+                        && matches!(
+                            self.tokens.last().map(|last| &last.token),
+                            Some(Token::Ident(word)) if matches!(&**word, "if" | "while" | "for" | "with")
+                        );
                     self.parens.push(head);
                 }
                 ")" => self.closer_starts_expression = self.parens.pop().unwrap_or(false),
