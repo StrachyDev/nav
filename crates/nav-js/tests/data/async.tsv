@@ -101,6 +101,8 @@
 "async function f(s) { let out = []; for (const x of s) { out.push(await x); s.delete(x + 1); } return out; } f(new Set([1, 2, 3, 4])).then((v) => console.log(v))"	"log\t[ 1, 3 ]\nok\t{}"
 "async function f(m) { for (const [k, v] of m) { await null; console.log(k, v); } } let m = new Map([[1, 'a'], [2, 'b']]); f(m); m.set(3, 'c')"	"log\t1 a\nlog\t2 b\nlog\t3 c\nok\t{}"
 "async function f(s) { for (const x of s) { await null; if (x === 2) return 'out'; } } let s = new Set([1, 2, 3]); f(s).then((v) => console.log(v, [...s]))"	"log\tout [ 1, 2, 3 ]\nok\t{}"
+"async function f() { await null; try { Promise.resolve.call(1); } catch (e) { console.log(e.stack); } } f()"	"log\tTypeError: PromiseResolve called on non-object\n    at <anonymous>\nok\t{}"
+"async function f() { try { Promise.resolve.call(1); } catch (e) { console.log(e.stack); } } f()"	"log\tTypeError: PromiseResolve called on non-object\n    at <anonymous>\nok\t{}"
 "async function f() { await }"	"error\tSyntax\tUnexpected token '}'"
 "async function f() { await; }"	"error\tSyntax\tUnexpected token ';'"
 "function f() { await 1; }"	"error\tSyntax\tawait is only valid in async functions and the top level bodies of modules"

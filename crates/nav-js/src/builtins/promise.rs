@@ -104,10 +104,6 @@ pub(crate) enum Handler {
     /// passes the value or the reason on, as `then` does with a missing
     /// callback.
     Function(JsValue),
-    /// An internal continuation, such as an `await` waiting in its async
-    /// function: the job calls [`Invoke::resume`] with this id.
-    #[allow(dead_code, reason = "made by `await`, which comes next")]
-    Continuation(u64),
 }
 
 impl Handler {
@@ -117,7 +113,6 @@ impl Handler {
         match self {
             Handler::Function(function @ JsValue::Function(_)) => function,
             Handler::Function(_) => JsValue::Undefined,
-            Handler::Continuation(id) => JsValue::Number(id as f64),
         }
     }
 }
@@ -263,16 +258,6 @@ fn reaction_job(
     let outcome = match handler {
         JsValue::Undefined if rejected => Err(argument),
         JsValue::Undefined => Ok(argument),
-        JsValue::Number(id) => {
-            // A continuation resumes code of the script.
-            let outer = heap::microtasks(|queue| std::mem::replace(&mut queue.in_job, false));
-            let result = invoke.resume(*id as u64, argument, rejected);
-            heap::microtasks(|queue| queue.in_job = outer);
-            match result {
-                Ok(value) => Ok(value),
-                Err(error) => Err(exception(error)?),
-            }
-        }
         handler => match call_value(invoke, handler, JsValue::Undefined, vec![argument]) {
             Ok(value) => Ok(value),
             Err(error) => Err(exception(error)?),
@@ -848,9 +833,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         // The reactions of an `await`: `this` is the waiting frame.
         Builtin::AsyncFulfilled | Builtin::AsyncRejected => match cx.this.clone() {
             JsValue::Object(continuation) => {
+                // The async function's frame is under way again.
                 let value = cx.arg(0);
-                cx.invoke
-                    .resume_async(&continuation, value, builtin == Builtin::AsyncRejected)
+                let outer = heap::microtasks(|queue| std::mem::replace(&mut queue.in_job, false));
+                let result =
+                    cx.invoke
+                        .resume_async(&continuation, value, builtin == Builtin::AsyncRejected);
+                heap::microtasks(|queue| queue.in_job = outer);
+                result
             }
             _ => Err(internal("an await without its frame")),
         },

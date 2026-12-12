@@ -777,19 +777,6 @@ pub(crate) trait Invoke {
         args: Vec<JsValue>,
         text: &str,
     ) -> Result<JsValue, Error>;
-
-    /// Resumes the internal continuation `id` that a promise reaction
-    /// registered with [`Handler::Continuation`] (an `await`), with the
-    /// value or the reason its promise settled with; returns what a
-    /// handler function would. Interpreters that register none keep this
-    /// default.
-    fn resume(&mut self, id: u64, value: JsValue, rejected: bool) -> Result<JsValue, Error> {
-        let _ = (id, value, rejected);
-        Err(Error::new(
-            ErrorKind::Internal,
-            "a promise reaction resumed a continuation that does not exist",
-        ))
-    }
 }
 
 /// Bytes or elements of work for one step of the limit.

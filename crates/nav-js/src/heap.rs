@@ -212,10 +212,6 @@ pub(crate) enum Class {
 
 /// The built-in kinds of [`Class::Internal`] objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "used as the built-in kinds are written; remove once all are"
-)]
 pub(crate) enum Internal {
     Map,
     Set,
@@ -1161,10 +1157,6 @@ pub(crate) fn set_error_stack(object: &ObjectRef, value: JsValue) {
 
 /// A new object of a built-in kind with internal state, inheriting from
 /// `proto`; its `elements` start empty.
-#[allow(
-    dead_code,
-    reason = "used as the built-in kinds are written; remove once all are"
-)]
 pub(crate) fn new_internal_object(kind: Internal, proto: &ObjectRef) -> Result<ObjectRef, Error> {
     allocate(JsObject {
         class: Class::Internal(kind),
@@ -1178,10 +1170,6 @@ pub(crate) fn new_internal_object(kind: Internal, proto: &ObjectRef) -> Result<O
 }
 
 /// The built-in kind of `object`, if it has one.
-#[allow(
-    dead_code,
-    reason = "used as the built-in kinds are written; remove once all are"
-)]
 pub(crate) fn internal_kind(object: &ObjectRef) -> Option<Internal> {
     match object.class() {
         Class::Internal(kind) => Some(kind),
