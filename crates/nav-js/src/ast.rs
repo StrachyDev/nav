@@ -50,6 +50,8 @@ pub(crate) enum DeclarationKind {
     Const,
     Var,
     Function,
+    /// A global the realm's host defines, such as `document`.
+    Host,
 }
 
 impl DeclarationKind {

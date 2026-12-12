@@ -193,6 +193,32 @@ pub(crate) fn run_realm(
     Ok(machine.completion.to_value())
 }
 
+/// Runs a task of the realm's host, then the microtasks it queued.
+pub(crate) fn run_host(
+    specs: &[Spec],
+    limits: Limits,
+    task: crate::host::HostTask,
+) -> Result<Value, Error> {
+    let mut machine = Machine {
+        specs,
+        native: None,
+        limits,
+        verify: true,
+        steps: 0,
+        depth: 0,
+        nesting: 0,
+        completion: JsValue::Undefined,
+        resume: None,
+        counters: Counters::default(),
+        globals: Vec::new(),
+        function_objects: HashMap::new(),
+        realm_cells: Vec::new(),
+    };
+    crate::host::run(&mut machine, task)?;
+    builtins::run_jobs(&mut machine)?;
+    Ok(Value::Undefined)
+}
+
 /// Runs a task of a realm: calls `callback` with `args`, then the
 /// microtasks it queued.
 pub(crate) fn run_task(
@@ -1137,6 +1163,14 @@ impl<'a> Machine<'a> {
                     self.depth -= 1;
                     return result;
                 }
+                Callable::Host { member, .. } => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result = crate::host::call(self, member, &this, args);
+                    self.depth -= 1;
+                    return result;
+                }
                 Callable::Bound { .. } => {
                     let (target, bound_this, mut bound_args) = heap::bound_parts(function)?;
                     bound_args.append(&mut args);
@@ -1615,6 +1649,9 @@ impl<'a> Machine<'a> {
                     let result = builtins::construct(builtin, self, args, &new_target, text);
                     self.depth -= 1;
                     return result;
+                }
+                Callable::Host { .. } => {
+                    return Err(type_error(format!("{text} is not a constructor")));
                 }
                 Callable::Bound { .. } => {
                     let (target, _, mut bound_args) = heap::bound_parts(function)?;

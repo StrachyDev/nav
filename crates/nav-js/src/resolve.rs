@@ -1162,7 +1162,7 @@ impl Resolver<'_> {
         {
             return Ok((Found::Global(global), false));
         }
-        if UNSUPPORTED_GLOBALS.contains(&name) {
+        if UNSUPPORTED_GLOBALS.contains(&name) && !(self.open && crate::realm::is_declared(name)) {
             return Err(self.error(
                 ErrorKind::Unsupported,
                 format!("the global `{name}` is not supported yet"),

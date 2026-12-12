@@ -1,0 +1,529 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The host of a realm: what its embedder, such as the DOM bindings, gives
+//! the scripts, as Web IDL interfaces do.
+//!
+//! The host declares classes, each with a parent, methods and accessors;
+//! the realm makes a prototype object for each, whose members are
+//! functions that call the host, enumerable as Web IDL makes them. An
+//! object of the host is known by its class and an identity the host
+//! chooses; the realm gives it one wrapper object, the same every time,
+//! kept for the realm's life. A member called on anything but an object of
+//! its class or of a subclass throws `TypeError: Illegal invocation`, as in
+//! browsers.
+//!
+//! Values cross as [`HostValue`]s. A script value that is neither a
+//! primitive nor a wrapper reaches the host as a [`Handle`], valid during
+//! the call; the host keeps it longer with [`HostContext::keep`], and calls
+//! it later, a function given as a listener for instance, with
+//! [`HostContext::call`].
+//!
+//! Everything runs on the realm's thread: the host is made there, by the
+//! factory given to [`crate::Realm::with_host`], and is reached again by
+//! [`crate::Realm::run_host`]. A host method may call scripts, which may
+//! call the host again: the host must not hold a borrow of its own state
+//! across a call to [`HostContext::call`].
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::builtins::Invoke;
+use crate::heap::{self, Callable, Definition, Internal, ObjectRef, PropertyKey};
+use crate::value::JsValue;
+use crate::{Error, ErrorKind};
+
+/// An object of the host: its class, as the host numbers its classes, and
+/// an identity the host chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HostObject {
+    pub class: u32,
+    pub id: u64,
+}
+
+/// A script value the host holds: valid during the call that gave it,
+/// or until released once kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle(u32);
+
+/// A value exchanged between the scripts and the host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostValue {
+    Undefined,
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(Arc<str>),
+    /// An object of the host, which scripts see as its wrapper.
+    Object(HostObject),
+    /// Any other script value: a function, an object, an array.
+    Script(Handle),
+}
+
+/// A class of host objects: what its prototype provides.
+#[derive(Clone, Debug)]
+pub struct HostClass {
+    pub name: &'static str,
+    /// The class whose prototype this one's inherits from; without one, it
+    /// inherits from `Object.prototype`.
+    pub parent: Option<u32>,
+    /// Methods, with the `length` each reports.
+    pub methods: Vec<(&'static str, u32)>,
+    /// Accessors, and whether each has a setter.
+    pub accessors: Vec<(&'static str, bool)>,
+}
+
+/// What a script asks of a member of a host class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Call,
+    Get,
+    Set,
+}
+
+/// The member of a host class being used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub class: u32,
+    pub name: &'static str,
+    pub access: Access,
+}
+
+/// What a realm's embedder provides to its scripts.
+pub trait Host {
+    /// The classes, numbered by their place in the list.
+    fn classes(&self) -> Vec<HostClass>;
+
+    /// The global names the host defines, such as `document`.
+    fn globals(&self) -> Vec<(&'static str, HostValue)>;
+
+    /// Runs `member` on `this`, an object of its class or of a subclass:
+    /// a call with `args`, a read, or a write of `args[0]`. What it
+    /// returns is the call's or the read's result; an error it returns is
+    /// thrown in the script.
+    fn invoke(
+        &self,
+        cx: &mut HostContext<'_>,
+        member: Member,
+        this: HostObject,
+        args: Vec<HostValue>,
+    ) -> Result<HostValue, Error>;
+}
+
+/// What the host may do while it runs: call the scripts' functions, keep
+/// their values, throw.
+pub struct HostContext<'a> {
+    invoke: &'a mut dyn Invoke,
+    /// The handles made for this call, released after it unless kept.
+    temporary: Vec<Handle>,
+}
+
+impl HostContext<'_> {
+    /// Calls `callee`, which a script gave, with `this` and `args`. An
+    /// exception it throws comes back as the error.
+    pub fn call(
+        &mut self,
+        callee: Handle,
+        this: HostValue,
+        args: Vec<HostValue>,
+    ) -> Result<HostValue, Error> {
+        let callee = handle_value(callee)?;
+        let this = self.script_value(this)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.script_value(arg)?);
+        }
+        let result = self.invoke.invoke(&callee, this, values, "callback")?;
+        self.host_value(result)
+    }
+
+    /// Whether `handle` is a function.
+    pub fn is_function(&self, handle: Handle) -> bool {
+        matches!(handle_value(handle), Ok(JsValue::Function(_)))
+    }
+
+    /// Keeps `handle` after the current call, until [`HostContext::release`].
+    pub fn keep(&mut self, handle: Handle) {
+        self.temporary.retain(|other| *other != handle);
+    }
+
+    /// Lets go of a kept handle.
+    pub fn release(&mut self, handle: Handle) {
+        release(handle);
+    }
+
+    /// Converts `value` with the script's `ToString`, which may call its
+    /// `toString`.
+    pub fn to_string(&mut self, value: &HostValue) -> Result<Arc<str>, Error> {
+        let value = self.script_value(value.clone())?;
+        crate::builtins::convert::to_string(self.invoke, &value)
+    }
+
+    /// Converts `value` with the script's `ToNumber`.
+    pub fn to_number(&mut self, value: &HostValue) -> Result<f64, Error> {
+        let value = self.script_value(value.clone())?;
+        crate::builtins::convert::to_number(self.invoke, &value)
+    }
+
+    fn script_value(&mut self, value: HostValue) -> Result<JsValue, Error> {
+        to_script(value)
+    }
+
+    fn host_value(&mut self, value: JsValue) -> Result<HostValue, Error> {
+        let (value, handle) = to_host(value)?;
+        self.temporary.extend(handle);
+        Ok(value)
+    }
+}
+
+/// An error the host throws in the script: `TypeError: message`, and so on
+/// for the other kinds of errors.
+pub fn script_error(name: &str, message: &str) -> Error {
+    Error::new(ErrorKind::Uncaught, format!("{name}: {message}"))
+}
+
+/// A member of a host class, as the realm numbers them.
+struct Installed {
+    member: Member,
+}
+
+#[derive(Default)]
+struct State {
+    host: Option<Rc<dyn Host>>,
+    classes: Vec<HostClass>,
+    prototypes: Vec<ObjectRef>,
+    members: Vec<Installed>,
+    wrappers: HashMap<HostObject, ObjectRef>,
+    handles: Vec<Option<JsValue>>,
+    free: Vec<u32>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn missing_host() -> Error {
+    Error::new(ErrorKind::Internal, "the realm has no host")
+}
+
+/// Installs `host` in the realm of this thread: a prototype for each class,
+/// then its globals. Returns the globals, as script values.
+pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>, Error> {
+    let classes = host.classes();
+    let mut prototypes: Vec<ObjectRef> = Vec::with_capacity(classes.len());
+    let mut members = Vec::new();
+    for (index, class) in classes.iter().enumerate() {
+        let class_id = u32::try_from(index).unwrap_or(u32::MAX);
+        // A class without parent inherits from `Object.prototype`.
+        let prototype = match class.parent.map(|parent| parent as usize) {
+            Some(parent) if parent < index => {
+                heap::new_object_with_proto(&JsValue::Object(prototypes[parent].clone()))?
+            }
+            Some(_) => {
+                return Err(Error::new(
+                    ErrorKind::Internal,
+                    "a host class must come after its parent",
+                ));
+            }
+            None => heap::new_object(Vec::new())?,
+        };
+        for &(name, length) in &class.methods {
+            let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+            members.push(Installed {
+                member: Member {
+                    class: class_id,
+                    name,
+                    access: Access::Call,
+                },
+            });
+            let function = heap::new_function(
+                Callable::Host {
+                    member,
+                    name: Arc::from(name),
+                    length,
+                },
+                Vec::new(),
+            )?;
+            heap::define_own(
+                &prototype,
+                &PropertyKey::from_name(Arc::from(name)),
+                Definition::Data {
+                    value: JsValue::Function(function),
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                },
+            )?;
+        }
+        for &(name, settable) in &class.accessors {
+            let get_member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+            members.push(Installed {
+                member: Member {
+                    class: class_id,
+                    name,
+                    access: Access::Get,
+                },
+            });
+            let get = heap::new_function(
+                Callable::Host {
+                    member: get_member,
+                    name: Arc::from(format!("get {name}")),
+                    length: 0,
+                },
+                Vec::new(),
+            )?;
+            let set = if settable {
+                let set_member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+                members.push(Installed {
+                    member: Member {
+                        class: class_id,
+                        name,
+                        access: Access::Set,
+                    },
+                });
+                Some(JsValue::Function(heap::new_function(
+                    Callable::Host {
+                        member: set_member,
+                        name: Arc::from(format!("set {name}")),
+                        length: 1,
+                    },
+                    Vec::new(),
+                )?))
+            } else {
+                None
+            };
+            heap::define_own(
+                &prototype,
+                &PropertyKey::from_name(Arc::from(name)),
+                Definition::Accessor {
+                    get: Some(JsValue::Function(get)),
+                    set: Some(set.unwrap_or(JsValue::Undefined)),
+                    enumerable: true,
+                    configurable: true,
+                },
+            )?;
+        }
+        prototypes.push(prototype);
+    }
+    let globals = host.globals();
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.host = Some(host);
+        state.classes = classes;
+        state.prototypes = prototypes;
+        state.members = members;
+    });
+    let mut values = Vec::with_capacity(globals.len());
+    for (name, value) in globals {
+        values.push((name, to_script(value)?));
+    }
+    Ok(values)
+}
+
+/// Lets go of everything the host and its wrappers hold, as the realm ends.
+pub(crate) fn uninstall() {
+    let state = STATE.with(|state| std::mem::take(&mut *state.borrow_mut()));
+    drop(state);
+}
+
+/// The wrapper of `object`, made on first use.
+fn wrapper(object: HostObject) -> Result<ObjectRef, Error> {
+    if let Some(existing) = STATE.with(|state| state.borrow().wrappers.get(&object).cloned()) {
+        return Ok(existing);
+    }
+    let prototype = STATE.with(|state| {
+        state
+            .borrow()
+            .prototypes
+            .get(object.class as usize)
+            .cloned()
+    });
+    let Some(prototype) = prototype else {
+        return Err(Error::new(
+            ErrorKind::Internal,
+            "an object of an unknown host class",
+        ));
+    };
+    let wrapper = heap::new_internal_object(Internal::Host, &prototype)?;
+    heap::set_internal_slot(&wrapper, 0, JsValue::Number(f64::from(object.class)));
+    heap::set_internal_slot(&wrapper, 1, JsValue::Number(object.id as f64));
+    STATE.with(|state| {
+        state.borrow_mut().wrappers.insert(object, wrapper.clone());
+    });
+    Ok(wrapper)
+}
+
+/// The host object a wrapper stands for.
+fn unwrap(value: &JsValue) -> Option<HostObject> {
+    let JsValue::Object(object) = value else {
+        return None;
+    };
+    if heap::internal_kind(object) != Some(Internal::Host) {
+        return None;
+    }
+    let number = |slot| match heap::internal_slot(object, slot) {
+        JsValue::Number(number) => Some(number),
+        _ => None,
+    };
+    Some(HostObject {
+        class: number(0)? as u32,
+        id: number(1)? as u64,
+    })
+}
+
+fn handle_value(handle: Handle) -> Result<JsValue, Error> {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .handles
+            .get(handle.0 as usize)
+            .cloned()
+            .flatten()
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "a released handle"))
+    })
+}
+
+fn new_handle(value: JsValue) -> Handle {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        match state.free.pop() {
+            Some(index) => {
+                state.handles[index as usize] = Some(value);
+                Handle(index)
+            }
+            None => {
+                state.handles.push(Some(value));
+                Handle(u32::try_from(state.handles.len() - 1).unwrap_or(u32::MAX))
+            }
+        }
+    })
+}
+
+fn release(handle: Handle) {
+    let value = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let value = state
+            .handles
+            .get_mut(handle.0 as usize)
+            .and_then(Option::take);
+        if value.is_some() {
+            state.free.push(handle.0);
+        }
+        value
+    });
+    drop(value);
+}
+
+fn to_script(value: HostValue) -> Result<JsValue, Error> {
+    Ok(match value {
+        HostValue::Undefined => JsValue::Undefined,
+        HostValue::Null => JsValue::Null,
+        HostValue::Boolean(value) => JsValue::Boolean(value),
+        HostValue::Number(value) => JsValue::Number(value),
+        HostValue::String(value) => JsValue::String(value),
+        HostValue::Object(object) => JsValue::Object(wrapper(object)?),
+        HostValue::Script(handle) => handle_value(handle)?,
+    })
+}
+
+/// A script value as the host sees it, and the handle made for it, if any.
+fn to_host(value: JsValue) -> Result<(HostValue, Option<Handle>), Error> {
+    Ok(match value {
+        JsValue::Undefined => (HostValue::Undefined, None),
+        JsValue::Null => (HostValue::Null, None),
+        JsValue::Boolean(value) => (HostValue::Boolean(value), None),
+        JsValue::Number(value) => (HostValue::Number(value), None),
+        JsValue::String(value) => (HostValue::String(value), None),
+        other => match unwrap(&other) {
+            Some(object) => (HostValue::Object(object), None),
+            None => {
+                let handle = new_handle(other);
+                (HostValue::Script(handle), Some(handle))
+            }
+        },
+    })
+}
+
+/// Whether class `class` is `ancestor` or one of its subclasses.
+fn is_a(classes: &[HostClass], mut class: u32, ancestor: u32) -> bool {
+    for _ in 0..=classes.len() {
+        if class == ancestor {
+            return true;
+        }
+        match classes.get(class as usize).and_then(|class| class.parent) {
+            Some(parent) => class = parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Calls member `member` of a host class with `this` and `args`: what a
+/// function made by [`install`] does.
+pub(crate) fn call(
+    invoke: &mut dyn Invoke,
+    member: u32,
+    this: &JsValue,
+    args: Vec<JsValue>,
+) -> Result<JsValue, Error> {
+    let (host, member, allowed) = STATE.with(|state| {
+        let state = state.borrow();
+        let member = state
+            .members
+            .get(member as usize)
+            .map(|installed| installed.member);
+        let allowed = match (member, unwrap(this)) {
+            (Some(member), Some(object)) => is_a(&state.classes, object.class, member.class),
+            _ => false,
+        };
+        (state.host.clone(), member, allowed)
+    });
+    let (Some(host), Some(member)) = (host, member) else {
+        return Err(missing_host());
+    };
+    let Some(object) = unwrap(this).filter(|_| allowed) else {
+        return Err(script_error("TypeError", "Illegal invocation"));
+    };
+    let mut cx = HostContext {
+        invoke,
+        temporary: Vec::new(),
+    };
+    let args = match member.access {
+        Access::Get => Vec::new(),
+        Access::Set => args.into_iter().take(1).collect(),
+        Access::Call => args,
+    };
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        values.push(cx.host_value(arg)?);
+    }
+    let result = host.invoke(&mut cx, member, object, values);
+    let temporary = std::mem::take(&mut cx.temporary);
+    let result = result.and_then(to_script);
+    for handle in temporary {
+        release(handle);
+    }
+    match member.access {
+        Access::Set => result.map(|_| JsValue::Undefined),
+        _ => result,
+    }
+}
+
+/// Work for the host, run on the realm's thread.
+pub(crate) type HostTask = Box<dyn FnOnce(&mut HostContext<'_>) -> Result<(), Error> + Send>;
+
+/// Runs `task` of the host with a context for scripts run by `invoke`.
+pub(crate) fn run(invoke: &mut dyn Invoke, task: HostTask) -> Result<(), Error> {
+    let mut cx = HostContext {
+        invoke,
+        temporary: Vec::new(),
+    };
+    let result = task(&mut cx);
+    for handle in std::mem::take(&mut cx.temporary) {
+        release(handle);
+    }
+    result
+}

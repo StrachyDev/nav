@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a, 6b) : royaume de plusieurs scripts, minuteries et tâches ; reste : objets de l'hôte, liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a, 6b, 6c) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte ; reste : liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -1967,6 +1967,45 @@ exécutions à 0 ms avant les 4 ms, mesuré cinq fois dans Chromium) ; test de
 fuite : minuteries en attente qui tiennent des cycles, libérées avec le
 royaume.
 
+### M6s — objets de l'hôte (étape 6c)
+
+Ce que l'embarqueur d'un royaume donne aux scripts, comme le DOM le fera :
+l'API publique `Host` (`classes`, `globals`, `invoke`), que
+`Realm::with_host` installe sur le fil du royaume avant tout script, et
+`Realm::run_host`, qui y exécute une tâche de l'hôte, une distribution
+d'événement par exemple, suivie de ses microtâches.
+
+- Classes : chacune a un parent, des méthodes et des accesseurs ; le
+  royaume fait pour chacune un prototype dont les membres sont des
+  fonctions (`Callable::Host`) qui appellent l'hôte, énumérables comme Web
+  IDL les définit, avec leur `name`, leur `length` et le texte
+  `function f() { [native code] }`.
+- Objets : un objet de l'hôte est connu par sa classe et une identité que
+  l'hôte choisit ; le royaume lui donne une enveloppe (`Internal::Host`),
+  toujours la même, gardée toute la vie du royaume, qui peut porter des
+  propriétés du script.
+- Receveur : un membre appelé sur autre chose qu'un objet de sa classe ou
+  d'une sous-classe lève `TypeError: Illegal invocation`, comme dans les
+  navigateurs ; `new` sur un membre lève l'erreur de V8.
+- Valeurs : primitives et enveloppes passent telles quelles ; toute autre
+  valeur arrive à l'hôte comme une poignée valable pendant l'appel, qu'il
+  garde avec `keep` et rappelle plus tard avec `call` (un écouteur) ; une
+  erreur que l'hôte rend est levée dans le script, avec sa sorte
+  (`script_error("RangeError", …)`).
+- Réentrance : l'hôte est partagé (`Rc`), et un membre peut appeler des
+  scripts qui rappellent l'hôte : il ne doit pas garder d'emprunt de son
+  état pendant un appel.
+- Globales : `document` et les autres noms que l'hôte définit sont des
+  liaisons du royaume, lisibles ; les déclarer ou les affecter est refusé.
+  Hors d'un royaume, ces noms restent refusés.
+
+Vérification : un hôte de test (`tests/host.rs`, deux classes, des
+compteurs, des écouteurs) dans les deux interprètes : membres, accesseurs,
+identité des enveloppes, énumération, receveurs refusés, erreurs de l'hôte,
+écouteurs appelés depuis un script et depuis l'embarqueur avec leurs
+microtâches ; test de fuite : enveloppes en cycle et écouteurs gardés,
+libérés avec le royaume.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2014,7 +2053,8 @@ royaume.
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `c0d33de` | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
 | 2026-12-12 | `91dac33` | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 86 suites de scripts identiques à Node.js ; bancs inchangés |
-| 2026-12-12 | — | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
+| 2026-12-12 | `6a47fac` | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
+| 2026-12-12 | — | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
 
 ## 8. Questions ouvertes
 

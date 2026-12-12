@@ -31,6 +31,7 @@ use std::sync::{Arc, mpsc};
 
 use crate::ast::{DeclarationKind, RealmDeclaration, Script};
 use crate::heap::{self, MemoryStats, ObjectRef};
+use crate::host::HostTask;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind, Limits, Value, ir};
 
@@ -208,6 +209,11 @@ fn binding(name: &str) -> Option<(ObjectRef, DeclarationKind)> {
     })
 }
 
+/// Whether the realm has a global named `name`, the host's included.
+pub(crate) fn is_declared(name: &str) -> bool {
+    binding(name).is_some()
+}
+
 /// Reads global `name`. One still in its dead zone, because its script
 /// failed before its declaration ran, reads as not defined, as in V8.
 pub(crate) fn get(name: &str) -> Result<JsValue, Error> {
@@ -238,6 +244,10 @@ pub(crate) fn set(name: &str, value: JsValue, strict: bool) -> Result<(), Error>
             ErrorKind::Uncaught,
             "TypeError: Assignment to constant variable.",
         )),
+        Some((_, DeclarationKind::Host)) => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("assigning `{name}`, a global of the host, is not supported yet"),
+        )),
         Some((cell, _)) => heap::cell_set(&cell, value, name),
         None if strict => Err(not_defined(name)),
         None => Err(Error::new(
@@ -255,6 +265,15 @@ pub(crate) fn set(name: &str, value: JsValue, strict: bool) -> Result<(), Error>
 /// clash throws before anything is declared.
 fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRef)>, Error> {
     for declaration in declarations {
+        if let Some((_, DeclarationKind::Host)) = binding(&declaration.name) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "declaring `{}`, a global of the host, is not supported yet",
+                    declaration.name
+                ),
+            ));
+        }
         let clash = match binding(&declaration.name) {
             Some((_, existing)) => existing.is_lexical() || declaration.kind.is_lexical(),
             None => false,
@@ -290,6 +309,24 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
         cells.push((declaration.local, cell));
     }
     Ok(cells)
+}
+
+/// Installs the host: its classes, then its globals, as bindings scripts
+/// may read but not declare or assign.
+fn install_host(host: std::rc::Rc<dyn crate::Host>) -> Result<(), Error> {
+    for (name, value) in crate::host::install(host)? {
+        let cell = heap::new_cell(Some(value))?;
+        BINDINGS.with(|bindings| {
+            bindings.borrow_mut().insert(
+                Arc::from(name),
+                Binding {
+                    cell,
+                    kind: DeclarationKind::Host,
+                },
+            );
+        });
+    }
+    Ok(())
 }
 
 /// Which interpreter runs the scripts of a realm.
@@ -330,6 +367,14 @@ impl Engine {
         tasks
     }
 
+    /// Runs `task` of the host, then the microtasks it queued.
+    fn host_task(&mut self, task: HostTask, limits: Limits) -> Result<Value, Error> {
+        match self {
+            Self::Typed { specs, .. } => crate::exec::run_host(specs, limits, task),
+            Self::Reference { scripts } => crate::reference::run_host(scripts, limits, task),
+        }
+    }
+
     fn run(&mut self, source: &str, limits: Limits) -> Result<Value, Error> {
         let mut script = crate::parser::parse(source)?;
         crate::resolve::resolve_open(&mut script, source)?;
@@ -355,12 +400,18 @@ impl Engine {
     }
 }
 
+/// Makes the host, on the realm's thread.
+type HostFactory = Box<dyn FnOnce() -> std::rc::Rc<dyn crate::Host> + Send>;
+
 enum Request {
     Run(String),
     Advance(f64),
+    Host(HostTask),
 }
 
 enum Reply {
+    /// The thread is ready, or could not install the host.
+    Ready(Result<(), Error>),
     Ran(Result<Value, Error>, Vec<String>),
     Tasks(Vec<(Result<Value, Error>, Vec<String>)>),
 }
@@ -378,15 +429,26 @@ impl Realm {
     /// A realm whose scripts run in the typed interpreter, every value
     /// checked against its inferred type.
     pub fn new(limits: Limits) -> Result<Realm, Error> {
-        Self::start(limits, false)
+        Self::start(limits, false, None)
     }
 
     /// A realm whose scripts run in the reference interpreter.
     pub fn reference(limits: Limits) -> Result<Realm, Error> {
-        Self::start(limits, true)
+        Self::start(limits, true, None)
     }
 
-    fn start(limits: Limits, reference: bool) -> Result<Realm, Error> {
+    /// A realm with a host, which `factory` makes on the realm's thread:
+    /// its classes and globals are installed before any script runs. With
+    /// `reference`, scripts run in the reference interpreter.
+    pub fn with_host(
+        limits: Limits,
+        reference: bool,
+        factory: impl FnOnce() -> std::rc::Rc<dyn crate::Host> + Send + 'static,
+    ) -> Result<Realm, Error> {
+        Self::start(limits, reference, Some(Box::new(factory)))
+    }
+
+    fn start(limits: Limits, reference: bool, host: Option<HostFactory>) -> Result<Realm, Error> {
         let (requests, received) = mpsc::channel::<Request>();
         let (reply, replies) = mpsc::channel();
         let (report, memory) = mpsc::channel();
@@ -395,6 +457,17 @@ impl Realm {
             .stack_size(crate::STACK_SIZE)
             .spawn(move || {
                 heap::begin_run(limits.max_objects);
+                let ready = match host {
+                    Some(factory) => install_host(factory()),
+                    None => Ok(()),
+                };
+                let failed = ready.is_err();
+                if reply.send(Reply::Ready(ready)).is_err() || failed {
+                    crate::host::uninstall();
+                    BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+                    let _ = report.send(heap::end_run());
+                    return;
+                }
                 let mut engine = if reference {
                     Engine::Reference {
                         scripts: Vec::new(),
@@ -417,6 +490,11 @@ impl Realm {
                                 Reply::Ran(result, heap::take_output())
                             }
                             Request::Advance(ms) => Reply::Tasks(engine.advance(ms, limits)),
+                            Request::Host(task) => {
+                                let result = heap::settle(engine.host_task(task, limits));
+                                crate::builtins::forget_rejections();
+                                Reply::Ran(result, heap::take_output())
+                            }
                         }
                     }));
                     let (answer, broken) = match run {
@@ -434,6 +512,7 @@ impl Realm {
                     }
                 }
                 drop(engine);
+                crate::host::uninstall();
                 let timers = CLOCK.with(|clock| std::mem::take(&mut *clock.borrow_mut()));
                 drop(timers);
                 BINDINGS.with(|bindings| bindings.borrow_mut().clear());
@@ -445,12 +524,26 @@ impl Realm {
                     format!("cannot start the realm's thread: {error}"),
                 )
             })?;
-        Ok(Realm {
+        let mut realm = Realm {
             requests: Some(requests),
             replies,
             memory: Some(memory),
             thread: Some(thread),
-        })
+        };
+        match realm.replies.recv() {
+            Ok(Reply::Ready(Ok(()))) => Ok(realm),
+            Ok(Reply::Ready(Err(error))) => {
+                let _ = realm.stop();
+                Err(error)
+            }
+            _ => {
+                let _ = realm.stop();
+                Err(Error::new(
+                    ErrorKind::Internal,
+                    "the realm's thread failed to start",
+                ))
+            }
+        }
     }
 
     /// Runs `source` as the next script, then the microtasks it queued.
@@ -477,6 +570,31 @@ impl Realm {
         }
     }
 
+    /// Runs `task` on the realm's thread, where it reaches the host's state
+    /// and calls scripts through its context, then the microtasks it
+    /// queued: how an embedder dispatches an event, for instance.
+    pub fn run_host(
+        &mut self,
+        task: impl FnOnce(&mut crate::HostContext<'_>) -> Result<(), Error> + Send + 'static,
+    ) -> (Result<Value, Error>, Vec<String>) {
+        let stopped = || {
+            (
+                Err(Error::new(ErrorKind::Internal, "the realm has stopped")),
+                Vec::new(),
+            )
+        };
+        let Some(requests) = &self.requests else {
+            return stopped();
+        };
+        if requests.send(Request::Host(Box::new(task))).is_err() {
+            return stopped();
+        }
+        match self.replies.recv() {
+            Ok(Reply::Ran(result, output)) => (result, output),
+            _ => stopped(),
+        }
+    }
+
     /// Moves the realm's clock on by `ms` milliseconds, running every timer
     /// due by then as a task followed by its microtasks. Returns, for each
     /// task, its callback's result or what it threw, and the lines it
@@ -491,7 +609,7 @@ impl Realm {
         match self.replies.recv() {
             Ok(Reply::Tasks(tasks)) => tasks,
             Ok(Reply::Ran(result, output)) => vec![(result, output)],
-            Err(_) => Vec::new(),
+            Ok(Reply::Ready(_)) | Err(_) => Vec::new(),
         }
     }
 

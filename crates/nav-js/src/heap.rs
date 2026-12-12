@@ -217,6 +217,9 @@ pub(crate) enum Internal {
     Set,
     Promise,
     RegExp,
+    /// The wrapper of an object of the realm's host: its class and its
+    /// identity, see `host.rs`.
+    Host,
 }
 
 impl Internal {
@@ -227,6 +230,7 @@ impl Internal {
             Self::Set => "Set",
             Self::Promise => "Promise",
             Self::RegExp => "RegExp",
+            Self::Host => "Object",
         }
     }
 }
@@ -242,6 +246,12 @@ pub(crate) enum Callable {
         meta: Arc<FunctionMeta>,
     },
     Builtin(Builtin),
+    /// A member of a class of the realm's host, numbered by the realm.
+    Host {
+        member: u32,
+        name: Arc<str>,
+        length: u32,
+    },
     /// `target.bind(this, ...args)`, bound `depth` times over a function
     /// named `base`: its name is `bound ` repeated `depth` times then
     /// `base`, built only when read.
@@ -1313,6 +1323,7 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
                 return Ok(meta.kind.is_constructor() && !meta.is_async);
             }
             Some(Callable::Builtin(builtin)) => return Ok(is_constructor(builtin)),
+            Some(Callable::Host { .. }) => return Ok(false),
             Some(Callable::Bound { .. }) => match bound_parts(&function)?.0 {
                 JsValue::Function(target) => function = target,
                 _ => return Ok(false),
@@ -1771,6 +1782,9 @@ pub(crate) fn function_source(function: &ObjectRef) -> Arc<str> {
         Some(Callable::Builtin(builtin)) => {
             Arc::from(format!("function {}() {{ [native code] }}", builtin.name()))
         }
+        Some(Callable::Host { name, .. }) => {
+            Arc::from(format!("function {name}() {{ [native code] }}"))
+        }
         _ => Arc::from("function () { [native code] }"),
     }
 }
@@ -1779,6 +1793,7 @@ pub(crate) fn function_name(callable: Option<&Callable>) -> Arc<str> {
     match callable {
         Some(Callable::Script { meta, .. }) => Arc::clone(&meta.name),
         Some(Callable::Builtin(builtin)) => Arc::from(builtin.name()),
+        Some(Callable::Host { name, .. }) => Arc::clone(name),
         Some(Callable::Bound { depth, base, .. }) => {
             let depth = usize::try_from(*depth).unwrap_or(usize::MAX);
             Arc::from(format!("{}{base}", "bound ".repeat(depth)))
@@ -1794,6 +1809,7 @@ pub(crate) fn bind_signature(function: &ObjectRef, bound: usize) -> (u32, u32, A
     let (length, depth, base) = match &callable {
         Some(Callable::Script { meta, .. }) => (meta.length, 0, Arc::clone(&meta.name)),
         Some(Callable::Builtin(builtin)) => (builtin.length(), 0, Arc::from(builtin.name())),
+        Some(Callable::Host { name, length, .. }) => (*length, 0, Arc::clone(name)),
         Some(Callable::Bound {
             depth,
             base,
@@ -1809,6 +1825,7 @@ fn function_length(function: &ObjectRef) -> u32 {
     match function.callable() {
         Some(Callable::Script { meta, .. }) => meta.length,
         Some(Callable::Builtin(builtin)) => builtin.length(),
+        Some(Callable::Host { length, .. }) => length,
         Some(Callable::Bound { length, .. }) => length,
         None => 0,
     }
