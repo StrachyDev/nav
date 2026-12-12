@@ -143,6 +143,8 @@ fn refusals() {
         "[1].values().toArray()",
         "'some' in [].keys()",
         "Object.getPrototypeOf(Object.getPrototypeOf([].keys())).hasOwnProperty('take')",
+        // Like the members of other built-in objects the engine lacks.
+        "Object.prototype.hasOwnProperty.call(Math, 'f16round')",
         "Iterator",
         "typeof Iterator",
         "for (const x of Object.getPrototypeOf(Object.getPrototypeOf([].keys()))) {}",

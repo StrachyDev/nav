@@ -1362,13 +1362,14 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
 }
 
 /// A value as V8 shows it in an error message about it, without running
-/// any of the script's code: an object by its constructor's name.
+/// any of the script's code (`NoSideEffectsToString`): an object by the
+/// `constructor` it has as data, `#<Map>`, or by its tag, `[object Array]`.
 pub(crate) fn shown(value: &JsValue) -> String {
     match value {
-        JsValue::Object(object) => {
+        JsValue::Object(object) => builtins::receiver_text(value).unwrap_or_else(|_| {
             let name = constructor_name(object).ok().flatten();
             format!("#<{}>", name.as_deref().unwrap_or("Object"))
-        }
+        }),
         JsValue::Function(function) => function_source(function).to_string(),
         other => {
             value::to_js_string(other).map_or_else(|_| "?".to_owned(), |text| text.to_string())
@@ -1876,7 +1877,9 @@ impl Drop for JsObject {
 /// properties, accessors, elements and prototype. An iterator of a map or
 /// a set gives back its cursor first.
 fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>) {
-    release_cursor(object);
+    if is_keyed_iterator(object) {
+        release_cursor(object);
+    }
     let values = object
         .properties
         .iter_mut()
@@ -1897,13 +1900,9 @@ fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>
 /// its end, so that the map stops keeping its place. A map borrowed at
 /// that moment keeps the cursor registered, never a panic; either way the
 /// iterator forgets its handle, which another iteration may get next.
+#[cold]
+#[inline(never)]
 fn release_cursor(object: &mut JsObject) {
-    if !matches!(
-        object.class,
-        Class::Internal(Internal::Iterator(IterSource::Map | IterSource::Set))
-    ) {
-        return;
-    }
     let (Some(JsValue::Object(source)), Some(JsValue::Number(place))) = (
         object.elements.get(builtins::ITER_SOURCE),
         object.elements.get(builtins::ITER_PLACE),
@@ -1918,6 +1917,14 @@ fn release_cursor(object: &mut JsObject) {
     if let Some(slot) = object.elements.get_mut(builtins::ITER_PLACE) {
         *slot = JsValue::Undefined;
     }
+}
+
+/// Whether `object` is an iterator of a map or a set.
+fn is_keyed_iterator(object: &JsObject) -> bool {
+    matches!(
+        object.class,
+        Class::Internal(Internal::Iterator(IterSource::Map | IterSource::Set))
+    )
 }
 
 fn children(object: &JsObject) -> impl Iterator<Item = usize> + '_ {
@@ -1984,7 +1991,9 @@ fn collect_cycles() {
     for (position, rc) in entries.iter().enumerate() {
         if !alive[position] {
             let mut object = rc.borrow_mut();
-            release_cursor(&mut object);
+            if is_keyed_iterator(&object) {
+                release_cursor(&mut object);
+            }
             let properties = std::mem::take(&mut object.properties);
             for property in properties {
                 match property.slot {

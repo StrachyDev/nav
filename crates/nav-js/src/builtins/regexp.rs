@@ -1090,30 +1090,28 @@ fn symbol_match(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsV
     }
 }
 
-/// Whether `SpeciesConstructor(rx, %RegExp%)` is `%RegExp%`: true for no
-/// `constructor`, `RegExp` itself, or an object with no `Symbol.species`
-/// on its chain. A constructor that has one (`Array`, `Map`, a class
-/// extending `RegExp`…) would make the matcher, which is refused.
-fn default_species(constructor: &JsValue) -> Result<bool, Error> {
+/// Checks that `SpeciesConstructor(rx, %RegExp%)` is `%RegExp%`: no
+/// `constructor`, `RegExp` itself, or an object with no `Symbol.species` on
+/// its chain. A constructor that has one (`Array`, `Map`, a class extending
+/// `RegExp`…) would make the matcher: refused. A `constructor` that is not
+/// an object throws V8's error.
+fn check_species(constructor: &JsValue) -> Result<(), Error> {
     match constructor {
-        JsValue::Undefined => return Ok(true),
+        JsValue::Undefined => return Ok(()),
         JsValue::Object(_) | JsValue::Function(_) => {}
         _ => return Err(type_error("The .constructor property is not an object")),
     }
     let mut current = constructor.clone();
     let mut first = true;
     for _ in 0..10_000 {
-        let JsValue::Function(function) = &current else {
-            let Some(_) = current.as_object() else {
-                return Ok(true);
-            };
-            current = heap::prototype_of(&current)?;
-            first = false;
-            continue;
-        };
-        if let heap::Callable::Builtin(builtin) = heap::callable(function)? {
+        if current.as_object().is_none() {
+            return Ok(());
+        }
+        if let JsValue::Function(function) = &current
+            && let heap::Callable::Builtin(builtin) = heap::callable(function)?
+        {
             match builtin {
-                Builtin::RegExpConstructor if first => return Ok(true),
+                Builtin::RegExpConstructor if first => return Ok(()),
                 Builtin::RegExpConstructor
                 | Builtin::ArrayConstructor
                 | Builtin::MapConstructor
@@ -1140,7 +1138,7 @@ fn default_species(constructor: &JsValue) -> Result<bool, Error> {
 fn symbol_match_all(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsValue, Error> {
     let text = value::to_js_string(string)?;
     let species = cx.get(rx, &key("constructor"))?;
-    default_species(&species)?;
+    check_species(&species)?;
     let flags = value::to_js_string(&cx.get(rx, &key("flags"))?)?;
     let matcher = {
         let mut copy = Args {

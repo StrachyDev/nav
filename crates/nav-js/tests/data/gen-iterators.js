@@ -71,6 +71,10 @@ const cases = [
   "let s = new Set(['a', 'b', 'c']); let it = s.values(); let out = []; outer: for (const x of it) { for (const y of [1, 2]) { if (y === 2) continue outer; out.push(x + y); } } out",
   "let s = new Set([1, 2]); let fs = []; for (const x of s.values()) fs.push(() => x); fs.map((f) => f())",
   "let s = new Set([1, 2, 3]); let it = s.values(); let [a, b] = [it.next().value, ...it]; [a, b]",
+  "const c = 0; let it = new Set([1, 2, 3]).values(); let a; let e; try { [a, c] = it; } catch (error) { e = String(error); } [a, e, it.next().value]",
+  "let it = new Set([1, 2, 3]).values(); let e; try { [x, y] = it; } catch (error) { e = String(error); } let x, y; [e, it.next().value]",
+  "let x = 1, y = 2; [x, y] = [y, x]; [x, y]", "let a, b; [a, b] = 'xy'; a + b", "let x; [x] = new Map([[1, 2]]); x", "let a, b; [a, b] = new Map([[1, 2]]).keys(); [a, b]",
+  "let a, r; [a, ...r] = [1, 2, 3].values(); [a, r]", "let s = new Set([1, 2]); let a, b; [a, b] = [...s, 3]; [a, b]",
   // Exhaustion.
   "let a = [1]; let it = a.values(); it.next(); it.next(); a.push(2); it.next()",
   "let m = new Map([[1, 1]]); let it = m.keys(); [...it]; m.set(2, 2); [...it]",
@@ -93,6 +97,12 @@ const cases = [
   "new Set(Object.getPrototypeOf([].values()))", "Array.from(Object.getPrototypeOf([].values()))",
   "Promise.all(Object.getPrototypeOf([].values())).catch((e) => console.log(e.message))",
   "[...Map.prototype]", "[...Set.prototype]", "for (const x of Map.prototype) {}",
+  // Values V8 describes in its messages without running code.
+  "class A extends new Map().keys() {}", "class A extends Object.getPrototypeOf([].values()) {}", "class A extends [] {}", "class A extends [1, 2] {}",
+  "class A extends new RegExp('a') {}", "class A extends new Error('x') {}", "class A extends Object.create(null) {}", "class A extends Map.prototype {}",
+  "class A extends Array.prototype {}", "class A extends ({toString() { return 'x'; }}) {}", "class A extends Object.create(Array.prototype) {}",
+  "let o = {}; o.constructor = function F() {}; class A extends o {}", "RegExp.prototype.exec.call({constructor: function F() {}})",
+  "let it = new Map().keys(); Object.defineProperty(it, 'constructor', {value: function G() {}}); Map.prototype.get.call(it)",
   // Tags and conversions.
   "[new Map().keys(), new Set().values(), [].keys(), 'a'.matchAll(/a/g)].map((x) => Object.prototype.toString.call(x))",
   "Object.prototype.toString.call(Object.getPrototypeOf(new Map().keys()))", "Object.prototype.toString.call(Object.getPrototypeOf(Object.getPrototypeOf(new Map().keys())))",

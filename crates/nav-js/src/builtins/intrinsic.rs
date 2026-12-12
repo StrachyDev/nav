@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::iterator::{self, Iterable};
 use super::{Invoke, type_error};
-use crate::ast::{Intrinsic, IterKind, IterMode};
+use crate::ast::{EVERY, Intrinsic, IterKind, IterMode};
 use crate::heap::{self, ObjectRef, PropertyKey};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -28,7 +28,12 @@ pub(crate) fn run(
 ) -> Result<JsValue, Error> {
     let first = args.first().cloned().unwrap_or(JsValue::Undefined);
     match op {
-        Intrinsic::Iterate { mode, kind, text } => iterate(invoke, &first, *mode, *kind, text),
+        Intrinsic::Iterate {
+            mode,
+            kind,
+            count,
+            text,
+        } => iterate(invoke, &first, *mode, *kind, *count, text),
         Intrinsic::RequireObject { key, text, nested } => match first {
             JsValue::Undefined | JsValue::Null => {
                 let what = value::type_name(&first);
@@ -68,7 +73,10 @@ pub(crate) fn run(
             };
             Ok(JsValue::Object(heap::new_array(rest)?))
         }
-        Intrinsic::IterStep => match &first {
+        Intrinsic::IterAt(index) => match &first {
+            JsValue::Object(_) if heap::is_array(&first) => {
+                super::get(invoke, &first, &super::index_key(*index))
+            }
             JsValue::Object(holder) => {
                 Ok(iterator::step(invoke, holder)?.unwrap_or(JsValue::Undefined))
             }
@@ -145,27 +153,33 @@ fn iterate(
     value: &JsValue,
     mode: IterMode,
     kind: IterKind,
+    count: u32,
     text: &str,
 ) -> Result<JsValue, Error> {
     let Some(iterable) = iterator::classify(value)? else {
         return Err(not_iterable(value, kind, text));
     };
+    let most = (count != EVERY).then_some(count as usize);
     let values = match (iterable, mode) {
         // No code runs between the reads of a pattern that takes: the
         // array itself is read as its iterator would read it.
-        (Iterable::Array(_), IterMode::Take(_)) => return Ok(value.clone()),
+        (Iterable::Array(_), IterMode::Take | IterMode::Share) => {
+            return Ok(value.clone());
+        }
         (Iterable::Array(array), IterMode::Copy) => heap::array_values(&array),
         // Strings do not change: their code points can be read by index.
-        (Iterable::String(text), IterMode::Copy | IterMode::Take(_)) => text
+        (Iterable::String(text), IterMode::Copy | IterMode::Take | IterMode::Share) => text
             .chars()
             .map(|point| JsValue::String(Arc::from(point.to_string())))
             .collect(),
-        (iterable, IterMode::Step) => {
+        // An iterator object the script holds is stepped as the pattern
+        // reads it.
+        (iterable @ Iterable::Iterator(_), IterMode::Share) | (iterable, IterMode::Step) => {
             return Ok(JsValue::Object(iterator::open(iterable)?));
         }
         (iterable, IterMode::Copy) => iterator::drain(invoke, &iterator::open(iterable)?, None)?,
-        (iterable, IterMode::Take(count)) => {
-            iterator::drain(invoke, &iterator::open(iterable)?, count)?
+        (iterable, IterMode::Take | IterMode::Share) => {
+            iterator::drain(invoke, &iterator::open(iterable)?, most)?
         }
     };
     Ok(JsValue::Object(heap::new_array(values)?))

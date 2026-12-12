@@ -15,9 +15,9 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    ArithOp, BinaryOp, CLASS_BINDING, Cases, Class, ClassMember, CompareOp, Expr, FIELDS_BINDING,
-    FuncId, Function, FunctionKind, Home, Ident, Intrinsic, IterKind, IterMode, Key, LogicalOp,
-    NEW_TARGET, PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
+    ArithOp, BinaryOp, CLASS_BINDING, Cases, Class, ClassMember, CompareOp, EVERY, Expr,
+    FIELDS_BINDING, FuncId, Function, FunctionKind, Home, Ident, Intrinsic, IterKind, IterMode,
+    Key, LogicalOp, NEW_TARGET, PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::lexer::{Lexed, Token, tokenize};
 use crate::number::number_to_string;
@@ -429,6 +429,9 @@ struct Source {
     /// Whether the pattern declares its names, which then cannot throw
     /// when bound; an assignment can (a constant, the temporal dead zone).
     declares: bool,
+    /// Whether the value is a new array, whose iterator the script cannot
+    /// see: only for the outermost pattern.
+    fresh: bool,
 }
 
 impl Source {
@@ -450,6 +453,7 @@ impl Source {
             },
             outer: printed.unwrap_or_else(|| Arc::from(callee_text(value))),
             declares: true,
+            fresh: false,
         }
     }
 
@@ -461,6 +465,7 @@ impl Source {
             iterate,
             outer: Arc::from(outer),
             declares: true,
+            fresh: false,
         }
     }
 }
@@ -535,6 +540,7 @@ fn spread_list(args: Vec<Expr>, kind: IterKind) -> Expr {
                     op: Intrinsic::Iterate {
                         mode: IterMode::Copy,
                         kind,
+                        count: EVERY,
                         text,
                     },
                     args: vec![*inner],
@@ -2071,6 +2077,7 @@ impl Parser<'_> {
             iterate: IterKind::Value,
             outer: Arc::clone(&source.outer),
             declares: source.declares,
+            fresh: false,
         };
         // An array pattern right under a property names the outer value.
         let property = Source {
@@ -2079,6 +2086,7 @@ impl Parser<'_> {
             iterate: IterKind::Property,
             outer: Arc::clone(&source.outer),
             declares: source.declares,
+            fresh: false,
         };
         match pattern {
             Pattern::Name(..) | Pattern::Target(_) => steps.push(Step::Bind(pattern, value)),
@@ -2146,28 +2154,39 @@ impl Parser<'_> {
                     .text
                     .clone()
                     .unwrap_or_else(|| Arc::from("(intermediate value)"));
-                // Names declared without defaults run no code between two
-                // steps: the values can be taken first and read by index.
-                // Anything else steps the iterator element by element, as
-                // the code in between may watch it.
-                let plain = elements
-                    .iter()
-                    .all(|element| matches!(element, None | Some((Pattern::Name(..), None))))
-                    && rest
-                        .as_deref()
-                        .is_none_or(|rest| matches!(rest, Pattern::Name(..)));
-                let stepped = !(plain && source.declares);
-                let mode = if stepped {
-                    IterMode::Step
-                } else {
-                    IterMode::Take(rest.is_none().then_some(elements.len()))
+                // Names without defaults run no code between two steps: the
+                // values can be taken first and read by index, except from
+                // an iterator the script holds when an assignment may throw
+                // halfway (not for a new array). Anything else steps the
+                // iterator element by element, as the code in between may
+                // watch it.
+                let name = |pattern: &Pattern| {
+                    matches!(pattern, Pattern::Name(..) | Pattern::Target(Expr::Name(_)))
                 };
+                let plain = elements.iter().all(|element| match element {
+                    None => true,
+                    Some((pattern, default)) => default.is_none() && name(pattern),
+                }) && rest.as_deref().is_none_or(name);
+                let count = match rest {
+                    None => u32::try_from(elements.len())
+                        .ok()
+                        .filter(|&count| count != EVERY),
+                    Some(_) => Some(EVERY),
+                };
+                let mode = match (plain, source.declares || source.fresh, count) {
+                    (_, _, None) | (false, _, _) => IterMode::Step,
+                    (true, true, _) => IterMode::Take,
+                    (true, false, _) => IterMode::Share,
+                };
+                let count = count.unwrap_or(EVERY);
+                let stepped = mode != IterMode::Take;
                 steps.push(Step::Hidden(
                     Arc::clone(&holder),
                     Expr::Intrinsic {
                         op: Intrinsic::Iterate {
                             mode,
                             kind: source.iterate,
+                            count,
                             text,
                         },
                         args: vec![value],
@@ -2177,7 +2196,7 @@ impl Parser<'_> {
                 for (index, element) in elements.into_iter().enumerate() {
                     let read = if stepped {
                         Expr::Intrinsic {
-                            op: Intrinsic::IterStep,
+                            op: Intrinsic::IterAt(index),
                             args: vec![name_at(&holder, offset)],
                         }
                     } else {
@@ -2393,6 +2412,15 @@ impl Parser<'_> {
         let mut source = Source::of(&value);
         source.iterate = IterKind::Value;
         source.declares = false;
+        // `[a, b] = [b, a]`: an iterator nobody else sees.
+        source.fresh = matches!(
+            value,
+            Expr::Array(_)
+                | Expr::Intrinsic {
+                    op: Intrinsic::Spread(_),
+                    ..
+                }
+        );
         let holder = self.temp();
         let mut steps = Vec::new();
         self.destructure(pattern, name_at(&holder, 0), &source, 0, &mut steps)?;
@@ -2523,8 +2551,9 @@ impl Parser<'_> {
                 &list,
                 Expr::Intrinsic {
                     op: Intrinsic::Iterate {
-                        mode: IterMode::Take(None),
+                        mode: IterMode::Take,
                         kind: IterKind::Text,
+                        count: EVERY,
                         text,
                     },
                     args: vec![source],
