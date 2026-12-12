@@ -153,6 +153,12 @@ fn refusals() {
         // Groups of the same name V8 accepts but the standard forbids.
         "new RegExp('(?<a>x)(?:(?<b>y)|(?<a>z))')",
         "new RegExp('(?<a>(?<a>x)|y)')",
+        // Case equivalents V8 misses under `(?i:…)` in one-byte strings.
+        "new RegExp('(?i:ſ)', 'u')",
+        "new RegExp('(?i:\\u212a)', 'u')",
+        "new RegExp('(?i:Ÿ)')",
+        "new RegExp('(?i:[\\u0178])')",
+        "new RegExp('(?i:[^Μ])')",
         // Conversions that would run a getter of the script.
         "let re = new RegExp('a'); Object.defineProperty(re, 'source', {get() { return 'x'; }}); String(re)",
         // `%o` of a regular expression with properties.
@@ -224,4 +230,29 @@ fn limits() {
         Limits::default(),
     );
     assert_eq!(kind, ErrorKind::Limit, "{message}");
+}
+
+/// Compiling counts a step per unit of the pattern, and takes time in
+/// proportion to it: many classes under `i`, many groups of one name, many
+/// references to them.
+#[test]
+fn compile_limits() {
+    let limits = Limits {
+        max_steps: 200_000,
+        ..Limits::default()
+    };
+    let (kind, message) = kind_of("new RegExp('[a]'.repeat(100000), 'i')", limits);
+    assert_eq!(kind, ErrorKind::Limit, "{message}");
+    for source in [
+        "new RegExp('[a]'.repeat(20000), 'i').test('A'.repeat(20000))",
+        "new RegExp('(?<a>x)|'.repeat(5000) + '\\\\k<a>'.repeat(5000)).test('x')",
+        "new RegExp('(?:'.repeat(500) + '(?<a>x)|'.repeat(5000) + 'y' + ')'.repeat(500)).test('y')",
+        "new RegExp('(?<a>x)'.repeat(2) + '|z').source.length",
+    ] {
+        let result = run_three_ways(source, Limits::default());
+        assert!(
+            result.starts_with("ok\t") || result.starts_with("error\tUncaught\tSyntaxError"),
+            "{source}: {result}"
+        );
+    }
 }

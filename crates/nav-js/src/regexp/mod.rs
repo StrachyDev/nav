@@ -161,8 +161,8 @@ thread_local! {
 }
 
 /// The compiled form of `source` with `flags`, compiled once and kept for
-/// the next calls.
-pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<Rc<Regex>, Error> {
+/// the next calls, and whether it was compiled now.
+pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<(Rc<Regex>, bool), Error> {
     let found = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let position = cache.iter().position(|(other, other_flags, _)| {
@@ -174,7 +174,7 @@ pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<Rc<Regex>, Error
         Some(regex)
     });
     if let Some(regex) = found {
-        return Ok(regex);
+        return Ok((regex, false));
     }
     let regex = Rc::new(Regex::new(source, flags)?);
     CACHE.with(|cache| {
@@ -184,7 +184,7 @@ pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<Rc<Regex>, Error
         }
         cache.push((Arc::clone(source), flags, Rc::clone(&regex)));
     });
-    Ok(regex)
+    Ok((regex, true))
 }
 
 /// V8's `EscapeRegExpSource`: the `source` of a pattern, with `/` outside

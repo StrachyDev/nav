@@ -11,6 +11,7 @@
 //! beyond the minimum that matches the empty string fails. A lookbehind's
 //! body is compiled to match backwards, right to left.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::charset::{self, CharSet, MAX_POINT, MAX_UNIT};
@@ -152,7 +153,8 @@ pub(super) fn compile(
         next_slot: groups * 3,
         unicode,
         ignore_case,
-        group_names: &pattern.group_names,
+        groups_by_name: groups_by_name(&pattern.group_names),
+        lists: HashMap::new(),
     };
     compiler.node(&pattern.node, false)?;
     compiler.insts.push(Inst::Match);
@@ -175,7 +177,22 @@ struct Compiler<'a> {
     next_slot: usize,
     unicode: bool,
     ignore_case: bool,
-    group_names: &'a [Option<Arc<str>>],
+    /// The groups of each name, in order.
+    groups_by_name: HashMap<&'a str, Vec<u32>>,
+    /// The index in `references` of the list of each target already met, so
+    /// that the backreferences to a name share one.
+    lists: HashMap<Target, u32>,
+}
+
+/// The groups of each name, in order.
+fn groups_by_name(names: &[Option<Arc<str>>]) -> HashMap<&str, Vec<u32>> {
+    let mut map: HashMap<&str, Vec<u32>> = HashMap::new();
+    for (group, name) in names.iter().enumerate() {
+        if let Some(name) = name {
+            map.entry(&**name).or_default().push(index(group));
+        }
+    }
+    map
 }
 
 /// An index of the program, which fits 32 bits.
@@ -221,6 +238,12 @@ impl Compiler<'_> {
                 set
             }
             Node::Class { set, negate, fold } => {
+                if *fold && !self.ignore_case && !self.unicode && set.adds_latin1_through_wider() {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "a class whose case equivalents add Latin-1 characters under `(?i:…)` is not supported",
+                    ));
+                }
                 let set = if *fold {
                     set.case_closure(self.unicode)
                 } else {
@@ -298,19 +321,25 @@ impl Compiler<'_> {
                 }
             }
             Node::BackRef { target, fold } => {
-                let groups: Vec<u32> = match target {
-                    Target::Index(group) => vec![index(*group)],
-                    Target::Name(name) => self
-                        .group_names
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, other)| other.as_deref() == Some(&**name))
-                        .map(|(group, _)| index(group))
-                        .collect(),
+                let list = match self.lists.get(target) {
+                    Some(&list) => list,
+                    None => {
+                        let groups: Vec<u32> = match target {
+                            Target::Index(group) => vec![index(*group)],
+                            Target::Name(name) => self
+                                .groups_by_name
+                                .get(&**name)
+                                .cloned()
+                                .unwrap_or_default(),
+                        };
+                        let list = index(self.references.len());
+                        self.references.push(groups);
+                        self.lists.insert(target.clone(), list);
+                        list
+                    }
                 };
-                self.references.push(groups);
                 self.insts.push(Inst::BackRef {
-                    list: index(self.references.len() - 1),
+                    list,
                     fold: *fold,
                     backward,
                 });

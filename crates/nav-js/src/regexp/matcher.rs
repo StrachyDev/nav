@@ -279,10 +279,11 @@ impl Vm<'_, '_> {
         same.then_some(if backward { from } else { to })
     }
 
-    /// Runs the program from `start`: whether it matched.
+    /// Runs the program from `start`: whether it matched. Every slot is
+    /// unset when it starts: a failed attempt undoes all it wrote, so the
+    /// slots are not reset for each start position.
     fn attempt(&mut self, start: u32) -> Result<bool, Error> {
-        self.slots.fill(NONE);
-        self.stack.clear();
+        debug_assert!(self.stack.is_empty() && self.slots.iter().all(|&slot| slot == NONE));
         let program = self.program;
         let input = self.input;
         let length = u32::try_from(input.len()).unwrap_or(u32::MAX);
@@ -357,7 +358,9 @@ impl Vm<'_, '_> {
                     fold,
                     backward,
                 } => {
-                    let found = program.references[list as usize]
+                    let groups = &program.references[list as usize];
+                    self.tick(groups.len())?;
+                    let found = groups
                         .iter()
                         .find(|&&group| self.slots[group as usize * 2] != NONE);
                     match found {

@@ -135,7 +135,7 @@ const program = () => {
   if (!f.includes("i") && /\(\?i/.test(pattern) && /[ſ\u212a\u1e9e]|\\u017f|\\u212a/.test(pattern)) return null;
   return `let re = new RegExp(${JSON.stringify(pattern)}, ${JSON.stringify(f)});
 let esc = (s) => s.replace(new RegExp("[^ -~]", "gu"), (c) => "\\\\u{" + c.codePointAt(0).toString(16) + "}");
-let show = (m) => m === null ? "null" : m.index + ":" + m.map((x) => x === undefined ? "~" : x).join("|") + (m.groups === undefined ? "" : "#" + JSON.stringify(m.groups));
+let show = (m) => m === null ? "null" : m.index + ":" + m.map((x) => x === undefined ? "~" : x).join("|") + (m.groups === undefined ? "" : "#" + JSON.stringify(m.groups)) + (m.indices === undefined ? "" : "%" + JSON.stringify(m.indices) + JSON.stringify(m.indices.groups));
 let inputs = ${JSON.stringify(inputs)};
 let out = [];
 for (let k = 0; k < inputs.length; k++) {
@@ -143,7 +143,7 @@ for (let k = 0; k < inputs.length; k++) {
   re.lastIndex = 0;
   out.push(show(re.exec(s)) + "@" + re.lastIndex);
   re.lastIndex = 0;
-  out.push(s.replace(re, "<$&|$1|$\`>"));
+  out.push(s.replace(re, "<$&|$1|$\`|$<x>|$<q>>"));
   out.push(s.replace(re, (m) => "{" + m + "}"));
   out.push(s.split(re).map((x) => x === undefined ? "~" : x).join("|"));
   out.push(String(s.match(re)) + "@" + re.lastIndex + "@" + s.search(re));

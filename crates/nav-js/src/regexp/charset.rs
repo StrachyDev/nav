@@ -106,19 +106,35 @@ impl CharSet {
     }
 
     /// The set with every character that has the canonical form of one of
-    /// its characters.
+    /// its characters. Only the characters of the set that have a case are
+    /// visited, so that a small set closes in a few steps.
     pub(super) fn case_closure(&self, unicode: bool) -> CharSet {
         let table = CaseTable::get(unicode);
         let mut closed = self.clone();
-        for class in table.classes {
-            if class.iter().any(|&c| self.contains(c)) {
-                for &c in *class {
-                    closed.push_range(c, c);
+        for &(first, last) in &self.ranges {
+            let start = table.index.partition_point(|&(c, _)| c < first);
+            for &(c, class) in &table.index[start..] {
+                if c > last {
+                    break;
+                }
+                for &member in table.classes[class as usize] {
+                    closed.push_range(member, member);
                 }
             }
         }
         closed.normalize();
         closed
+    }
+
+    /// Whether, without `u`, closing the set over case adds a Latin-1
+    /// character only through a character outside Latin-1 (`[Ÿ]` adds `ÿ`):
+    /// under `(?i:…)` without the `i` flag, V8 misses those in strings it
+    /// stores one byte per character.
+    pub(super) fn adds_latin1_through_wider(&self) -> bool {
+        LEGACY_CLASSES.iter().any(|class| {
+            class.iter().any(|&c| c > 0xff && self.contains(c))
+                && class.iter().any(|&c| c <= 0xff && !self.contains(c))
+        })
     }
 
     /// The single character of the set, if it has exactly one.

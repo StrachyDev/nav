@@ -10,6 +10,7 @@
 //! Like V8, it keeps the groups being parsed on a stack instead of
 //! recursing.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Flags;
@@ -36,7 +37,7 @@ pub(super) struct Modes {
 }
 
 /// What a backreference refers to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Target {
     Index(usize),
     /// Every group of that name: with duplicate names, the one that took
@@ -127,18 +128,14 @@ pub(super) fn parse(source: &str, flags: Flags) -> Result<Pattern, Error> {
         has_named_captures: false,
         scanned: false,
         group_names: vec![None],
-        group_paths: vec![Vec::new()],
+        names: HashMap::new(),
         named_references: Vec::new(),
-        next_disjunction: 1,
+        word_ignore_case: flags.ignore_case,
     };
     let node = parser.parse_disjunction()?;
     // The names of backreferences are checked once every group is known.
     for name in &parser.named_references {
-        if !parser
-            .group_names
-            .iter()
-            .any(|other| other.as_deref() == Some(&**name))
-        {
+        if !parser.names.contains_key(name) {
             return Err(parser.error("Invalid named capture referenced"));
         }
     }
@@ -177,8 +174,9 @@ struct State {
     /// V8's interval of capture groups that cannot take part in a match
     /// together with the current alternative, for duplicate names.
     interval: (usize, usize),
-    disjunction: usize,
-    alternative: usize,
+    /// The groups opened before the current alternative: those of the
+    /// earlier alternatives are after `capture_index` and up to this one.
+    alternative_start: usize,
 }
 
 impl State {
@@ -202,7 +200,7 @@ impl State {
         let terms = std::mem::take(&mut self.terms);
         self.alternatives.push(sequence(terms));
         self.pending_empty = false;
-        self.alternative += 1;
+        self.alternative_start = captures_started;
         if self.interval.1 != 0 {
             self.interval.1 = captures_started;
         } else {
@@ -270,12 +268,14 @@ struct Parser<'a> {
     has_named_captures: bool,
     scanned: bool,
     group_names: Vec<Option<Arc<str>>>,
-    /// For each capture group, the disjunctions around it and the
-    /// alternative it is in, to tell whether two groups of the same name
-    /// could both take part in a match.
-    group_paths: Vec<Vec<(usize, usize)>>,
+    /// The indices of the groups of each name.
+    names: HashMap<Arc<str>, BTreeSet<usize>>,
     named_references: Vec<Arc<str>>,
-    next_disjunction: usize,
+    /// The `i` of the group opened last, which V8 builds `\w` and `\W`
+    /// with (`ſ` and the Kelvin sign with `u`): it does not restore its own
+    /// when a group closes, so after `(?i:…)` closes it stays until the
+    /// next group opens. Whether they then fold is the group's own `i`.
+    word_ignore_case: bool,
 }
 
 fn is_hex(c: u32) -> Option<u32> {
@@ -356,8 +356,7 @@ impl Parser<'_> {
             pending_empty: false,
             modes,
             interval: (0, 0),
-            disjunction: 0,
-            alternative: 0,
+            alternative_start: 0,
         }];
         loop {
             let Some(state) = stack.last_mut() else {
@@ -746,13 +745,11 @@ impl Parser<'_> {
             }
             self.captures_started += 1;
             self.group_names.push(None);
-            self.group_paths.push(Vec::new());
             if named {
                 kind = GroupKind::Capture(Some(self.parse_capture_group_name()?));
             }
         }
-        let disjunction = self.next_disjunction;
-        self.next_disjunction += 1;
+        self.word_ignore_case = modes.ignore_case;
         Ok(State {
             kind,
             capture_index: self.captures_started,
@@ -763,8 +760,7 @@ impl Parser<'_> {
             pending_empty: false,
             modes,
             interval: parent.interval,
-            disjunction,
-            alternative: 0,
+            alternative_start: self.captures_started,
         })
     }
 
@@ -830,19 +826,36 @@ impl Parser<'_> {
         name: Arc<str>,
         interval: (usize, usize),
     ) -> Result<(), Error> {
-        let path: Vec<(usize, usize)> = stack
-            .iter()
-            .map(|state| (state.disjunction, state.alternative))
-            .collect();
         let mut both = false;
-        for (other, other_name) in self.group_names.iter().enumerate() {
-            if other_name.as_deref() != Some(&*name) {
-                continue;
-            }
-            if other < interval.0 || other > interval.1 {
+        if let Some(earlier) = self.names.get(&name) {
+            // V8 checks every earlier group of the name against the interval.
+            let lowest = earlier.first().copied().unwrap_or(0);
+            let highest = earlier.last().copied().unwrap_or(0);
+            if lowest < interval.0 || highest > interval.1 {
                 return Err(self.error("Duplicate capture group name"));
             }
-            both |= may_both_participate(&path, &self.group_paths[other]);
+            // The standard forbids two groups of a name that could both
+            // take part in a match: each earlier one must be in an earlier
+            // alternative of a disjunction around this one. Capture groups
+            // are numbered in order, so those alternatives hold the groups
+            // from just after the disjunction's start to its current
+            // alternative's: the earlier groups must avoid the gaps.
+            let mut gap_start = 0;
+            for state in stack {
+                if state.alternative_start > state.capture_index {
+                    if state.capture_index >= gap_start
+                        && earlier
+                            .range(gap_start..=state.capture_index)
+                            .next()
+                            .is_some()
+                    {
+                        both = true;
+                        break;
+                    }
+                    gap_start = state.alternative_start + 1;
+                }
+            }
+            both |= earlier.range(gap_start..).next().is_some();
         }
         if both {
             // V8 accepts a few patterns where both groups could take part
@@ -853,8 +866,11 @@ impl Parser<'_> {
                 "groups of the same name that can both match are not supported",
             ));
         }
+        self.names
+            .entry(Arc::clone(&name))
+            .or_default()
+            .insert(index);
         self.group_names[index] = Some(name);
-        self.group_paths[index] = path;
         Ok(())
     }
 
@@ -927,6 +943,7 @@ impl Parser<'_> {
         let next = self.next();
         let fold = modes.ignore_case;
         let unicode_fold = self.unicode && modes.ignore_case;
+        let word_fold = self.unicode && self.word_ignore_case;
         let Some(state) = stack.last_mut() else {
             return Err(Error::new(ErrorKind::Internal, "a pattern lost its state"));
         };
@@ -984,7 +1001,7 @@ impl Parser<'_> {
             }
             c if is_class_escape(c) => {
                 self.advance_by(2);
-                let set = self.class_escape(c, unicode_fold);
+                let set = self.class_escape(c, word_fold);
                 state.add_term(
                     Node::Class {
                         set,
@@ -1280,7 +1297,7 @@ impl Parser<'_> {
         if negate {
             self.advance();
         }
-        let unicode_fold = self.unicode && modes.ignore_case;
+        let unicode_fold = self.unicode && self.word_ignore_case;
         let mut set = CharSet::new();
         let add = |set: &mut CharSet, atom: &ClassAtom| match atom {
             ClassAtom::Char(c) => set.push_range(*c, *c),
@@ -1334,19 +1351,4 @@ impl Parser<'_> {
 
 fn is_class_escape(c: u32) -> bool {
     char::from_u32(c).is_some_and(|ch| "dDsSwW".contains(ch))
-}
-
-/// Whether two groups, given the disjunctions around each and their
-/// alternative there, could both take part in one match: unless some
-/// disjunction around both has them in different alternatives.
-fn may_both_participate(first: &[(usize, usize)], second: &[(usize, usize)]) -> bool {
-    for (a, b) in first.iter().zip(second) {
-        if a.0 != b.0 {
-            return true;
-        }
-        if a.1 != b.1 {
-            return false;
-        }
-    }
-    true
 }

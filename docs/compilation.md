@@ -1173,7 +1173,11 @@ dans `src/regexp/` :
   (`Invalid regular expression: /(/: Unterminated group`). Il comprend les
   modificateurs `(?i:…)`, `(?-s:…)` et les groupes nommés en double dans des
   alternatives différentes, avec la règle exacte de V8 pour les accepter.
-  Comme V8, il garde les groupes en cours sur une pile au lieu de récurser ;
+  Comme V8, il garde les groupes en cours sur une pile au lieu de récurser.
+  Il reproduit aussi un écart de V8 : V8 ne restaure pas ses drapeaux quand
+  un groupe se ferme, si bien qu'avec `u`, `\w` et `\W` sont construits avec
+  le `i` du dernier groupe ouvert (`(?i:)\w` accepte `ſ`) ; le repli sur la
+  casse reste celui du groupe ;
 - `compile.rs` produit les instructions d'un automate à retour arrière. Un
   quantificateur devient une boucle à compteur, jamais des copies de son
   corps (`a{1000000}` reste petit), qui suit le `RepeatMatcher` de la norme :
@@ -1199,10 +1203,14 @@ dans `src/regexp/` :
   `\b` avec `u` et `i` comptent `ſ` et le signe kelvin, comme la norme ;
 - le coût est compté : chaque instruction et chaque retour arrière comptent
   dans la limite de pas (huit instructions pour un pas), si bien qu'un motif
-  exponentiel (`(a+)+b`) finit sur une `Limit` au lieu de bloquer. La pile de
-  retour arrière est bornée à 4 M cadres et l'imbrication des groupes à
-  1 000 niveaux, au-delà desquels c'est aussi une `Limit` (V8 lève alors une
-  `RangeError` ou `Stack overflow`, à d'autres seuils).
+  exponentiel (`(a+)+b`) finit sur une `Limit` au lieu de bloquer. Compiler
+  un motif compte un pas par unité, et prend un temps en proportion : la
+  fermeture d'une classe ne visite que ses caractères ayant une casse, les
+  groupes de même nom se vérifient par intervalles d'indices, les
+  références à un nom partagent une liste. La pile de retour arrière est
+  bornée à 4 M cadres et l'imbrication des groupes à 1 000 niveaux, au-delà
+  desquels c'est aussi une `Limit` (V8 lève alors une `RangeError` ou
+  `Stack overflow`, à d'autres seuils).
 
 Côté JavaScript (`src/builtins/regexp.rs`) :
 
@@ -1258,9 +1266,11 @@ Refusé plutôt qu'approché :
 - deux comportements de V8 qui s'écartent de la norme : des groupes de même
   nom qui peuvent participer ensemble au même résultat, que V8 accepte dans
   quelques cas ; et, avec `i` venu seulement d'un modificateur, un caractère
-  hors Latin-1 ayant des équivalents Latin-1 (`(?i:ſ)`), que V8 ne fait pas
-  correspondre à `s` quand la chaîne est stockée sur un octet par caractère,
-  une représentation interne qu'aucun script ne voit ;
+  hors Latin-1 ayant des équivalents Latin-1 (`(?i:ſ)`), ou sans `u` une
+  classe qui n'atteint un caractère Latin-1 que par un tel caractère
+  (`(?i:[Ÿ])` et `ÿ`) : V8 ne les fait pas correspondre quand la chaîne est
+  stockée sur un octet par caractère, une représentation interne qu'aucun
+  script ne voit ;
 - convertir en chaîne une expression dont `source` ou `flags` est un
   accesseur du script, poser `lastIndex` sur `RegExp.prototype` (les
   prototypes intégrés ne se modifient pas), `%o` d'une expression ayant des
@@ -1272,7 +1282,7 @@ million de caractères ; le moteur l'accepte.
 
 Vérification :
 
-- 733 cas calculés par Node.js (`tests/data/gen-regexp.js`), chacun dans un
+- 753 cas calculés par Node.js (`tests/data/gen-regexp.js`), chacun dans un
   contexte neuf : chaque message d'erreur de syntaxe de V8, l'annexe B, les
   quantificateurs et la remise à zéro des groupes, les lookarounds et
   références arrière dans les deux sens, la casse dans les deux modes, les
@@ -1281,19 +1291,27 @@ Vérification :
 - 400 programmes aléatoires dans les tests (`gen-regexp-programs.js`) :
   motifs tirés sur un petit alphabet choisi pour la casse (`s S ſ k K K ß ẞ`,
   un caractère astral, des fins de ligne), drapeaux et chaînes au hasard,
-  passés à `exec`, `replace`, `split`, `match` et `search` ; et 20 000 de
-  plus hors du dépôt avec `nav-js batch` : 20 000 identiques, erreurs de
-  syntaxe comprises. Une première série de 5 000 avait trouvé six écarts de
-  trois sortes : un groupe non capturant autour d'un lookaround se quantifie
-  chez V8 (corrigé), et les deux comportements de V8 refusés plus haut, que
-  le générateur écarte désormais ;
+  passés à `exec`, `replace`, `split`, `match` et `search`, résultats
+  `indices` et `$<nom>` compris ; et 60 000 de plus hors du dépôt avec
+  `nav-js batch`, sur trois graines : 60 000 identiques, erreurs de syntaxe
+  comprises. Les séries précédentes avaient trouvé quatre sortes d'écarts :
+  un groupe non capturant autour d'un lookaround se quantifie chez V8, les
+  drapeaux que V8 ne restaure pas (tous deux corrigés), et les deux
+  comportements de V8 refusés plus haut, que le générateur écarte. 10 000
+  programmes ciblés de plus mêlent modificateurs, `\w`, `\W`, `\b` et
+  classes : tous identiques ;
+- les classes de casse vérifiées aussi sur des chaînes stockées sur un
+  octet, où V8 se comporte autrement : c'est ce qui a montré le cas des
+  classes sous `(?i:…)` refusé plus haut ;
 - mémoire : expressions, résultats et objets `groups` pris dans des cycles,
   gardés par des fonctions de remplacement, puis une erreur de syntaxe, la
   limite de pas au milieu d'un retour arrière ou un refus : aucun objet
   vivant à la fin ;
 - limites, en debug : neuf motifs exponentiels finissent sur la limite de
   pas, 5 000 groupes imbriqués sur la limite d'imbrication, 900 niveaux
-  passent, `^a*$` sur un million de caractères n'empile rien.
+  passent, `^a*$` sur un million de caractères n'empile rien ; la
+  compilation de 100 000 classes sous `i` atteint la limite de pas, et
+  5 000 groupes d'un même nom, avec 5 000 références, compilent vite.
 
 Mesures release, médiane de 7 exécutions, binaires d'avant et d'après
 alternés trois fois : les onze charges existantes ne bougent pas au-delà du

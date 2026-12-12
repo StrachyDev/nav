@@ -356,6 +356,16 @@ fn create(source: Arc<str>, flags: Flags) -> Result<JsValue, Error> {
     Ok(JsValue::Object(object))
 }
 
+/// The compiled form of `source` with `flags`: compiling costs a step per
+/// unit of the pattern.
+fn compiled(cx: &mut Args<'_>, source: &Arc<str>, flags: Flags) -> Result<Rc<Regex>, Error> {
+    let (regex, fresh) = regexp::cached(source, flags)?;
+    if fresh {
+        cx.charge(source.len().saturating_mul(super::WORK_PER_STEP))?;
+    }
+    Ok(regex)
+}
+
 /// A new `RegExp` object for a literal `/pattern/flags`, which the parser
 /// checked with [`Regex::new`]: each evaluation of a literal makes one.
 pub(super) fn literal(pattern: &str, flags: Flags) -> Result<JsValue, Error> {
@@ -381,8 +391,7 @@ fn initialize(cx: &mut Args<'_>, pattern: &JsValue, flags: &JsValue) -> Result<J
             format!("SyntaxError: Invalid flags supplied to RegExp constructor '{flags_text}'"),
         ));
     };
-    cx.charge(pattern.len())?;
-    regexp::cached(&pattern, flags)?;
+    compiled(cx, &pattern, flags)?;
     create(Arc::from(regexp::escape_source(&pattern)), flags)
 }
 
@@ -615,7 +624,7 @@ fn builtin_exec(cx: &mut Args<'_>, rx: &JsValue, input: &[u16]) -> Result<Option
     let Some((_, source, flags)) = as_regexp(rx) else {
         return Err(incompatible("exec", rx)?);
     };
-    let regex = regexp::cached(&source, flags)?;
+    let regex = compiled(cx, &source, flags)?;
     let mut last_index = to_length(&get_last_index(cx, rx)?)?;
     let keeps = flags.global || flags.sticky;
     if !keeps {
@@ -1180,7 +1189,7 @@ fn symbol_split(
             format!("SyntaxError: Invalid flags supplied to RegExp constructor '{new_flags}'"),
         ));
     };
-    let splitter = regexp::cached(&source, splitter_flags)?;
+    let splitter = compiled(cx, &source, splitter_flags)?;
     let limit = to_limit(limit)?;
     let mut parts: Vec<JsValue> = Vec::new();
     if limit == 0 {
