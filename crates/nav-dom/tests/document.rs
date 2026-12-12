@@ -467,3 +467,71 @@ fn tree_errors_can_be_displayed() {
         "the target node is not an element"
     );
 }
+
+#[test]
+fn sets_and_removes_attributes() {
+    let mut document = Document::new();
+    let element = document.create_element("div", [Attribute::new("id", "a")]);
+    document.set_attribute(element, "id", "b").expect("set");
+    document
+        .set_attribute(element, "class", "c")
+        .expect("added");
+    let NodeData::Element(data) = document.node(element).expect("node").data() else {
+        panic!("an element");
+    };
+    let names: Vec<_> = data
+        .attributes()
+        .iter()
+        .map(|attribute| (attribute.name(), attribute.value()))
+        .collect();
+    assert_eq!(names, [("id", "b"), ("class", "c")]);
+    assert_eq!(document.remove_attribute(element, "id"), Ok(true));
+    assert_eq!(document.remove_attribute(element, "id"), Ok(false));
+    let text = document.create_text("t");
+    assert_eq!(
+        document.set_attribute(text, "id", "x"),
+        Err(TreeError::NotElement)
+    );
+}
+
+#[test]
+fn changes_character_data() {
+    let mut document = Document::new();
+    let text = document.create_text("old");
+    let comment = document.create_comment("old");
+    document.set_character_data(text, "new").expect("text");
+    document
+        .set_character_data(comment, "new")
+        .expect("comment");
+    assert_eq!(
+        document.node(text).expect("node").data(),
+        &NodeData::Text("new".into())
+    );
+    let element = document.create_element("p", []);
+    assert_eq!(
+        document.set_character_data(element, "x"),
+        Err(TreeError::NotCharacterData)
+    );
+}
+
+#[test]
+fn serializes_children_as_html() {
+    let mut document = Document::new();
+    let root = document.root();
+    let div = document.create_element("div", [Attribute::new("title", "a\"b<c>&\u{a0}")]);
+    document.append_child(root, div).expect("append");
+    let text = document.create_text("1 < 2 & 3 > 0\u{a0}");
+    document.append_child(div, text).expect("append");
+    let br = document.create_element("br", []);
+    document.append_child(div, br).expect("append");
+    let script = document.create_element("script", []);
+    document.append_child(div, script).expect("append");
+    let code = document.create_text("if (a < b && c) {}");
+    document.append_child(script, code).expect("append");
+    let comment = document.create_comment(" note ");
+    document.append_child(div, comment).expect("append");
+    assert_eq!(
+        nav_dom::serialize_children(&document, root),
+        "<div title=\"a&quot;b&lt;c&gt;&amp;&nbsp;\">1 &lt; 2 &amp; 3 &gt; 0&nbsp;<br><script>if (a < b && c) {}</script><!-- note --></div>"
+    );
+}

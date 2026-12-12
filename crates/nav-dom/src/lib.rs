@@ -10,9 +10,11 @@
 
 mod document;
 mod node;
+mod serialize;
 
 pub use document::{Children, Document, TreeError};
 pub use node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
+pub use serialize::serialize_children;
 
 /// Namespace of HTML elements.
 pub const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";

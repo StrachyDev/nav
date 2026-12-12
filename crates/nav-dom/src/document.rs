@@ -227,6 +227,72 @@ impl Document {
         Ok(())
     }
 
+    /// Replaces the data of a text or comment node.
+    pub fn set_character_data(&mut self, node: NodeId, data: &str) -> Result<(), TreeError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(TreeError::UnknownNode)?;
+        match &mut node.data {
+            NodeData::Text(existing) | NodeData::Comment(existing) => {
+                *existing = Box::from(data);
+                Ok(())
+            }
+            _ => Err(TreeError::NotCharacterData),
+        }
+    }
+
+    /// Sets the attribute named `name` in no namespace: its value changes
+    /// in place, or it is added after the others.
+    pub fn set_attribute(
+        &mut self,
+        node: NodeId,
+        name: &str,
+        value: &str,
+    ) -> Result<(), TreeError> {
+        let element = self.element_mut(node)?;
+        if let Some(attribute) = element
+            .attributes
+            .iter_mut()
+            .find(|attribute| attribute.namespace.is_empty() && &*attribute.name == name)
+        {
+            attribute.value = Box::from(value);
+            return Ok(());
+        }
+        let mut attributes = std::mem::take(&mut element.attributes).into_vec();
+        attributes.push(Attribute::new(name, value));
+        element.attributes = attributes.into_boxed_slice();
+        Ok(())
+    }
+
+    /// Removes the attribute named `name` in no namespace; returns whether
+    /// there was one.
+    pub fn remove_attribute(&mut self, node: NodeId, name: &str) -> Result<bool, TreeError> {
+        let element = self.element_mut(node)?;
+        let Some(place) = element
+            .attributes
+            .iter()
+            .position(|attribute| attribute.namespace.is_empty() && &*attribute.name == name)
+        else {
+            return Ok(false);
+        };
+        let mut attributes = std::mem::take(&mut element.attributes).into_vec();
+        attributes.remove(place);
+        element.attributes = attributes.into_boxed_slice();
+        Ok(true)
+    }
+
+    fn element_mut(&mut self, node: NodeId) -> Result<&mut Element, TreeError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(TreeError::UnknownNode)?;
+        match &mut node.data {
+            NodeData::Element(element) => Ok(element),
+            _ => Err(TreeError::NotElement),
+        }
+    }
+
     /// Adds attributes whose names are not already present on an element.
     pub fn add_attributes_if_missing(
         &mut self,
@@ -324,6 +390,8 @@ pub enum TreeError {
     NotTextNode,
     /// The target node is not an element.
     NotElement,
+    /// The target node is neither a text node nor a comment.
+    NotCharacterData,
 }
 
 impl fmt::Display for TreeError {
@@ -335,6 +403,7 @@ impl fmt::Display for TreeError {
             Self::WouldCreateCycle => "moving this node would create a cycle",
             Self::NotTextNode => "the target node is not a text node",
             Self::NotElement => "the target node is not an element",
+            Self::NotCharacterData => "the target node is neither a text node nor a comment",
         };
         formatter.write_str(message)
     }
