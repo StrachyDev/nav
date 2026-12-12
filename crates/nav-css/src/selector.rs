@@ -76,7 +76,75 @@ pub(crate) enum SelectorKey<'a> {
     Universal,
 }
 
+/// A selector list as the DOM takes it, for `querySelector`, `matches`
+/// and `closest`.
+///
+/// The engine's selectors cover what its stylesheets need: a pseudo-class
+/// or pseudo-element it does not know is parsed as never matching, which
+/// keeps a stylesheet usable but would make a query answer wrongly. Such a
+/// list is refused instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectorList(Vec<Selector>);
+
+/// Why [`SelectorList::parse`] refused a selector list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectorError {
+    /// The text does not parse as the engine's selectors, or uses a
+    /// pseudo-class the engine does not match: the list may be valid CSS,
+    /// so the DOM cannot report a syntax error for it.
+    Unsupported,
+}
+
+impl SelectorList {
+    /// Parses a comma-separated selector list.
+    pub fn parse(text: &str) -> Result<Self, SelectorError> {
+        let mut parser = Parser::new(text);
+        let list = parser
+            .parse_entirely(Selector::parse_list)
+            .map_err(|_| SelectorError::Unsupported)?;
+        if list.iter().all(Selector::is_exact) {
+            Ok(Self(list))
+        } else {
+            Err(SelectorError::Unsupported)
+        }
+    }
+
+    /// Whether `node`, an element, matches one of the selectors.
+    pub fn matches(&self, document: &Document, node: NodeId) -> bool {
+        self.0
+            .iter()
+            .any(|selector| selector.matches(document, node))
+    }
+}
+
+impl CompoundSelector {
+    fn is_exact(&self) -> bool {
+        self.pseudo_classes.iter().all(PseudoClass::is_exact)
+    }
+}
+
+impl PseudoClass {
+    /// Whether it matches as CSS says rather than never.
+    fn is_exact(&self) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Not(inner) => inner.is_exact(),
+            Self::Is(selectors) | Self::Where(selectors) => {
+                selectors.iter().all(Selector::is_exact)
+            }
+            Self::Has(selectors) => selectors
+                .iter()
+                .all(|relative| relative.selector.is_exact()),
+            _ => true,
+        }
+    }
+}
+
 impl Selector {
+    fn is_exact(&self) -> bool {
+        self.compounds.iter().all(CompoundSelector::is_exact)
+    }
+
     /// Parses a comma-separated selector list.
     pub(crate) fn parse_list(input: &mut Parser<'_>) -> Result<Vec<Self>, ParseError<()>> {
         input.parse_comma_separated(|input| Self::parse(input))
