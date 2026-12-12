@@ -1978,17 +1978,21 @@ Conception :
   `return`. Le moteur fait donc avancer les itérateurs directement, sans
   objet `{ value, done }`, et les fermer ne fait rien ;
 - déstructuration d'un tableau, selon ce qui peut se passer entre deux pas.
-  Des noms déclarés sans valeur par défaut ne font tourner aucun code : le
-  motif prend d'abord ce qu'il lui faut (un tableau tel quel, sinon autant
-  de valeurs que d'éléments, trous compris, et tout pour un reste), puis lit
-  par indice, comme avant. Une affectation à des noms ne fait tourner aucun
-  code mais peut lever (constante, zone morte) : elle prend d'un coup un
-  tableau neuf (`[a, b] = [b, a]`), mais fait avancer un itérateur du
-  script élément par élément (`IterAt`), qui ne doit pas avoir avancé
-  au-delà de l'élément qui a levé. Tout autre motif (valeurs par défaut,
-  motifs imbriqués, cibles de propriétés) avance élément par élément, même
-  sur un tableau, dont l'itérateur reste fini une fois la longueur
-  atteinte.
+  Des noms déclarés, sans valeur par défaut ou avec une valeur littérale, ne
+  font tourner aucun code, et ce que fait le dernier élément (ou le reste)
+  vient après le dernier pas : le motif prend alors d'abord ce qu'il lui
+  faut (un tableau tel quel, sinon autant de valeurs que d'éléments, trous
+  compris, et tout pour un reste), puis lit par indice, comme avant
+  (`const [k, {v}]`, `const [x = 0, y = 0]`). Un tableau littéral neuf, que
+  rien d'autre n'atteint, est toujours lu ainsi. Une affectation à des noms
+  ne fait tourner aucun code mais peut lever (constante, zone morte) : elle
+  fait avancer un itérateur du script élément par élément (`IterAt`), qui
+  ne doit pas avoir avancé au-delà de l'élément qui a levé. Tout autre
+  motif (valeur par défaut calculée, motif imbriqué ou cible de propriété
+  avant le dernier élément) avance élément par élément, même sur un
+  tableau, dont l'itérateur reste fini une fois la longueur atteinte. Une
+  fois le motif fini, la variable cachée lâche l'itérateur, qui rend son
+  curseur sans attendre la fin de la fonction.
 
 Refusé plutôt qu'approché :
 
@@ -2039,21 +2043,22 @@ Défauts trouvés en route, présents avant, corrigés :
 
 Vérification :
 
-- 285 cas calculés par Node.js (`tests/data/gen-iterators.js`), chacun dans
+- 298 cas calculés par Node.js (`tests/data/gen-iterators.js`), chacun dans
   un royaume neuf dont la file de microtâches est vidée (le banc de
   `gen-async.js`) : `next` de chaque genre ; la collection qui change sous
   l'itérateur (ajout, suppression devant et derrière, suppression puis
   remise, `clear`, compactage à 40, 50 et 60 entrées, plusieurs
   itérateurs, dont un abandonné dont la poignée est reprise) ; état partagé
   entre `for…of`, `next`, étalement et déstructuration, affectation qui lève
-  à mi-chemin comprise ; fin définitive ; 38 receveurs incompatibles et
-  14 descriptions de valeurs dans les messages ;
-  étiquettes, prototypes et noms propres ; consommateurs (`Array.from` dont
-  la fonction fait avancer l'itérateur, `new Map`, `Object.fromEntries`,
-  combinateurs de promesses) ; itérateurs de tableaux qui grandissent ou
-  rétrécissent ; `matchAll` (global, collant, correspondances vides avec et
-  sans `u`, groupes nommés, `d`, chaîne, `null`, `flags` et `constructor`
-  du script, `exec` redéfini sur l'original) ; 23 `console.log` ;
+  à mi-chemin et code du dernier élément compris ; fin définitive ;
+  38 receveurs incompatibles et 14 descriptions de valeurs dans les
+  messages ; étiquettes, prototypes et noms propres ; consommateurs
+  (`Array.from` dont la fonction fait avancer l'itérateur, `new Map`,
+  `Object.fromEntries`, combinateurs de promesses) ; itérateurs de tableaux
+  qui grandissent ou rétrécissent ; `matchAll` (global, collant,
+  correspondances vides avec et sans `u`, groupes nommés, `d`, chaîne,
+  `null`, `flags` et `constructor` du script, `exec` redéfini sur
+  l'original) ; 23 `console.log` ;
 - 300 programmes aléatoires dans les tests
   (`tests/data/gen-iterator-programs.js`) : itérateurs des trois collections
   avancés par `next`, parcourus par des boucles qui sortent tôt, étalés,
@@ -2072,30 +2077,34 @@ Vérification :
   premier cas.
 
 Mesures release, médiane de 7 exécutions, binaires d'avant et d'après
-alternés trois fois : les treize charges ne bougent pas au-delà du bruit,
-de −2 % à +3 % (`fib` natif 426 à 428 µs avant, 424 à 432 µs après ;
-`numeric-loop` de référence 79,4 à 80,1 ms contre 78,9 à 80,6 ms ;
-`union-loop` typé 69,9 à 70,9 ms contre 71,6 à 72,6 ms). Un premier binaire
-rendait l'interprète de référence 5 à 11 % plus lent sur des boucles
-arithmétiques qui ne touchent à rien de ce qui a changé, et l'interprète
-typé 5 % sur `fib` : les tailles des nœuds (`Expr` 88 octets, `Class` 2,
-`JsValue` 24) n'avaient pas bougé, un module témoin de même taille ajouté
-à l'ancien binaire ne décalait `numeric-loop` que de 2 %, et compilés en
-une seule unité de code les deux binaires faisaient `numeric-loop` dans le
-même temps. Le code ajouté avait redistribué les modules entre les unités
-de compilation, et les conversions de `value.rs` et `convert.rs` que les
-interprètes appellent à chaque comparaison (`compare`, `to_primitive`,
-`to_number`, `to_boolean`, `strict_equals`) ne s'y mettaient plus en
-ligne. Elles sont maintenant `#[inline]`, ce qui ne dépend plus du
-découpage. Deux charges écrites pour l'occasion, qui ne passent que par ce
-que les deux binaires savent faire : `for…of` sur un tableau de 20 000
-éléments, une map de 5 000 entrées déstructurées et un set, étalements et
-reste, cinq fois (référence 106,9 à 108,0 ms contre 110,7 à 112,5 ms, typé
-122,1 à 123,0 contre 123,7 à 125,6 ms) ; et 100 000 échanges
-`[x, y] = [y, x]` (71 contre 73 ms en référence, 76 ms typé des deux
-côtés). Une affectation déstructurante qui avançait un itérateur à chaque
-élément faisait passer ces échanges à 114 ms : c'est ce qui fait prendre
-d'un coup un tableau neuf.
+alternés trois fois : les treize charges ne bougent pas au-delà du bruit
+(`fib` natif 429 à 445 µs avant, 426 à 442 µs après ; `fib` de référence
+48,4 à 49,3 ms contre 49,2 à 50,6 ms ; `collections` 61,1 à 61,6 ms contre
+58,9 à 59,9 ms). Un premier binaire rendait l'interprète de référence 5 à
+11 % plus lent sur des boucles arithmétiques qui ne touchent à rien de ce
+qui a changé, et l'interprète typé 5 % sur `fib` : les tailles des nœuds
+(`Expr` 88 octets, `Class` 2, `JsValue` 24) n'avaient pas bougé, un module
+témoin de même taille ajouté à l'ancien binaire ne décalait
+`numeric-loop` que de 2 %, et compilés en une seule unité de code les deux
+binaires faisaient `numeric-loop` dans le même temps. Le code ajouté avait
+redistribué les modules entre les unités de compilation, et les
+conversions de `value.rs` et `convert.rs` que les interprètes appellent à
+chaque comparaison (`compare`, `to_primitive`, `to_number`, `to_boolean`,
+`strict_equals`) ne s'y mettaient plus en ligne. Elles sont maintenant
+`#[inline]`, ce qui ne dépend plus du découpage.
+
+Cinq charges écrites pour l'occasion, qui ne passent que par ce que les
+deux binaires savent faire, restent dans le bruit : `for…of` sur un
+tableau de 20 000 éléments, une map de 5 000 entrées déstructurées et un
+set, étalements et reste (référence 109,5 à 111,7 ms contre 112,3 à
+114,1 ms, typé 123 à 127 ms des deux côtés) ; 100 000 échanges
+`[x, y] = [y, x]` (71 à 74 ms) ; `for (const [k, {v}] of pairs)` et
+`const [a = 0, b] = pair` sur 20 000 paires (165 à 187 ms) ;
+`const [a = 0, b]` seul (80 à 86 ms) ; `const [{v}, b] = [o, i]` (148 à
+172 ms). Avant que la déstructuration ne prenne d'un coup ce qu'elle peut
+prendre (dernier élément, valeurs par défaut littérales, tableau neuf),
+avancer élément par élément coûtait 60 à 75 % sur ces trois dernières et
+faisait passer les échanges de 72 à 114 ms.
 
 ## 6. Invariants
 
@@ -2143,7 +2152,7 @@ d'un coup un tableau neuf.
 | 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | — | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
-| 2026-12-12 | — | M6p | Objets itérateurs, `matchAll` (travail d'un agent) | 285 cas et 12 300 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | — | M6p | Objets itérateurs, `matchAll` (travail d'un agent) | 298 cas et 12 300 programmes aléatoires identiques à Node.js |
 
 ## 8. Questions ouvertes
 
