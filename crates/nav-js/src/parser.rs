@@ -937,7 +937,10 @@ impl Parser<'_> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Script { functions })
+        Ok(Script {
+            functions,
+            realm: Vec::new(),
+        })
     }
 
     /// Reads the directive prologue at the start of a body, without

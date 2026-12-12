@@ -27,8 +27,8 @@
 use std::sync::Arc;
 
 use crate::ast::{
-    Capture, Class, Expr, FuncId, Function, FunctionKind, Home, Ident, Key, LocalId, NEW_TARGET,
-    SCRIPT, Script, Stmt, UnaryOp, Var,
+    Capture, Class, DeclarationKind, Expr, FuncId, Function, FunctionKind, Home, Ident, Intrinsic,
+    Key, LocalId, NEW_TARGET, RealmDeclaration, SCRIPT, Script, Stmt, UnaryOp, Var,
 };
 use crate::builtins::Global;
 use crate::parser::UNSUPPORTED_GLOBALS;
@@ -39,8 +39,32 @@ pub(crate) fn resolve(script: &mut Script, source: &str) -> Result<(), Error> {
         source,
         functions: &mut script.functions,
         stack: Vec::new(),
+        open: false,
+        realm: Vec::new(),
     };
     resolver.function(SCRIPT)
+}
+
+/// Resolves a script of a realm, whose other scripts may read and write
+/// its outermost declarations, and declare the names it does not: every
+/// outermost declaration lives in a cell the realm provides, functions
+/// reach them through captures, and an undeclared name is looked up in
+/// the realm when it runs. The declarations are listed in `script.realm`.
+pub(crate) fn resolve_open(script: &mut Script, source: &str) -> Result<(), Error> {
+    let mut resolver = Resolver {
+        source,
+        functions: &mut script.functions,
+        stack: Vec::new(),
+        open: true,
+        realm: Vec::new(),
+    };
+    resolver.function(SCRIPT)?;
+    let realm = std::mem::take(&mut resolver.realm);
+    for declaration in &realm {
+        script.functions[SCRIPT].captured[declaration.local] = true;
+    }
+    script.realm = realm;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +103,7 @@ enum Found {
     Var(Var),
     Function(FuncId),
     Global(Global),
-    /// Declared nowhere: reading it throws.
+    /// Declared nowhere: reading it throws, or, in a realm, looks it up.
     Unbound,
     /// A `let` or `const` read before its declaration ran.
     Uninitialized,
@@ -90,6 +114,8 @@ enum Assignable {
     Var(Var),
     Constant,
     Uninitialized,
+    /// A global of the realm the script does not declare.
+    Realm,
 }
 
 fn constant_assignment() -> Expr {
@@ -154,6 +180,10 @@ struct Resolver<'a> {
     source: &'a str,
     functions: &'a mut Vec<Function>,
     stack: Vec<Frame>,
+    /// Whether the script runs in a realm: see [`resolve_open`].
+    open: bool,
+    /// The declarations of the outermost scope, in a realm.
+    realm: Vec<RealmDeclaration>,
 }
 
 impl Resolver<'_> {
@@ -311,6 +341,10 @@ impl Resolver<'_> {
                 .stack
                 .last()
                 .is_some_and(|frame| frame.scopes.last().is_some_and(|scope| scope.outermost));
+        let realm = global && self.open;
+        if realm {
+            self.realm_declarations(&vars, &hoisted)?;
+        }
         let mut prologue = Vec::new();
         if !declared.is_empty() {
             prologue.push(Stmt::Enter {
@@ -318,7 +352,11 @@ impl Resolver<'_> {
                 global,
             });
         }
-        for (local, name, offset) in vars {
+        // The compiler's own names stay in the script.
+        for (local, name, offset) in vars
+            .into_iter()
+            .filter(|(_, name, _)| !realm || name.starts_with('%'))
+        {
             prologue.push(Stmt::Declare {
                 target: Ident {
                     name,
@@ -343,6 +381,57 @@ impl Resolver<'_> {
         }
         stmts.splice(0..0, prologue);
         Ok(())
+    }
+
+    /// Lists the declarations of the script's outermost scope, which the
+    /// realm makes global: the `var` and function declarations, and the
+    /// other bindings of the scope, lexical. Refuses a name the engine
+    /// provides as a global, which a declaration would shadow.
+    fn realm_declarations(
+        &mut self,
+        vars: &[(LocalId, Arc<str>, usize)],
+        hoisted: &[(LocalId, FuncId, usize)],
+    ) -> Result<(), Error> {
+        let mut declarations = Vec::new();
+        for binding in &self.scope()?.bindings {
+            let Target::Local(local) = binding.target else {
+                continue;
+            };
+            if binding.name.starts_with('%') {
+                continue;
+            }
+            let kind = if vars.iter().any(|(var, _, _)| *var == local) {
+                DeclarationKind::Var
+            } else if hoisted.iter().any(|(function, _, _)| *function == local) {
+                DeclarationKind::Function
+            } else if binding.constant {
+                DeclarationKind::Const
+            } else {
+                DeclarationKind::Let
+            };
+            declarations.push((Arc::clone(&binding.name), local, kind));
+        }
+        for (name, local, kind) in declarations {
+            if Global::from_name(&name).is_some() || UNSUPPORTED_GLOBALS.contains(&&*name) {
+                let offset = vars
+                    .iter()
+                    .find(|(var, _, _)| *var == local)
+                    .map_or(0, |(_, _, offset)| *offset);
+                return Err(self.error(
+                    ErrorKind::Unsupported,
+                    format!("declaring the global `{name}` of the engine is not supported yet"),
+                    offset,
+                ));
+            }
+            self.realm.push(RealmDeclaration { name, local, kind });
+        }
+        Ok(())
+    }
+
+    /// Whether the innermost function is strict.
+    fn strict(&mut self) -> Result<bool, Error> {
+        let func = self.frame()?.func;
+        Ok(self.function_mut(func)?.strict)
     }
 
     /// Resolves a list of statements in a scope of its own.
@@ -381,7 +470,7 @@ impl Resolver<'_> {
                 self.check_new_name(&name, *offset)?;
                 let frame_func = self.frame()?.func;
                 let outermost = self.scope()?.outermost;
-                let target = if frame_func == SCRIPT && outermost {
+                let target = if frame_func == SCRIPT && outermost && !self.open {
                     self.function_mut(*func)?.top_level = true;
                     Target::TopFunction(*func)
                 } else {
@@ -688,6 +777,10 @@ impl Resolver<'_> {
                     (Found::Var(var), _) => Expr::Var(var),
                     (Found::Function(func), _) => Expr::FunctionRef(func),
                     (Found::Global(global), _) => Expr::Global(global),
+                    (Found::Unbound, _) if self.open => Expr::Intrinsic {
+                        op: Intrinsic::RealmGet(Arc::clone(&ident.name)),
+                        args: Vec::new(),
+                    },
                     (Found::Unbound, _) => Expr::Unbound(Arc::clone(&ident.name)),
                     (Found::Uninitialized, _) => uninitialized(&ident.name),
                 };
@@ -699,8 +792,21 @@ impl Resolver<'_> {
                 operand,
             } if matches!(&**operand, Expr::Name(_)) => {
                 self.expr(operand)?;
-                if matches!(&**operand, Expr::Unbound(_)) {
-                    *expr = Expr::Literal(crate::value::Value::string("undefined"));
+                let replacement = match &**operand {
+                    Expr::Unbound(_) => {
+                        Some(Expr::Literal(crate::value::Value::string("undefined")))
+                    }
+                    Expr::Intrinsic {
+                        op: Intrinsic::RealmGet(name),
+                        ..
+                    } => Some(Expr::Intrinsic {
+                        op: Intrinsic::RealmTypeof(Arc::clone(name)),
+                        args: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                if let Some(replacement) = replacement {
+                    *expr = replacement;
                 }
                 Ok(())
             }
@@ -843,17 +949,56 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     Assignable::Uninitialized => uninitialized(&target.name),
+                    Assignable::Realm => {
+                        // `x op= v` reads `x` before it computes `v`.
+                        let name = Arc::clone(&target.name);
+                        let value = std::mem::replace(
+                            &mut **value,
+                            Expr::Literal(crate::value::Value::Undefined),
+                        );
+                        let value = match op {
+                            Some(op) => Expr::Binary {
+                                op: crate::ast::BinaryOp::Arith(*op),
+                                left: Box::new(Expr::Intrinsic {
+                                    op: Intrinsic::RealmGet(Arc::clone(&name)),
+                                    args: Vec::new(),
+                                }),
+                                right: Box::new(value),
+                            },
+                            None => value,
+                        };
+                        let strict = self.strict()?;
+                        *expr = Expr::Intrinsic {
+                            op: Intrinsic::RealmSet { name, strict },
+                            args: vec![value],
+                        };
+                        return Ok(());
+                    }
                 };
                 let value =
                     std::mem::replace(&mut **value, Expr::Literal(crate::value::Value::Undefined));
                 *expr = Expr::Sequence(vec![value, fail]);
                 Ok(())
             }
-            Expr::Update { target, .. } => {
+            Expr::Update {
+                target,
+                increment,
+                prefix,
+            } => {
                 match self.assignable(&target.name, target.offset)? {
                     Assignable::Var(var) => target.var = Some(var),
                     Assignable::Constant => *expr = constant_assignment(),
                     Assignable::Uninitialized => *expr = uninitialized(&target.name),
+                    Assignable::Realm => {
+                        *expr = Expr::Intrinsic {
+                            op: Intrinsic::RealmUpdate {
+                                name: Arc::clone(&target.name),
+                                increment: *increment,
+                                prefix: *prefix,
+                            },
+                            args: Vec::new(),
+                        };
+                    }
                 }
                 Ok(())
             }
@@ -960,6 +1105,7 @@ impl Resolver<'_> {
                 format!("assigning the global `{name}` is not supported yet"),
                 offset,
             )),
+            (Found::Unbound, _) if self.open => Ok(Assignable::Realm),
             (Found::Unbound, _) => Err(self.error(
                 ErrorKind::Unsupported,
                 format!("`{name}` is not declared; assigning it would create a global, which is not supported"),
@@ -1005,7 +1151,7 @@ impl Resolver<'_> {
                 return Ok((Found::Var(Var::Local(local)), constant));
             }
             self.function_mut(owner)?.captured[local] = true;
-            if owner == SCRIPT && outermost {
+            if owner == SCRIPT && outermost && !self.open {
                 return Ok((Found::Var(Var::Global(local)), constant));
             }
             let var = self.thread_capture(depth, local, name)?;

@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 pub(crate) use collection::{KeyIndex, receiver_text};
 pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
-pub(crate) use promise::{Microtasks, Settled, run_jobs, settled};
+pub(crate) use promise::{Microtasks, Settled, forget_rejections, run_jobs, settled};
 
 use crate::heap::{self, Internal, MAX_ARRAY_LENGTH, PropertyKey};
 use crate::value::{self, JsValue};

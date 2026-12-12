@@ -71,6 +71,7 @@ fn run_values(
         counters: Counters::default(),
         globals: vec![None; entry.locals.len()],
         function_objects: HashMap::new(),
+        realm_cells: Vec::new(),
     };
     if let Some(code) = native
         && code.has(0)
@@ -144,6 +145,52 @@ struct Machine<'a> {
     function_objects: HashMap<FuncId, ObjectRef>,
     /// While an async function resumes: the path down to its `await`.
     resume: Option<Resume>,
+    /// In a realm, the cells of the script's outermost declarations, by
+    /// slot, which the realm shares with its other scripts.
+    realm_cells: Vec<Option<ObjectRef>>,
+}
+
+/// Runs the top-level code of a script of a realm, `specs[entry]`, whose
+/// outermost declarations live in `cells`, then the microtasks it queued.
+/// The heap and every other script stay as they are.
+pub(crate) fn run_realm(
+    specs: &[Spec],
+    entry: SpecId,
+    limits: Limits,
+    cells: Vec<(usize, ObjectRef)>,
+) -> Result<Value, Error> {
+    let Some(spec) = specs.get(entry) else {
+        return Err(internal("the script has no entry point"));
+    };
+    let mut realm_cells = vec![None; spec.locals.len()];
+    for (local, cell) in cells {
+        if let Some(slot) = realm_cells.get_mut(local) {
+            *slot = Some(cell);
+        }
+    }
+    let mut machine = Machine {
+        specs,
+        native: None,
+        limits,
+        verify: true,
+        steps: 0,
+        depth: 0,
+        nesting: 0,
+        completion: JsValue::Undefined,
+        resume: None,
+        counters: Counters::default(),
+        globals: Vec::new(),
+        function_objects: HashMap::new(),
+        realm_cells,
+    };
+    let mut frame = Frame {
+        spec,
+        locals: vec![JsValue::Undefined; spec.locals.len()],
+        closure: None,
+    };
+    machine.block(&spec.body, &mut frame)?;
+    builtins::run_jobs(&mut machine)?;
+    Ok(machine.completion.to_value())
 }
 
 impl Invoke for Machine<'_> {
@@ -1233,7 +1280,11 @@ impl<'a> Machine<'a> {
         frame: &mut Frame<'a>,
     ) -> Result<(), Error> {
         for &local in locals {
-            let cell = heap::new_cell(None)?;
+            // A realm provides the cells of the outermost declarations.
+            let cell = match self.realm_cells.get(local) {
+                Some(Some(cell)) if global => cell.clone(),
+                _ => heap::new_cell(None)?,
+            };
             if global && let Some(slot) = self.globals.get_mut(local) {
                 *slot = Some(cell.clone());
             }
@@ -1567,6 +1618,7 @@ impl<'a> Machine<'a> {
             callee: closure,
             promise: saved_promise,
             code: id,
+            program: 0,
             path,
             locals,
         })

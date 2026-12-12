@@ -455,3 +455,72 @@ fn regular_expressions_are_freed() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
     }
 }
+
+#[test]
+fn realms_free_everything_when_closed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 200_000,
+        ..Limits::default()
+    };
+    let scripts = [
+        // Cycles between the globals of several scripts.
+        "let a = {}; a.self = a; function keep() { return a; }",
+        "let b = {a}; a.b = b; const f = () => b; b.f = f;",
+        "class C { m() { return b; } } a.c = new C(); a.c.self = a.c;",
+        // An async function waiting for ever, holding globals.
+        "async function wait() { const held = [a, b]; held.push(held); await new Promise(() => {}); } wait();",
+        // Failed scripts: a throw, a dead zone, the step limit.
+        "let o = {}; o.o = o; throw o;",
+        "throw 0; let dead = {};",
+        "let spin = {}; spin.spin = spin; while (true) {}",
+        "keep().b.f().a === a",
+    ];
+    for reference in [false, true] {
+        let mut realm = if reference {
+            nav_js::Realm::reference(limits)
+        } else {
+            nav_js::Realm::new(limits)
+        }
+        .expect("a realm");
+        let mut results = Vec::new();
+        for script in scripts {
+            results.push(realm.run_script(script).0.is_ok());
+        }
+        assert_eq!(
+            results,
+            [true, true, true, true, false, false, false, true],
+            "reference: {reference}"
+        );
+        let memory = realm.close().expect("the realm closes");
+        assert!(memory.peak > 0);
+        assert_eq!(live_objects(), 0, "reference: {reference}");
+    }
+}
+
+#[test]
+fn realms_free_garbage_between_scripts() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_objects: 2_000,
+        ..Limits::default()
+    };
+    let mut realm = nav_js::Realm::new(limits).expect("a realm");
+    // Each script makes cycles it drops: many more objects over the
+    // realm's life than it may hold at once.
+    realm.run_script("let total = 0;").0.expect("declares");
+    for _ in 0..50 {
+        let (result, _) = realm.run_script(
+            "for (let i = 0; i < 100; i++) { let o = {i}; o.o = o; total += o.i; } total",
+        );
+        result.expect("runs within the limit");
+    }
+    let (result, _) = realm.run_script("total");
+    assert_eq!(result.expect("reads").to_string(), "247500");
+    realm.close().expect("the realm closes");
+    assert_eq!(live_objects(), 0);
+}

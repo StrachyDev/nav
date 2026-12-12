@@ -39,8 +39,8 @@ pub(crate) fn run(script: &Script, limits: Limits) -> Result<Outcome, Error> {
 fn run_values(script: &Script, limits: Limits) -> Result<(Value, Counters), Error> {
     let entry = &script.functions[SCRIPT];
     let mut machine = Machine {
-        script,
-        metas: function_metas(script),
+        scripts: std::slice::from_ref(script),
+        metas: vec![function_metas(script)],
         limits,
         steps: 0,
         depth: 0,
@@ -50,9 +50,11 @@ fn run_values(script: &Script, limits: Limits) -> Result<(Value, Counters), Erro
         counters: Counters::default(),
         globals: vec![None; entry.locals.len()],
         function_objects: HashMap::new(),
+        realm_cells: Vec::new(),
     };
     let mut frame = Frame {
         func: SCRIPT,
+        script: 0,
         locals: vec![JsValue::Undefined; entry.locals.len()],
         closure: None,
     };
@@ -69,6 +71,8 @@ const MAX_RECURSION: usize = 8_000;
 
 struct Frame {
     func: FuncId,
+    /// The script of `func`, in a realm.
+    script: usize,
     /// The slots; a captured slot holds its cell.
     locals: Vec<JsValue>,
     /// The closure being run, whose elements are its captured cells.
@@ -76,8 +80,9 @@ struct Frame {
 }
 
 struct Machine<'a> {
-    script: &'a Script,
-    metas: Vec<Arc<FunctionMeta>>,
+    /// The scripts, one outside a realm; functions are numbered by script.
+    scripts: &'a [Script],
+    metas: Vec<Vec<Arc<FunctionMeta>>>,
     limits: Limits,
     steps: u64,
     depth: u32,
@@ -89,6 +94,54 @@ struct Machine<'a> {
     function_objects: HashMap<FuncId, ObjectRef>,
     /// While an async function resumes: the path down to its `await`.
     resume: Option<Resume>,
+    /// In a realm, the cells of the outermost declarations of the script
+    /// being run, by slot.
+    realm_cells: Vec<Option<ObjectRef>>,
+}
+
+/// Runs the top-level code of script `index` of a realm, whose outermost
+/// declarations live in `cells`, then the microtasks it queued. Functions
+/// of the earlier scripts run as they were when they were created.
+pub(crate) fn run_realm(
+    scripts: &[Script],
+    index: usize,
+    limits: Limits,
+    cells: Vec<(usize, ObjectRef)>,
+) -> Result<Value, Error> {
+    let Some(script) = scripts.get(index) else {
+        return Err(internal("the realm has no such script"));
+    };
+    let entry = &script.functions[SCRIPT];
+    let mut realm_cells = vec![None; entry.locals.len()];
+    for (local, cell) in cells {
+        if let Some(slot) = realm_cells.get_mut(local) {
+            *slot = Some(cell);
+        }
+    }
+    let mut machine = Machine {
+        scripts,
+        metas: scripts.iter().map(function_metas).collect(),
+        limits,
+        steps: 0,
+        depth: 0,
+        nesting: 0,
+        completion: JsValue::Undefined,
+        resume: None,
+        counters: Counters::default(),
+        globals: Vec::new(),
+        function_objects: HashMap::new(),
+        realm_cells,
+    };
+    let mut frame = Frame {
+        func: SCRIPT,
+        script: index,
+        locals: vec![JsValue::Undefined; entry.locals.len()],
+        closure: None,
+    };
+    machine.block(&entry.body, &mut frame, true)?;
+    builtins::run_jobs(&mut machine)?;
+    drop(frame);
+    Ok(machine.completion.to_value())
 }
 
 fn internal(message: &str) -> Error {
@@ -147,13 +200,17 @@ impl Invoke for Machine<'_> {
         rejected: bool,
     ) -> Result<JsValue, Error> {
         let saved = Saved::restore(continuation)?;
-        let script = self.script;
-        let Some(function) = script.functions.get(saved.code) else {
+        let scripts = self.scripts;
+        let Some(function) = scripts
+            .get(saved.program)
+            .and_then(|script| script.functions.get(saved.code))
+        else {
             return Err(internal("a continuation names a missing function"));
         };
         self.limits.check_depth(self.depth)?;
         let mut frame = Frame {
             func: saved.code,
+            script: saved.program,
             locals: saved.locals,
             closure: saved.callee,
         };
@@ -237,7 +294,11 @@ impl Machine<'_> {
                     if !self.captured(frame, local) {
                         continue;
                     }
-                    let cell = heap::new_cell(None)?;
+                    // A realm provides the cells of the outermost declarations.
+                    let cell = match self.realm_cells.get(local) {
+                        Some(Some(cell)) if *global => cell.clone(),
+                        _ => heap::new_cell(None)?,
+                    };
                     if *global && let Some(slot) = self.globals.get_mut(local) {
                         *slot = Some(cell.clone());
                     }
@@ -681,7 +742,7 @@ impl Machine<'_> {
                 for arg in args {
                     values.push(self.eval(arg, frame)?);
                 }
-                self.call(*callee, values, JsValue::Undefined, None)?
+                self.call((frame.script, *callee), values, JsValue::Undefined, None)?
             }
             Expr::Object(properties) => {
                 let plain = properties.iter().all(|property| {
@@ -836,12 +897,13 @@ impl Machine<'_> {
     }
 
     fn captured(&self, frame: &Frame, local: usize) -> bool {
-        self.script.functions[frame.func].captured[local]
+        self.scripts[frame.script].functions[frame.func].captured[local]
     }
 
     /// The cell of a variable shared with closures, with its name.
     fn cell(&self, var: Var, frame: &Frame) -> Result<(ObjectRef, Arc<str>), Error> {
-        let function = &self.script.functions[frame.func];
+        let script = &self.scripts[frame.script];
+        let function = &script.functions[frame.func];
         match var {
             Var::Local(local) => match frame.locals.get(local) {
                 Some(JsValue::Object(cell)) => {
@@ -857,10 +919,7 @@ impl Machine<'_> {
                 None => Err(internal("a capture outside a closure")),
             },
             Var::Global(local) => match self.globals.get(local).cloned().flatten() {
-                Some(cell) => Ok((
-                    cell,
-                    Arc::clone(&self.script.functions[SCRIPT].locals[local]),
-                )),
+                Some(cell) => Ok((cell, Arc::clone(&script.functions[SCRIPT].locals[local]))),
                 None => Err(internal("a global has no cell")),
             },
         }
@@ -899,6 +958,7 @@ impl Machine<'_> {
     ) -> Result<(), Error> {
         let Frame {
             func,
+            script,
             locals,
             closure,
         } = frame;
@@ -907,6 +967,7 @@ impl Machine<'_> {
             callee: closure,
             promise: saved_promise,
             code: func,
+            program: script,
             path,
             locals,
         })
@@ -931,14 +992,16 @@ impl Machine<'_> {
     /// A new closure of `func`, with the cells it captures.
     fn closure(&mut self, func: FuncId, frame: &Frame) -> Result<JsValue, Error> {
         let mut cells = Vec::new();
-        for capture in &self.script.functions[func].captures {
+        let scripts = self.scripts;
+        for capture in &scripts[frame.script].functions[func].captures {
             let (cell, _) = self.cell(capture.from, frame)?;
             cells.push(JsValue::Object(cell));
         }
+        // The script of the function in place of a specialisation.
         let callable = Callable::Script {
             func,
-            spec: 0,
-            meta: Arc::clone(&self.metas[func]),
+            spec: frame.script,
+            meta: Arc::clone(&self.metas[frame.script][func]),
         };
         Ok(JsValue::Function(heap::new_function(callable, cells)?))
     }
@@ -952,8 +1015,8 @@ impl Machine<'_> {
                 }
                 let callable = Callable::Script {
                     func: *func,
-                    spec: 0,
-                    meta: Arc::clone(&self.metas[*func]),
+                    spec: frame.script,
+                    meta: Arc::clone(&self.metas[frame.script][*func]),
                 };
                 let object = heap::new_function(callable, Vec::new())?;
                 self.function_objects.insert(*func, object.clone());
@@ -1072,7 +1135,7 @@ impl Machine<'_> {
                 return Err(type_error(format!("{text} is not a function")));
             };
             match heap::callable(function)? {
-                Callable::Script { func, meta, .. } => {
+                Callable::Script { func, spec, meta } => {
                     if meta.kind.is_class() {
                         return Err(type_error(format!(
                             "Class constructor {} cannot be invoked without 'new'",
@@ -1080,7 +1143,7 @@ impl Machine<'_> {
                         )));
                     }
                     let function = function.clone();
-                    return self.call(func, args, this, Some(function));
+                    return self.call((spec, func), args, this, Some(function));
                 }
                 Callable::Builtin(builtin) => {
                     self.limits.tick(&mut self.steps)?;
@@ -1319,17 +1382,17 @@ impl Machine<'_> {
                 return Err(type_error(format!("{text} is not a constructor")));
             };
             match heap::callable(function)? {
-                Callable::Script { func, meta, .. } => {
+                Callable::Script { func, spec, meta } => {
                     if !meta.kind.is_constructor() || meta.is_async {
                         return Err(type_error(format!("{text} is not a constructor")));
                     }
                     let function = function.clone();
                     // A derived constructor gets `this` from `super()`.
                     if meta.kind == FunctionKind::DerivedConstructor {
-                        return self.call(func, args, new_target, Some(function));
+                        return self.call((spec, func), args, new_target, Some(function));
                     }
                     let this = heap::new_instance(&new_target)?;
-                    let result = self.call(func, args, this.clone(), Some(function))?;
+                    let result = self.call((spec, func), args, this.clone(), Some(function))?;
                     return Ok(heap::constructed(result, this));
                 }
                 Callable::Builtin(builtin) => {
@@ -1353,17 +1416,23 @@ impl Machine<'_> {
         }
     }
 
+    /// Calls function `callee` of script `program`.
     fn call(
         &mut self,
-        callee: FuncId,
+        (program, callee): (usize, FuncId),
         args: Vec<JsValue>,
         this: JsValue,
         closure: Option<ObjectRef>,
     ) -> Result<JsValue, Error> {
         self.limits.tick(&mut self.steps)?;
         self.limits.check_depth(self.depth)?;
-        let script = self.script;
-        let function = &script.functions[callee];
+        let scripts = self.scripts;
+        let Some(function) = scripts
+            .get(program)
+            .and_then(|script| script.functions.get(callee))
+        else {
+            return Err(internal("a call to a missing function"));
+        };
         let mut args = args;
         if function.rest {
             let fixed = function.params.saturating_sub(1);
@@ -1377,6 +1446,7 @@ impl Machine<'_> {
         }
         let mut frame = Frame {
             func: callee,
+            script: program,
             locals: vec![JsValue::Undefined; function.locals.len()],
             closure: None,
         };

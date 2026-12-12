@@ -72,6 +72,9 @@ pub(crate) struct Saved {
     pub(crate) callee: Option<ObjectRef>,
     pub(crate) promise: ObjectRef,
     pub(crate) code: usize,
+    /// The script of the code, for an interpreter that numbers functions
+    /// by script.
+    pub(crate) program: usize,
     pub(crate) path: Vec<u32>,
     pub(crate) locals: Vec<JsValue>,
 }
@@ -79,10 +82,11 @@ pub(crate) struct Saved {
 impl Saved {
     /// Makes the function resume when `awaited` settles.
     pub(crate) fn wait(self, awaited: &ObjectRef) -> Result<(), Error> {
-        let mut elements = Vec::with_capacity(4 + self.path.len() + self.locals.len());
+        let mut elements = Vec::with_capacity(5 + self.path.len() + self.locals.len());
         elements.push(self.callee.map_or(JsValue::Undefined, JsValue::Function));
         elements.push(JsValue::Object(self.promise));
         elements.push(JsValue::Number(self.code as f64));
+        elements.push(JsValue::Number(self.program as f64));
         elements.push(JsValue::Number(self.path.len() as f64));
         elements.extend(
             self.path
@@ -119,18 +123,20 @@ impl Saved {
             ));
         };
         let code = number(2)?;
-        let length = number(3)?;
+        let program = number(3)?;
+        let length = number(4)?;
         let mut path = Vec::with_capacity(length);
         for index in 0..length {
-            path.push(u32::try_from(number(4 + index)?).unwrap_or(u32::MAX));
+            path.push(u32::try_from(number(5 + index)?).unwrap_or(u32::MAX));
         }
         Ok(Self {
             callee,
             promise,
             code,
+            program,
             path,
             locals: elements
-                .get(4 + length..)
+                .get(5 + length..)
                 .map(<[JsValue]>::to_vec)
                 .unwrap_or_default(),
         })

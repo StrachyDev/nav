@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| 6 | Branchement au navigateur | DOM, événements, `setTimeout`, `fetch` (avec M5) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a) : royaume de plusieurs scripts ; reste : minuteries et tâches, objets de l'hôte, liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -1879,6 +1879,62 @@ caractères) prend 17,6 ms, contre 3,4 ms à V8 au premier lancement et
 une même chaîne ne la reconvertit pas en UTF-16 à chaque appel ; sans cela,
 elle était quadratique.
 
+### M6q — royaume de plusieurs scripts (étape 6a)
+
+Une page exécute ses `<script>` l'un après l'autre sur un même tas, chacun
+suivi de ses microtâches, et les déclarations du niveau supérieur de chacun
+sont visibles des autres. `nav_js::Realm` fait cela : `run_script` compile
+et exécute le script suivant, renvoie la valeur de sa dernière
+instruction-expression du niveau supérieur (comme `Program::run`, et non la
+valeur de complétion de JavaScript, qui diffère après un `if` ou un `try`)
+et les lignes affichées ; `close` libère tout ce que les scripts ont fait.
+
+- Fil d'exécution : le tas appartient à un fil ; un royaume a le sien, à
+  grande pile, à qui il envoie chaque script. Deux royaumes, ou un royaume
+  et `Program::run`, ne se partagent donc rien.
+- Monde ouvert : un script de royaume est compilé en sachant qu'un autre
+  script peut lire et changer ses globales et appeler ses fonctions. Ses
+  déclarations du niveau supérieur sont toutes dans des cellules, donc de
+  type quelconque ; ses fonctions les atteignent par captures et sont
+  créées comme valeurs, avec leur spécialisation générique ; un nom qu'il
+  ne déclare pas est cherché par son nom dans le royaume quand il s'exécute
+  (`RealmGet`, `RealmSet`, `RealmTypeof`, `RealmUpdate`), ce qui couvre une
+  fonction d'un premier script qui lit une globale qu'un script suivant
+  déclare, `typeof x` comme test de présence et un `ReferenceError`
+  attrapé. `Program::run` reste en monde clos : les bancs n'ont pas bougé.
+- Instanciation (`GlobalDeclarationInstantiation`) : avant d'exécuter un
+  script, ses déclarations sont confrontées à celles du royaume (`let`,
+  `const` et `class` contre tout, `var` et `function` contre les lexicales),
+  avec la `SyntaxError` de V8 ; en cas de conflit, rien n'est déclaré. Un
+  `var` ou une fonction déclarés de nouveau gardent leur cellule, et une
+  fonction remplace la valeur. Un `let` dont le script a échoué avant sa
+  déclaration reste en zone morte : le lire d'un autre script donne
+  `x is not defined`, l'écrire `Cannot access 'x' before initialization`,
+  comme dans V8.
+- Tables communes : les spécialisations de chaque script sont décalées à la
+  suite de celles des précédents (`ir::relocate`), de sorte qu'une fonction
+  d'un script appelée plus tard depuis un autre trouve son code sans que
+  les objets fonction changent ; l'interprète de référence numérote ses
+  fonctions par script.
+- Échecs : un script qui lève une exception, atteint la limite de pas
+  (comptée par script) ou est refusé laisse le royaume utilisable ; les
+  microtâches restantes et les rejets non traités sont oubliés après son
+  résultat, qui rapporte le premier rejet.
+
+Refusé : l'objet global (`globalThis`, `window`, `this` au niveau
+supérieur, un `var` vu comme sa propriété), donc l'affectation hors du mode
+strict d'un nom que personne n'a déclaré, qui créerait une propriété ;
+déclarer au niveau supérieur un nom que le moteur fournit (`Map`, `JSON`…).
+
+Vérification : 85 suites de scripts calculées par Node.js, chacune exécutée
+dans un même contexte `vm` (`tests/data/gen-realm.js`), dont les règles de
+redéclaration, les zones mortes d'un script à l'autre, les fonctions qui
+voient des globales déclarées après elles et les microtâches entre les
+scripts, identiques à Node.js dans les deux interprètes ; tests de fuite
+(cycles entre les globales de plusieurs scripts, fonction `async` en attente
+pour toujours, scripts en échec) : plus aucun objet vivant à la fermeture,
+et 5 000 objets faits et jetés sur la vie d'un royaume limité à 2 000.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -1925,6 +1981,7 @@ elle était quadratique.
 | 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `c0d33de` | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
+| 2026-12-12 | — | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 85 suites de scripts identiques à Node.js ; bancs inchangés |
 
 ## 8. Questions ouvertes
 

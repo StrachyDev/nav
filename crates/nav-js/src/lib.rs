@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, steps M6a to M6o of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6q of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
@@ -43,6 +43,7 @@ mod lexer;
 mod native;
 mod number;
 mod parser;
+mod realm;
 mod reference;
 mod regexp;
 mod resolve;
@@ -55,6 +56,7 @@ use std::fmt;
 
 pub use heap::{MemoryStats, live_objects};
 pub use number::{number_to_string, string_to_number};
+pub use realm::Realm;
 pub use value::Value;
 
 /// What went wrong while compiling or running a script.
@@ -382,7 +384,7 @@ fn build_typed(source: &str, options: Options) -> Result<Program, Error> {
 /// Stack of the thread that compiles and runs scripts. Parsing and the
 /// interpreters recurse, and their depth is bounded by [`Limits`] and by the
 /// parser's nesting limit, not by the caller's stack.
-const STACK_SIZE: usize = 256 * 1024 * 1024;
+pub(crate) const STACK_SIZE: usize = 256 * 1024 * 1024;
 
 /// Runs `task` on a thread with a known stack. A panic, which would be a
 /// compiler bug, becomes an internal error instead of unwinding into the

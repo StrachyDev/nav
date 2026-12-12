@@ -237,6 +237,19 @@ pub(crate) fn run_jobs(invoke: &mut dyn Invoke) -> Result<(), Error> {
     }
 }
 
+/// After a script of a realm: drops the jobs a failed checkpoint left and
+/// the rejections nobody handled, the first of which its result reported.
+pub(crate) fn forget_rejections() {
+    let (jobs, rejections) = heap::microtasks(|queue| {
+        (
+            std::mem::take(&mut queue.jobs),
+            std::mem::take(&mut queue.rejections),
+        )
+    });
+    drop(jobs);
+    drop(rejections);
+}
+
 /// What a call threw, as the value a `catch` would get; errors that are not
 /// exceptions (limits, unsupported constructions) go on.
 fn exception(error: Error) -> Result<JsValue, Error> {

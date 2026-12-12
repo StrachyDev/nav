@@ -1193,6 +1193,26 @@ pub(crate) fn compact(specs: Vec<Spec>) -> Vec<Spec> {
     kept
 }
 
+/// Moves the specialisations of a script after those of the scripts a
+/// realm ran before it: every specialisation and function it names is
+/// shifted by `spec_base` and `func_base`.
+pub(crate) fn relocate(specs: &mut [Spec], spec_base: usize, func_base: usize) {
+    for spec in specs {
+        spec.func += func_base;
+        walk_exprs_mut(&mut spec.body, &mut |root| {
+            visit_mut(root, &mut |expr| match &mut expr.kind {
+                ExprKind::Call { spec, .. } => *spec += spec_base,
+                ExprKind::Closure { func, spec, .. }
+                | ExprKind::FunctionObject { func, spec, .. } => {
+                    *func += func_base;
+                    *spec += spec_base;
+                }
+                _ => {}
+            });
+        });
+    }
+}
+
 /// Marks the specialisations the script can reach through calls, and
 /// through the functions it creates as values.
 pub(crate) fn reachable(specs: &[Spec]) -> Vec<bool> {

@@ -94,6 +94,22 @@ pub(crate) fn run(
         }
         Intrinsic::Iterator { kind, text } => iterator(&first, *kind, text),
         Intrinsic::RegExp { pattern, flags } => super::regexp_literal(pattern, *flags),
+        Intrinsic::RealmGet(name) => crate::realm::get(name),
+        Intrinsic::RealmTypeof(name) => crate::realm::type_of(name),
+        Intrinsic::RealmSet { name, strict } => {
+            crate::realm::set(name, first.clone(), *strict)?;
+            Ok(first)
+        }
+        Intrinsic::RealmUpdate {
+            name,
+            increment,
+            prefix,
+        } => {
+            let old = super::convert::to_number(invoke, &crate::realm::get_for_update(name)?)?;
+            let new = if *increment { old + 1.0 } else { old - 1.0 };
+            crate::realm::set(name, JsValue::Number(new), true)?;
+            Ok(JsValue::Number(if *prefix { new } else { old }))
+        }
         Intrinsic::IterNext => {
             let JsValue::Object(iterator) = &first else {
                 return Err(Error::new(ErrorKind::Internal, "no iterator"));

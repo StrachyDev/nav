@@ -29,6 +29,35 @@ pub(crate) const SCRIPT: FuncId = 0;
 #[derive(Debug)]
 pub(crate) struct Script {
     pub(crate) functions: Vec<Function>,
+    /// The declarations of the outermost scope, when the script runs in a
+    /// realm that shares them with its other scripts: see `realm.rs`.
+    pub(crate) realm: Vec<RealmDeclaration>,
+}
+
+/// A declaration of a script's outermost scope, global in its realm.
+#[derive(Debug)]
+pub(crate) struct RealmDeclaration {
+    pub(crate) name: Arc<str>,
+    /// Its slot in the script, whose cell the realm provides.
+    pub(crate) local: LocalId,
+    pub(crate) kind: DeclarationKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeclarationKind {
+    /// `let` or `class`.
+    Let,
+    Const,
+    Var,
+    Function,
+}
+
+impl DeclarationKind {
+    /// Whether it is lexical, so that no other declaration may share its
+    /// name.
+    pub(crate) fn is_lexical(self) -> bool {
+        matches!(self, Self::Let | Self::Const)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -542,6 +571,19 @@ pub(crate) enum Intrinsic {
     RegExp {
         pattern: Arc<str>,
         flags: crate::regexp::Flags,
+    },
+    /// Reads a global of the realm that the script does not declare: one
+    /// another script declared, before or after this one was compiled.
+    RealmGet(Arc<str>),
+    /// `typeof` of such a global: `"undefined"` when nobody declared it.
+    RealmTypeof(Arc<str>),
+    /// Assigns the operand to such a global.
+    RealmSet { name: Arc<str>, strict: bool },
+    /// `++` or `--` on such a global.
+    RealmUpdate {
+        name: Arc<str>,
+        increment: bool,
+        prefix: bool,
     },
     /// Starts the iteration of `for...of`: a hidden iterator that reads an
     /// array by index while its length allows, a string by code points,
