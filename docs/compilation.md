@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a) : royaume de plusieurs scripts ; reste : minuteries et tâches, objets de l'hôte, liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a, 6b) : royaume de plusieurs scripts, minuteries et tâches ; reste : objets de l'hôte, liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -1926,7 +1926,7 @@ supérieur, un `var` vu comme sa propriété), donc l'affectation hors du mode
 strict d'un nom que personne n'a déclaré, qui créerait une propriété ;
 déclarer au niveau supérieur un nom que le moteur fournit (`Map`, `JSON`…).
 
-Vérification : 85 suites de scripts calculées par Node.js, chacune exécutée
+Vérification : 86 suites de scripts calculées par Node.js, chacune exécutée
 dans un même contexte `vm` (`tests/data/gen-realm.js`), dont les règles de
 redéclaration, les zones mortes d'un script à l'autre, les fonctions qui
 voient des globales déclarées après elles et les microtâches entre les
@@ -1934,6 +1934,38 @@ scripts, identiques à Node.js dans les deux interprètes ; tests de fuite
 (cycles entre les globales de plusieurs scripts, fonction `async` en attente
 pour toujours, scripts en échec) : plus aucun objet vivant à la fermeture,
 et 5 000 objets faits et jetés sur la vie d'un royaume limité à 2 000.
+
+### M6r — minuteries et tâches (étape 6b)
+
+`setTimeout`, `setInterval`, `clearTimeout` et `clearInterval`, comme le
+standard HTML les définit, sur l'horloge virtuelle d'un royaume :
+`Realm::advance(ms)` avance l'horloge et exécute chaque minuterie échue
+comme une tâche suivie de ses microtâches, dans l'ordre de l'échéance puis
+de la création ; une exception dans une tâche est rapportée et les tâches
+suivantes s'exécutent. Le délai et l'identifiant sont convertis en `long`
+de WebIDL (`10.9` vaut 10, `2^32 + 5` vaut 5, un objet passe par son
+`valueOf`) ; un délai négatif ou `NaN` vaut 0 ; au-delà de cinq niveaux
+d'imbrication, un délai inférieur à 4 ms vaut 4 ms ; un intervalle est
+reprogrammé après son rappel, sauf s'il s'est annulé ; les identifiants
+commencent à 1 et `clearTimeout` annule aussi un intervalle.
+
+Ces fonctions n'existent que dans un royaume : hors royaume, Node.js est la
+référence, et ses minuteries sont des objets qui attendent au moins 1 ms.
+La référence est ici un navigateur, Chromium : `tests/data/gen-timers.js`,
+exécuté dans une page, lance chaque cas dans une `iframe` dont les
+`<script>` s'exécutent l'un après l'autre, et rend la table. Le moteur
+avance son horloge de la même attente que la page ; seuls l'ordre des
+journaux et les erreurs sont comparés, pas les instants.
+
+Refusé : un gestionnaire qui n'est pas une fonction (une chaîne serait
+compilée comme du code).
+
+Vérification : 36 cas exécutés par Chromium 156, identiques dans les deux
+interprètes, dont l'ordre de 60 minuteries à délais mêlés, les conversions
+du délai, les exceptions dans les rappels et le seuil d'imbrication (six
+exécutions à 0 ms avant les 4 ms, mesuré cinq fois dans Chromium) ; test de
+fuite : minuteries en attente qui tiennent des cycles, libérées avec le
+royaume.
 
 ## 6. Invariants
 
@@ -1981,7 +2013,8 @@ et 5 000 objets faits et jetés sur la vie d'un royaume limité à 2 000.
 | 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `c0d33de` | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
-| 2026-12-12 | — | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 85 suites de scripts identiques à Node.js ; bancs inchangés |
+| 2026-12-12 | `91dac33` | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 86 suites de scripts identiques à Node.js ; bancs inchangés |
+| 2026-12-12 | — | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
 
 ## 8. Questions ouvertes
 

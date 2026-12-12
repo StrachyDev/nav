@@ -524,3 +524,32 @@ fn realms_free_garbage_between_scripts() {
     realm.close().expect("the realm closes");
     assert_eq!(live_objects(), 0);
 }
+
+#[test]
+fn pending_timers_are_freed_with_their_realm() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for reference in [false, true] {
+        let mut realm = if reference {
+            nav_js::Realm::reference(Limits::default())
+        } else {
+            nav_js::Realm::new(Limits::default())
+        }
+        .expect("a realm");
+        let scripts = [
+            // Timers that hold cycles, some never due, one cleared.
+            "let o = {}; o.o = o; setTimeout(() => o, 1e9); const i = setInterval((x) => x, 10, o);",
+            "const t = setTimeout(() => o, 5); clearTimeout(t); setTimeout(() => { o.again = setTimeout(() => o, 1e9); }, 1);",
+            // A callback that throws after making a cycle.
+            "setTimeout(() => { const c = {}; c.c = c; throw c; }, 2);",
+        ];
+        for script in scripts {
+            realm.run_script(script).0.expect("runs");
+        }
+        let tasks = realm.advance(25.0);
+        assert_eq!(tasks.len(), 4, "reference: {reference}");
+        realm.close().expect("the realm closes");
+        assert_eq!(live_objects(), 0, "reference: {reference}");
+    }
+}

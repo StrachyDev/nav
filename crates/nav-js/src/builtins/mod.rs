@@ -33,6 +33,7 @@ pub(crate) mod promise;
 mod regexp;
 mod sort;
 mod string;
+mod timer;
 
 use std::sync::Arc;
 
@@ -311,6 +312,10 @@ builtins! {
     StringMatch => "match", 1, regexp;
     StringSearch => "search", 1, regexp;
     RegExpEscape => "escape", 1, regexp;
+    SetTimeout => "setTimeout", 1, timer;
+    SetInterval => "setInterval", 1, timer;
+    ClearTimeout => "clearTimeout", 0, timer;
+    ClearInterval => "clearInterval", 0, timer;
 }
 
 /// The global names the engine provides.
@@ -354,6 +359,11 @@ pub(crate) enum Global {
     Promise,
     PromisePrototype,
     QueueMicrotask,
+    /// The timers, only in a realm.
+    SetTimeout,
+    SetInterval,
+    ClearTimeout,
+    ClearInterval,
     AggregateError,
     AggregateErrorPrototype,
     Map,
@@ -389,6 +399,10 @@ impl Global {
             "URIError" => Self::UriError,
             "Promise" => Self::Promise,
             "queueMicrotask" => Self::QueueMicrotask,
+            "setTimeout" => Self::SetTimeout,
+            "setInterval" => Self::SetInterval,
+            "clearTimeout" => Self::ClearTimeout,
+            "clearInterval" => Self::ClearInterval,
             "AggregateError" => Self::AggregateError,
             "Map" => Self::Map,
             "Set" => Self::Set,
@@ -435,6 +449,10 @@ impl Global {
             Self::Promise => "Promise",
             Self::PromisePrototype => "Promise.prototype",
             Self::QueueMicrotask => "queueMicrotask",
+            Self::SetTimeout => "setTimeout",
+            Self::SetInterval => "setInterval",
+            Self::ClearTimeout => "clearTimeout",
+            Self::ClearInterval => "clearInterval",
             Self::AggregateError => "AggregateError",
             Self::AggregateErrorPrototype => "AggregateError.prototype",
             Self::Map => "Map",
@@ -444,6 +462,16 @@ impl Global {
             Self::RegExp => "RegExp",
             Self::RegExpPrototype => "RegExp.prototype",
         }
+    }
+
+    /// Whether the global exists only in a realm, which has a clock: the
+    /// timers, which Node.js, the reference outside realms, has in another
+    /// form than browsers.
+    pub(crate) fn realm_only(self) -> bool {
+        matches!(
+            self,
+            Self::SetTimeout | Self::SetInterval | Self::ClearTimeout | Self::ClearInterval
+        )
     }
 
     /// The constructor whose `prototype` this namespace is.
@@ -526,6 +554,10 @@ impl Global {
             Self::UriError => Builtin::UriErrorConstructor,
             Self::Promise => Builtin::PromiseConstructor,
             Self::QueueMicrotask => Builtin::QueueMicrotask,
+            Self::SetTimeout => Builtin::SetTimeout,
+            Self::SetInterval => Builtin::SetInterval,
+            Self::ClearTimeout => Builtin::ClearTimeout,
+            Self::ClearInterval => Builtin::ClearInterval,
             Self::AggregateError => Builtin::AggregateErrorConstructor,
             Self::Map => Builtin::MapConstructor,
             Self::Set => Builtin::SetConstructor,

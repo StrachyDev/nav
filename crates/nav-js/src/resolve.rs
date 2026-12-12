@@ -1157,7 +1157,9 @@ impl Resolver<'_> {
             let var = self.thread_capture(depth, local, name)?;
             return Ok((Found::Var(var), constant));
         }
-        if let Some(global) = Global::from_name(name) {
+        if let Some(global) = Global::from_name(name)
+            && (self.open || !global.realm_only())
+        {
             return Ok((Found::Global(global), false));
         }
         if UNSUPPORTED_GLOBALS.contains(&name) {

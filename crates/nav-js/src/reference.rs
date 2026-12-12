@@ -144,6 +144,33 @@ pub(crate) fn run_realm(
     Ok(machine.completion.to_value())
 }
 
+/// Runs a task of a realm: calls `callback` with `args`, then the
+/// microtasks it queued.
+pub(crate) fn run_task(
+    scripts: &[Script],
+    limits: Limits,
+    callback: &JsValue,
+    args: Vec<JsValue>,
+) -> Result<Value, Error> {
+    let mut machine = Machine {
+        scripts,
+        metas: scripts.iter().map(function_metas).collect(),
+        limits,
+        steps: 0,
+        depth: 0,
+        nesting: 0,
+        completion: JsValue::Undefined,
+        resume: None,
+        counters: Counters::default(),
+        globals: Vec::new(),
+        function_objects: HashMap::new(),
+        realm_cells: Vec::new(),
+    };
+    let value = machine.call_value(callback.clone(), JsValue::Undefined, args, "callback")?;
+    builtins::run_jobs(&mut machine)?;
+    Ok(value.to_value())
+}
+
 fn internal(message: &str) -> Error {
     Error::new(ErrorKind::Internal, message)
 }
