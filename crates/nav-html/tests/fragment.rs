@@ -29,5 +29,8 @@ fn parses_fragments_in_their_context() {
     );
     // Raw text and escapable raw text keep markup as text.
     assert_eq!(fragment("<b>x</b>", "textarea"), "&lt;b&gt;x&lt;/b&gt;");
-    assert_eq!(fragment("p > a {}", "style"), "p > a {}");
+    // Under the fragment's root, outside a `style` element, the text
+    // serializes escaped; it is one text node with the markup as written.
+    assert_eq!(fragment("p > a {}", "style"), "p &gt; a {}");
+    assert_eq!(fragment("<b>", "style"), "&lt;b&gt;");
 }
