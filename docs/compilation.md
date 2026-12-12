@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6d) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM ; reste : événements, collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2048,6 +2048,37 @@ Vérification : 43 cas identiques à Chromium 156 dans les deux interprètes
 minuterie ; 11 refus ; test de fuite : enveloppes en cycle, nœuds créés,
 minuterie en attente, tout libéré avec la page.
 
+### M6u — événements (étape 6e)
+
+`addEventListener`, `removeEventListener` et `click()`, avec l'algorithme
+de distribution du standard DOM (sans arbres fantômes) : le chemin de la
+cible au document est fixé d'abord ; les écouteurs de capture s'exécutent
+de haut en bas, puis ceux de la cible (capture d'abord), puis, si
+l'événement remonte, les autres en remontant. Options `capture`, `once`,
+`passive` (un booléen ou un objet lu par ses accesseurs) ; un même écouteur
+n'est ajouté qu'une fois ; ceux ajoutés pendant une distribution attendent
+la suivante, ceux retirés ne s'exécutent plus ; `stopPropagation`,
+`stopImmediatePropagation`, `preventDefault` (sans effet dans un écouteur
+passif), `defaultPrevented` ; après la distribution, `currentTarget` vaut
+`null` et `eventPhase` 0 ; un `click()` pendant le clic du même élément est
+ignoré, comme dans Chromium. Une exception d'un écouteur est rapportée (une
+ligne `Uncaught` dans la sortie) et les écouteurs suivants s'exécutent.
+`Page::click` clique comme un utilisateur : l'événement est de confiance.
+
+Les événements sont des objets transitoires de l'hôte, nouveauté de l'API
+(`HostClass::transient`, `HostContext::wrap`, `Host::release`) : leur
+enveloppe n'est pas gardée, le tas prévient l'hôte quand elle est libérée,
+et l'hôte oublie l'événement ; 5 000 clics tiennent dans une limite de
+3 000 objets. L'API gagne aussi `HostContext::get` (lire une option par ses
+accesseurs), `same` (l'identité de deux poignées) et `report`.
+
+Refusé : `dispatchEvent` et les constructeurs (`new Event`), un écouteur
+objet (`handleEvent`), l'option `signal`, les coordonnées et touches de
+`MouseEvent`.
+
+Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
+(`tests/data/gen-events.js`), clic de l'embarqueur, test de mémoire.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2097,7 +2128,8 @@ minuterie en attente, tout libéré avec la page.
 | 2026-12-12 | `91dac33` | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 86 suites de scripts identiques à Node.js ; bancs inchangés |
 | 2026-12-12 | `6a47fac` | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
-| 2026-12-12 | — | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
+| 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
+| 2026-12-12 | — | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
 
 ## 8. Questions ouvertes
 

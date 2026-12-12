@@ -53,6 +53,7 @@ impl Host for Counters {
                 methods: vec![("addEventListener", 2)],
                 accessors: vec![],
                 unprovided: vec!["dispatchEvent"],
+                transient: false,
             },
             HostClass {
                 name: "Counter",
@@ -60,6 +61,7 @@ impl Host for Counters {
                 methods: vec![("increment", 0), ("add", 1), ("fail", 0), ("notify", 1)],
                 accessors: vec![("value", true), ("label", false)],
                 unprovided: vec![],
+                transient: false,
             },
         ]
     }

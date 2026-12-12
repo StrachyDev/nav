@@ -1854,6 +1854,9 @@ impl Drop for JsObject {
 /// Moves the object references out of `object` into `pending`: its
 /// properties, accessors, elements and prototype.
 fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>) {
+    if object.class == Class::Internal(Internal::Host) {
+        crate::host::wrapper_freed(&object.elements);
+    }
     let values = object
         .properties
         .iter_mut()
@@ -1945,6 +1948,9 @@ fn collect_cycles() {
                 }
             }
             contents.push(std::mem::replace(&mut object.proto, JsValue::Undefined));
+            if object.class == Class::Internal(Internal::Host) {
+                crate::host::wrapper_freed(&object.elements);
+            }
             contents.append(&mut object.elements);
             garbage += 1;
         }

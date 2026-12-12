@@ -5,15 +5,16 @@
 //! The document as a host of a `nav-js` realm: its interfaces, their
 //! members, and how each reads or changes the `nav-dom` tree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use nav_css::SelectorList;
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_js::{
-    Access, Error, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,
-    unsupported,
+    Access, Error, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member,
+    script_error, unsupported,
 };
 
 // The interfaces, numbered by their place in `Dom::classes`.
@@ -26,6 +27,42 @@ const CHARACTER_DATA: u32 = 5;
 const TEXT: u32 = 6;
 const COMMENT: u32 = 7;
 const DOCUMENT_TYPE: u32 = 8;
+const EVENT: u32 = 9;
+const MOUSE_EVENT: u32 = 10;
+
+/// `eventPhase` values.
+const NONE: u8 = 0;
+const CAPTURING: u8 = 1;
+const AT_TARGET: u8 = 2;
+const BUBBLING: u8 = 3;
+
+/// A listener of an event target.
+#[derive(Clone)]
+struct Listener {
+    kind: Arc<str>,
+    callback: Handle,
+    capture: bool,
+    once: bool,
+    passive: bool,
+    /// Set when it is removed, so that a dispatch under way skips it.
+    removed: Rc<Cell<bool>>,
+}
+
+/// An event, while it lives.
+struct EventState {
+    kind: Arc<str>,
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    trusted: bool,
+    target: Option<NodeId>,
+    current: Option<NodeId>,
+    phase: u8,
+    canceled: bool,
+    stop: bool,
+    stop_immediate: bool,
+    in_passive: bool,
+}
 
 thread_local! {
     /// The document of the realm of this thread.
@@ -35,6 +72,288 @@ thread_local! {
 /// The document, which the realm reaches through [`Host`].
 pub(crate) struct Dom {
     document: RefCell<Document>,
+    listeners: RefCell<HashMap<NodeId, Vec<Listener>>>,
+    events: RefCell<HashMap<u64, EventState>>,
+    next_event: Cell<u64>,
+    /// Elements whose `click()` is dispatching.
+    clicking: RefCell<HashSet<NodeId>>,
+}
+
+/// Clicks the first element `selectors` matches, as a user would: a
+/// trusted `click` event. Returns whether one matched.
+pub(crate) fn click(cx: &mut HostContext<'_>, selectors: &str) -> Result<bool, Error> {
+    let dom = DOM.with(|dom| dom.borrow().clone());
+    let Some(dom) = dom else {
+        return Ok(false);
+    };
+    let list = SelectorList::parse(selectors)
+        .map_err(|_| unsupported(format!("the selector `{selectors}` is not supported yet")))?;
+    let found = {
+        let document = dom.document.borrow();
+        descendants(&document, document.root())
+            .into_iter()
+            .find(|node| is_element(&document, *node) && list.matches(&document, *node))
+    };
+    match found {
+        Some(node) => {
+            dom.click(cx, node, true)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+fn truthy(value: &HostValue) -> bool {
+    match value {
+        HostValue::Undefined | HostValue::Null => false,
+        HostValue::Boolean(value) => *value,
+        HostValue::Number(value) => *value != 0.0 && !value.is_nan(),
+        HostValue::String(value) => !value.is_empty(),
+        HostValue::Object(_) | HostValue::Script(_) => true,
+    }
+}
+
+impl Dom {
+    /// Reads the `capture` flag, and for `addEventListener` the `once` and
+    /// `passive` flags, of a listener's options: a boolean, or an object.
+    fn listener_options(
+        cx: &mut HostContext<'_>,
+        options: &HostValue,
+        all: bool,
+    ) -> Result<(bool, bool, bool), Error> {
+        match options {
+            HostValue::Script(_) | HostValue::Object(_) => {
+                let capture = truthy(&cx.get(options, "capture")?);
+                if !all {
+                    return Ok((capture, false, false));
+                }
+                let once = truthy(&cx.get(options, "once")?);
+                let passive = truthy(&cx.get(options, "passive")?);
+                if !matches!(cx.get(options, "signal")?, HostValue::Undefined) {
+                    return Err(unsupported(
+                        "the `signal` option of `addEventListener` is not supported yet",
+                    ));
+                }
+                Ok((capture, once, passive))
+            }
+            other => Ok((truthy(other), false, false)),
+        }
+    }
+
+    /// Makes an event and its wrapper, valid during the current call.
+    fn new_event(
+        &self,
+        cx: &mut HostContext<'_>,
+        class: u32,
+        kind: &str,
+        trusted: bool,
+    ) -> Result<(u64, Handle), Error> {
+        let id = self.next_event.get();
+        self.next_event.set(id + 1);
+        self.events.borrow_mut().insert(
+            id,
+            EventState {
+                kind: Arc::from(kind),
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                trusted,
+                target: None,
+                current: None,
+                phase: NONE,
+                canceled: false,
+                stop: false,
+                stop_immediate: false,
+                in_passive: false,
+            },
+        );
+        let handle = cx.wrap(HostObject { class, id })?;
+        Ok((id, handle))
+    }
+
+    /// `click()`: a `click` event at `node`, unless one is under way there.
+    fn click(&self, cx: &mut HostContext<'_>, node: NodeId, trusted: bool) -> Result<(), Error> {
+        if !self.clicking.borrow_mut().insert(node) {
+            return Ok(());
+        }
+        let result = self
+            .new_event(cx, MOUSE_EVENT, "click", trusted)
+            .and_then(|(event, handle)| self.dispatch(cx, node, event, handle).map(|_| ()));
+        self.clicking.borrow_mut().remove(&node);
+        result
+    }
+
+    /// The dispatch algorithm of the DOM standard, without shadow trees:
+    /// the path from `target` up is fixed first; capturing listeners run
+    /// from the top down, then those at the target, then, if the event
+    /// bubbles, the others back up. Returns whether the event was not
+    /// canceled.
+    fn dispatch(
+        &self,
+        cx: &mut HostContext<'_>,
+        target: NodeId,
+        event: u64,
+        handle: Handle,
+    ) -> Result<bool, Error> {
+        let path = {
+            let document = self.document.borrow();
+            let mut path = vec![target];
+            let mut current = target;
+            while let Some(next) = parent(&document, current) {
+                path.push(next);
+                current = next;
+            }
+            path
+        };
+        let bubbles = {
+            let mut events = self.events.borrow_mut();
+            let Some(state) = events.get_mut(&event) else {
+                return Ok(true);
+            };
+            state.target = Some(target);
+            state.bubbles
+        };
+        for &node in path.iter().rev() {
+            let phase = if node == target { AT_TARGET } else { CAPTURING };
+            self.invoke_listeners(cx, node, event, handle, phase, true)?;
+        }
+        for &node in &path {
+            if node == target {
+                self.invoke_listeners(cx, node, event, handle, AT_TARGET, false)?;
+            } else if bubbles {
+                self.invoke_listeners(cx, node, event, handle, BUBBLING, false)?;
+            }
+        }
+        let mut events = self.events.borrow_mut();
+        let Some(state) = events.get_mut(&event) else {
+            return Ok(true);
+        };
+        state.phase = NONE;
+        state.current = None;
+        state.stop = false;
+        state.stop_immediate = false;
+        Ok(!state.canceled)
+    }
+
+    /// Runs the listeners of `node` for one pass of a dispatch: those of
+    /// the `capture` kind, in the order they were added, as they were when
+    /// the pass began.
+    fn invoke_listeners(
+        &self,
+        cx: &mut HostContext<'_>,
+        node: NodeId,
+        event: u64,
+        handle: Handle,
+        phase: u8,
+        capture: bool,
+    ) -> Result<(), Error> {
+        let kind = {
+            let mut events = self.events.borrow_mut();
+            let Some(state) = events.get_mut(&event) else {
+                return Ok(());
+            };
+            if state.stop {
+                return Ok(());
+            }
+            state.phase = phase;
+            state.current = Some(node);
+            Arc::clone(&state.kind)
+        };
+        let listeners = self
+            .listeners
+            .borrow()
+            .get(&node)
+            .cloned()
+            .unwrap_or_default();
+        let this = {
+            let document = self.document.borrow();
+            wrap(&document, Some(node))
+        };
+        for listener in listeners {
+            if listener.removed.get() || listener.capture != capture || listener.kind != kind {
+                continue;
+            }
+            if listener.once {
+                self.remove_listener(node, &listener);
+            }
+            if listener.passive
+                && let Some(state) = self.events.borrow_mut().get_mut(&event)
+            {
+                state.in_passive = true;
+            }
+            let result = cx.call(
+                listener.callback,
+                this.clone(),
+                vec![HostValue::Script(handle)],
+            );
+            if let Some(state) = self.events.borrow_mut().get_mut(&event) {
+                state.in_passive = false;
+            }
+            if listener.once {
+                cx.release(listener.callback);
+            }
+            if let Err(error) = result {
+                cx.report(error)?;
+            }
+            let stop = self
+                .events
+                .borrow()
+                .get(&event)
+                .is_some_and(|state| state.stop_immediate);
+            if stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_listener(&self, node: NodeId, listener: &Listener) {
+        listener.removed.set(true);
+        if let Some(list) = self.listeners.borrow_mut().get_mut(&node) {
+            list.retain(|other| !Rc::ptr_eq(&other.removed, &listener.removed));
+        }
+    }
+
+    /// A member of `Event` or `MouseEvent`.
+    fn event_member(&self, member: Member, event: u64) -> Result<HostValue, Error> {
+        let mut events = self.events.borrow_mut();
+        let Some(state) = events.get_mut(&event) else {
+            return Err(unsupported("an event the page forgot"));
+        };
+        let document = self.document.borrow();
+        Ok(match member.name {
+            "type" => HostValue::String(Arc::clone(&state.kind)),
+            "target" | "srcElement" => wrap(&document, state.target),
+            "currentTarget" => wrap(&document, state.current),
+            "eventPhase" => HostValue::Number(f64::from(state.phase)),
+            "bubbles" => HostValue::Boolean(state.bubbles),
+            "cancelable" => HostValue::Boolean(state.cancelable),
+            "composed" => HostValue::Boolean(state.composed),
+            "isTrusted" => HostValue::Boolean(state.trusted),
+            "defaultPrevented" => HostValue::Boolean(state.canceled),
+            "timeStamp" => HostValue::Number(0.0),
+            "preventDefault" => {
+                if state.cancelable && !state.in_passive {
+                    state.canceled = true;
+                }
+                HostValue::Undefined
+            }
+            "stopPropagation" => {
+                state.stop = true;
+                HostValue::Undefined
+            }
+            "stopImmediatePropagation" => {
+                state.stop = true;
+                state.stop_immediate = true;
+                HostValue::Undefined
+            }
+            name => {
+                return Err(unsupported(format!(
+                    "`{name}` of events is not supported yet"
+                )));
+            }
+        })
+    }
 }
 
 /// The HTML of the body's children, on the realm's thread.
@@ -61,6 +380,10 @@ impl Dom {
         );
         let dom = Rc::new(Dom {
             document: RefCell::new(parsed.into_document()),
+            listeners: RefCell::new(HashMap::new()),
+            events: RefCell::new(HashMap::new()),
+            next_event: Cell::new(0),
+            clicking: RefCell::new(HashSet::new()),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -280,9 +603,10 @@ impl Host for Dom {
             HostClass {
                 name: "EventTarget",
                 parent: None,
-                methods: vec![],
+                methods: vec![("addEventListener", 2), ("removeEventListener", 2)],
                 accessors: vec![],
-                unprovided: vec!["addEventListener", "removeEventListener", "dispatchEvent"],
+                unprovided: vec!["dispatchEvent"],
+                transient: false,
             },
             HostClass {
                 name: "Node",
@@ -322,6 +646,7 @@ impl Host for Dom {
                     "lookupNamespaceURI",
                     "isDefaultNamespace",
                 ],
+                transient: false,
             },
             HostClass {
                 name: "Document",
@@ -399,6 +724,7 @@ impl Host for Dom {
                     "onreadystatechange",
                     "onvisibilitychange",
                 ],
+                transient: false,
             },
             HostClass {
                 name: "Element",
@@ -472,11 +798,12 @@ impl Host for Dom {
                     "animate",
                     "requestFullscreen",
                 ],
+                transient: false,
             },
             HostClass {
                 name: "HTMLElement",
                 parent: Some(ELEMENT),
-                methods: vec![],
+                methods: vec![("click", 0)],
                 accessors: vec![],
                 unprovided: vec![
                     "style",
@@ -493,7 +820,6 @@ impl Host for Dom {
                     "offsetLeft",
                     "offsetWidth",
                     "offsetHeight",
-                    "click",
                     "focus",
                     "blur",
                     "contentEditable",
@@ -524,6 +850,7 @@ impl Host for Dom {
                     "onerror",
                     "onscroll",
                 ],
+                transient: false,
             },
             HostClass {
                 name: "CharacterData",
@@ -543,6 +870,7 @@ impl Host for Dom {
                     "previousElementSibling",
                     "nextElementSibling",
                 ],
+                transient: false,
             },
             HostClass {
                 name: "Text",
@@ -550,6 +878,7 @@ impl Host for Dom {
                 methods: vec![],
                 accessors: vec![],
                 unprovided: vec!["splitText", "wholeText", "assignedSlot"],
+                transient: false,
             },
             HostClass {
                 name: "Comment",
@@ -557,6 +886,7 @@ impl Host for Dom {
                 methods: vec![],
                 accessors: vec![],
                 unprovided: vec![],
+                transient: false,
             },
             HostClass {
                 name: "DocumentType",
@@ -571,8 +901,69 @@ impl Host for Dom {
                     "remove",
                     "replaceWith",
                 ],
+                transient: false,
+            },
+            HostClass {
+                name: "Event",
+                parent: None,
+                methods: vec![
+                    ("preventDefault", 0),
+                    ("stopPropagation", 0),
+                    ("stopImmediatePropagation", 0),
+                ],
+                accessors: vec![
+                    ("type", false),
+                    ("target", false),
+                    ("srcElement", false),
+                    ("currentTarget", false),
+                    ("eventPhase", false),
+                    ("bubbles", false),
+                    ("cancelable", false),
+                    ("composed", false),
+                    ("isTrusted", false),
+                    ("defaultPrevented", false),
+                    ("timeStamp", false),
+                ],
+                unprovided: vec!["composedPath", "initEvent", "cancelBubble", "returnValue"],
+                transient: true,
+            },
+            HostClass {
+                name: "MouseEvent",
+                parent: Some(EVENT),
+                methods: vec![],
+                accessors: vec![],
+                unprovided: vec![
+                    "clientX",
+                    "clientY",
+                    "screenX",
+                    "screenY",
+                    "pageX",
+                    "pageY",
+                    "offsetX",
+                    "offsetY",
+                    "x",
+                    "y",
+                    "movementX",
+                    "movementY",
+                    "button",
+                    "buttons",
+                    "altKey",
+                    "ctrlKey",
+                    "shiftKey",
+                    "metaKey",
+                    "relatedTarget",
+                    "detail",
+                    "view",
+                    "which",
+                    "getModifierState",
+                ],
+                transient: true,
             },
         ]
+    }
+
+    fn release(&self, object: HostObject) {
+        self.events.borrow_mut().remove(&object.id);
     }
 
     fn globals(&self) -> Vec<(&'static str, HostValue)> {
@@ -587,9 +978,13 @@ impl Host for Dom {
         this: HostObject,
         args: Vec<HostValue>,
     ) -> Result<HostValue, Error> {
+        if member.class == EVENT {
+            return self.event_member(member, this.id);
+        }
         let node = node_id(this).ok_or_else(|| unsupported("an unknown node"))?;
         let arg = |index: usize| args.get(index).cloned().unwrap_or(HostValue::Undefined);
         let interface = match member.class {
+            EVENT_TARGET => "EventTarget",
             DOCUMENT => "Document",
             ELEMENT => "Element",
             CHARACTER_DATA => "CharacterData",
@@ -743,6 +1138,68 @@ impl Host for Dom {
                 }
                 document.detach(child).map_err(tree_error)?;
                 Ok(arg(0))
+            }
+
+            // EventTarget.
+            ("addEventListener" | "removeEventListener", Access::Call) => {
+                need(2)?;
+                let kind = cx.to_string(&arg(0))?;
+                let callback = match arg(1) {
+                    HostValue::Undefined | HostValue::Null => return Ok(HostValue::Undefined),
+                    HostValue::Script(handle) if cx.is_function(handle) => handle,
+                    HostValue::Script(_) | HostValue::Object(_) => {
+                        return Err(unsupported(
+                            "a listener that is an object with `handleEvent` is not supported yet",
+                        ));
+                    }
+                    _ => {
+                        return Err(script_error(
+                            "TypeError",
+                            &format!(
+                                "Failed to execute '{}' on 'EventTarget': parameter 2 is not of type 'Object'.",
+                                member.name
+                            ),
+                        ));
+                    }
+                };
+                let adding = member.name == "addEventListener";
+                let (capture, once, passive) = Self::listener_options(cx, &arg(2), adding)?;
+                let existing = self.listeners.borrow().get(&node).and_then(|list| {
+                    list.iter()
+                        .find(|listener| {
+                            *listener.kind == *kind
+                                && listener.capture == capture
+                                && cx.same(listener.callback, callback)
+                        })
+                        .cloned()
+                });
+                match (adding, existing) {
+                    (true, None) => {
+                        cx.keep(callback);
+                        self.listeners
+                            .borrow_mut()
+                            .entry(node)
+                            .or_default()
+                            .push(Listener {
+                                kind,
+                                callback,
+                                capture,
+                                once,
+                                passive,
+                                removed: Rc::new(Cell::new(false)),
+                            });
+                    }
+                    (false, Some(listener)) => {
+                        self.remove_listener(node, &listener);
+                        cx.release(listener.callback);
+                    }
+                    _ => {}
+                }
+                Ok(HostValue::Undefined)
+            }
+            ("click", Access::Call) => {
+                self.click(cx, node, false)?;
+                Ok(HostValue::Undefined)
             }
 
             // Document.

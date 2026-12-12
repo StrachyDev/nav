@@ -27,8 +27,18 @@ fn error_line(error: &nav_js::Error) -> String {
     }
 }
 
+/// What a page printed, and what it threw: an exception a listener threw,
+/// which the page reports and goes on, prints as `Uncaught` and the error,
+/// as the browser's `error` event reports it.
 fn record(lines: &mut Vec<String>, result: &Result<Value, nav_js::Error>, output: &[String]) {
-    lines.extend(output.iter().map(|line| format!("log\t{line}")));
+    lines.extend(
+        output
+            .iter()
+            .map(|line| match line.strip_prefix("Uncaught ") {
+                Some(error) => format!("error\t{error}"),
+                None => format!("log\t{line}"),
+            }),
+    );
     if let Err(error) = result {
         lines.push(error_line(error));
     }
@@ -110,7 +120,18 @@ fn json_strings(text: &str) -> Vec<String> {
 #[test]
 fn documents_change_as_in_a_browser() {
     let _turn = turn();
-    let table = include_str!("data/dom.tsv");
+    check_table(include_str!("data/dom.tsv"), 40);
+}
+
+/// Listeners and the dispatch of events; `tests/data/gen-events.js`
+/// generates the table.
+#[test]
+fn events_dispatch_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/events.tsv"), 20);
+}
+
+fn check_table(table: &str, minimum: usize) {
     let mut failures = Vec::new();
     let mut count = 0;
     for line in table.lines().filter(|line| !line.is_empty()) {
@@ -135,7 +156,7 @@ fn documents_change_as_in_a_browser() {
         failures.len(),
         failures.join("\n")
     );
-    assert!(count >= 30, "only {count} cases");
+    assert!(count >= minimum, "only {count} cases");
 }
 
 /// What a browser answers with a `DOMException` is refused, not answered
@@ -186,6 +207,52 @@ fn pages_free_everything_when_closed() {
             page.run_script(script).0.expect(script);
         }
         assert!(page.body_html().starts_with("<div id=\"a\"><p>0</p>"));
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
+/// A click from the embedder is trusted, and runs the listeners' microtasks.
+#[test]
+fn embedder_clicks_are_trusted() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        page.run_script(
+            "document.getElementById('b').addEventListener('click', (e) => { console.log('clicked', e.isTrusted, e.target.id); Promise.resolve().then(() => console.log('micro')); });",
+        )
+        .0
+        .expect("adds");
+        let (found, output) = page.click("#b");
+        assert!(found.expect("dispatches"));
+        assert_eq!(output, ["clicked true b", "micro"]);
+        let (found, _) = page.click("#missing");
+        assert!(!found.expect("looks"));
+        page.close().expect("the page closes");
+    }
+}
+
+/// Events are short-lived: their wrappers go when the scripts let go of
+/// them, so that clicks do not pile up, and listeners go with the page.
+#[test]
+fn events_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    let limits = Limits {
+        max_objects: 3_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const b = document.getElementById('b'); let n = 0; let last; b.addEventListener('click', (e) => { n++; last = e; b.self = b; }); for (let i = 0; i < 5000; i++) b.click(); [n, last.type]",
+        );
+        assert_eq!(
+            result.expect("clicks").to_string(),
+            "[5000, \"click\"]",
+            "reference: {reference}"
+        );
         page.close().expect("the page closes");
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }

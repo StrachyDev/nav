@@ -507,6 +507,7 @@ impl Realm {
                             true,
                         ),
                     };
+                    crate::host::flush_released();
                     if reply.send(answer).is_err() || broken {
                         break;
                     }

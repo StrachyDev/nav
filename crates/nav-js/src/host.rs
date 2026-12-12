@@ -78,6 +78,10 @@ pub struct HostClass {
     /// or writing them is refused, rather than reading `undefined` or
     /// making a property of the script's.
     pub unprovided: Vec<&'static str>,
+    /// Whether its objects are short-lived, as events are: their wrappers
+    /// are not kept, the host makes each once with [`HostContext::wrap`],
+    /// and [`Host::release`] tells it when the scripts let go of one.
+    pub transient: bool,
 }
 
 /// What a script asks of a member of a host class.
@@ -115,6 +119,12 @@ pub trait Host {
         this: HostObject,
         args: Vec<HostValue>,
     ) -> Result<HostValue, Error>;
+
+    /// The scripts let go of the wrapper of `object`, of a transient class:
+    /// the host may forget it.
+    fn release(&self, object: HostObject) {
+        let _ = object;
+    }
 }
 
 /// What the host may do while it runs: call the scripts' functions, keep
@@ -147,6 +157,50 @@ impl HostContext<'_> {
     /// Whether `handle` is a function.
     pub fn is_function(&self, handle: Handle) -> bool {
         matches!(handle_value(handle), Ok(JsValue::Function(_)))
+    }
+
+    /// Whether two handles hold the same value, as `===` says.
+    pub fn same(&self, a: Handle, b: Handle) -> bool {
+        match (handle_value(a), handle_value(b)) {
+            (Ok(a), Ok(b)) => crate::value::strict_equals(&a, &b),
+            _ => false,
+        }
+    }
+
+    /// The wrapper of `object`, as a handle valid during the current call,
+    /// or longer once kept: for a transient object, the one wrapper the
+    /// scripts see.
+    pub fn wrap(&mut self, object: HostObject) -> Result<Handle, Error> {
+        let handle = new_handle(JsValue::Object(wrapper(object)?));
+        self.temporary.push(handle);
+        Ok(handle)
+    }
+
+    /// Reads property `name` of `value`, getters included, as a script
+    /// would: the options object of `addEventListener`, for instance.
+    pub fn get(&mut self, value: &HostValue, name: &str) -> Result<HostValue, Error> {
+        let object = self.script_value(value.clone())?;
+        let found = crate::builtins::get(
+            self.invoke,
+            &object,
+            &PropertyKey::from_name(Arc::from(name)),
+        )?;
+        self.host_value(found)
+    }
+
+    /// Reports an exception a script threw where the host goes on, as a
+    /// browser reports one thrown by an event listener: a line `Uncaught`
+    /// then the error in the output. Errors that are not exceptions
+    /// (limits, refusals) are returned, to end the work.
+    pub fn report(&mut self, error: Error) -> Result<(), Error> {
+        if error.kind() != ErrorKind::Uncaught {
+            return Err(error);
+        }
+        let error = match heap::settle::<()>(Err(error)) {
+            Err(error) => error,
+            Ok(()) => return Ok(()),
+        };
+        heap::print(format!("Uncaught {}", error.message()))
     }
 
     /// Keeps `handle` after the current call, until [`HostContext::release`].
@@ -215,6 +269,57 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+thread_local! {
+    /// The transient objects whose wrappers were freed, for the host.
+    static RELEASED: RefCell<Vec<HostObject>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A wrapper is being freed, with its internal state `elements`: a
+/// transient object is noted for [`flush_released`]. Called while the heap
+/// frees, so it only takes note.
+pub(crate) fn wrapper_freed(elements: &[JsValue]) {
+    let number = |slot: usize| match elements.get(slot) {
+        Some(JsValue::Number(number)) => Some(*number),
+        _ => None,
+    };
+    let (Some(class), Some(id)) = (number(0), number(1)) else {
+        return;
+    };
+    let object = HostObject {
+        class: class as u32,
+        id: id as u64,
+    };
+    let transient = STATE.with(|state| {
+        state
+            .try_borrow()
+            .ok()
+            .and_then(|state| {
+                state
+                    .classes
+                    .get(object.class as usize)
+                    .map(|class| class.transient)
+            })
+            .unwrap_or(false)
+    });
+    if transient {
+        let _ = RELEASED.try_with(|released| released.borrow_mut().push(object));
+    }
+}
+
+/// Tells the host which transient objects the scripts let go of.
+pub(crate) fn flush_released() {
+    let released = RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()));
+    if released.is_empty() {
+        return;
+    }
+    let host = STATE.with(|state| state.borrow().host.clone());
+    if let Some(host) = host {
+        for object in released {
+            host.release(object);
+        }
+    }
 }
 
 fn missing_host() -> Error {
@@ -375,13 +480,23 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
 pub(crate) fn uninstall() {
     let state = STATE.with(|state| std::mem::take(&mut *state.borrow_mut()));
     drop(state);
+    let released = RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()));
+    drop(released);
 }
 
-/// The wrapper of `object`, made on first use.
+/// The wrapper of `object`, made on first use and kept, unless its class
+/// is transient.
 fn wrapper(object: HostObject) -> Result<ObjectRef, Error> {
     if let Some(existing) = STATE.with(|state| state.borrow().wrappers.get(&object).cloned()) {
         return Ok(existing);
     }
+    let transient = STATE.with(|state| {
+        state
+            .borrow()
+            .classes
+            .get(object.class as usize)
+            .is_some_and(|class| class.transient)
+    });
     let prototype = STATE.with(|state| {
         state
             .borrow()
@@ -398,9 +513,11 @@ fn wrapper(object: HostObject) -> Result<ObjectRef, Error> {
     let wrapper = heap::new_internal_object(Internal::Host, &prototype)?;
     heap::set_internal_slot(&wrapper, 0, JsValue::Number(f64::from(object.class)));
     heap::set_internal_slot(&wrapper, 1, JsValue::Number(object.id as f64));
-    STATE.with(|state| {
-        state.borrow_mut().wrappers.insert(object, wrapper.clone());
-    });
+    if !transient {
+        STATE.with(|state| {
+            state.borrow_mut().wrappers.insert(object, wrapper.clone());
+        });
+    }
     Ok(wrapper)
 }
 

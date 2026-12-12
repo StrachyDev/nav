@@ -48,6 +48,20 @@ impl Page {
         self.realm.advance(ms)
     }
 
+    /// Clicks the first element `selectors` matches, as a user would: a
+    /// trusted `click` event, then the microtasks its listeners queued.
+    /// Returns whether an element matched, and the lines printed.
+    pub fn click(&mut self, selectors: &str) -> (Result<bool, Error>, Vec<String>) {
+        let (sender, receiver) = mpsc::channel();
+        let selectors = selectors.to_owned();
+        let (result, output) = self.realm.run_host(move |cx| {
+            let found = dom::click(cx, &selectors)?;
+            let _ = sender.send(found);
+            Ok(())
+        });
+        (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
     /// The HTML of the body's children, as `document.body.innerHTML` reads
     /// it; empty without a body.
     pub fn body_html(&mut self) -> String {
