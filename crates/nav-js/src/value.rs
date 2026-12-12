@@ -159,6 +159,7 @@ pub(crate) fn type_name(value: &JsValue) -> &'static str {
 
 /// `ToPrimitive`: an object becomes its string, a function its source text;
 /// a primitive stays itself.
+#[inline]
 pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
         JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
@@ -167,6 +168,7 @@ pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     }
 }
 
+#[inline]
 pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
     Ok(match value {
         JsValue::Undefined => f64::NAN,
@@ -192,6 +194,7 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
     })
 }
 
+#[inline]
 pub(crate) fn to_boolean(value: &JsValue) -> bool {
     match value {
         JsValue::Undefined | JsValue::Null => false,
@@ -207,6 +210,7 @@ pub(crate) fn type_of(value: &JsValue) -> &'static str {
 }
 
 /// `===`: objects are equal only to themselves.
+#[inline]
 pub(crate) fn strict_equals(a: &JsValue, b: &JsValue) -> bool {
     match (a, b) {
         (JsValue::Undefined, JsValue::Undefined) | (JsValue::Null, JsValue::Null) => true,
@@ -329,6 +333,7 @@ pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
 
 /// `<`, `>`, `<=` and `>=`: operands become primitives, and compare as
 /// strings only when both are strings.
+#[inline]
 pub(crate) fn compare(op: CompareOp, a: &JsValue, b: &JsValue) -> Result<bool, Error> {
     let a = to_primitive(a)?;
     let b = to_primitive(b)?;
@@ -339,6 +344,7 @@ pub(crate) fn compare(op: CompareOp, a: &JsValue, b: &JsValue) -> Result<bool, E
 }
 
 /// Any comparison with NaN is false.
+#[inline]
 pub(crate) fn compare_numbers(op: CompareOp, a: f64, b: f64) -> bool {
     match op {
         CompareOp::Lt => a < b,
