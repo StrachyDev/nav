@@ -881,10 +881,48 @@ impl Host for Dom {
                 document.remove_attribute(node, &name).map_err(tree_error)?;
                 Ok(HostValue::Undefined)
             }
-            ("innerHTML" | "title", Access::Set) => Err(unsupported(format!(
-                "setting `{}` is not supported yet",
-                member.name
-            ))),
+            ("title", Access::Set) => Err(unsupported("setting `title` is not supported yet")),
+            ("innerHTML", Access::Set) => {
+                // `[LegacyNullToEmptyString]`.
+                let text = match arg(0) {
+                    HostValue::Null => Arc::from(""),
+                    other => cx.to_string(&other)?,
+                };
+                let context = {
+                    let document = self.document.borrow();
+                    match document.node(node).map(nav_dom::Node::data) {
+                        Some(NodeData::Element(element))
+                            if element.namespace() == HTML_NAMESPACE =>
+                        {
+                            element.name().to_owned()
+                        }
+                        _ => {
+                            return Err(unsupported(
+                                "setting `innerHTML` of an element outside HTML is not supported yet",
+                            ));
+                        }
+                    }
+                };
+                let fragment = nav_html::parse_fragment(
+                    &text,
+                    &context,
+                    nav_html::ParseOptions::default().scripting_enabled(true),
+                )
+                .into_document();
+                let Some(root) = document_element(&fragment) else {
+                    return Ok(HostValue::Undefined);
+                };
+                let mut document = self.document.borrow_mut();
+                let children: Vec<NodeId> = document.children(node).collect();
+                for child in children {
+                    document.detach(child).map_err(tree_error)?;
+                }
+                for child in fragment.children(root) {
+                    let copy = document.import(&fragment, child).map_err(tree_error)?;
+                    document.append_child(node, copy).map_err(tree_error)?;
+                }
+                Ok(HostValue::Undefined)
+            }
             ("innerHTML", Access::Get) => Ok(string(nav_dom::serialize_children(
                 &self.document.borrow(),
                 node,

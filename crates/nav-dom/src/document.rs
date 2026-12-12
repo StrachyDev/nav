@@ -227,6 +227,31 @@ impl Document {
         Ok(())
     }
 
+    /// Copies `node` of `from`, with its descendants, into this document;
+    /// returns the copy, detached.
+    pub fn import(&mut self, from: &Document, node: NodeId) -> Result<NodeId, TreeError> {
+        let data = from
+            .node(node)
+            .ok_or(TreeError::UnknownNode)?
+            .data()
+            .clone();
+        let copy = self.push(data);
+        let mut pending = vec![(node, copy)];
+        while let Some((original, parent)) = pending.pop() {
+            for child in from.children(original) {
+                let data = from
+                    .node(child)
+                    .ok_or(TreeError::UnknownNode)?
+                    .data()
+                    .clone();
+                let copied = self.push(data);
+                self.append_child(parent, copied)?;
+                pending.push((child, copied));
+            }
+        }
+        Ok(copy)
+    }
+
     /// Replaces the data of a text or comment node.
     pub fn set_character_data(&mut self, node: NodeId, data: &str) -> Result<(), TreeError> {
         let node = self

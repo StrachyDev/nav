@@ -109,6 +109,28 @@ pub fn parse(text: &str) -> ParsedDocument {
     parse_with_options(text, ParseOptions::default())
 }
 
+/// Parses `text` as the HTML fragment parsing algorithm does for a context
+/// element named `context` in the HTML namespace, as `innerHTML` does: the
+/// nodes it makes are the children of the returned document's root
+/// element.
+pub fn parse_fragment(text: &str, context: &str, options: ParseOptions) -> ParsedDocument {
+    let mut opts = ParseOpts::default();
+    opts.tree_builder.scripting_enabled = options.scripting_enabled;
+    let name = html5ever::QualName::new(
+        None,
+        html5ever::ns!(html),
+        html5ever::LocalName::from(context),
+    );
+    html5ever::parse_fragment(
+        sink::DomSink::new(),
+        opts,
+        name,
+        Vec::new(),
+        options.scripting_enabled,
+    )
+    .one(text)
+}
+
 /// Parses an HTML document from UTF-8 text with explicit options.
 pub fn parse_with_options(text: &str, options: ParseOptions) -> ParsedDocument {
     let mut opts = ParseOpts::default();

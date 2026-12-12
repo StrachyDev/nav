@@ -535,3 +535,24 @@ fn serializes_children_as_html() {
         "<div title=\"a&quot;b&lt;c&gt;&amp;&nbsp;\">1 &lt; 2 &amp; 3 &gt; 0&nbsp;<br><script>if (a < b && c) {}</script><!-- note --></div>"
     );
 }
+
+#[test]
+fn imports_a_subtree_from_another_document() {
+    let mut source = Document::new();
+    let div = source.create_element("div", [Attribute::new("id", "a")]);
+    let text = source.create_text("t");
+    let em = source.create_element("em", []);
+    let inner = source.create_text("e");
+    source.append_child(div, text).expect("append");
+    source.append_child(div, em).expect("append");
+    source.append_child(em, inner).expect("append");
+    let mut target = Document::new();
+    let copy = target.import(&source, div).expect("imports");
+    let root = target.root();
+    target.append_child(root, copy).expect("append");
+    assert_eq!(
+        nav_dom::serialize_children(&target, root),
+        "<div id=\"a\">t<em>e</em></div>"
+    );
+    assert_eq!(nav_dom::serialize_children(&source, div), "t<em>e</em>");
+}

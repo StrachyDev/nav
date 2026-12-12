@@ -143,7 +143,7 @@ fn documents_change_as_in_a_browser() {
 #[test]
 fn what_would_throw_a_dom_exception_is_refused() {
     let _turn = turn();
-    let html = "<!doctype html><html><head></head><body><div id=a><p id=b></p></div></body></html>";
+    let html = "<!doctype html><html><head></head><body><div id=a><p id=b></p></div><svg id=g></svg></body></html>";
     for script in [
         "document.getElementById('b').appendChild(document.getElementById('a'))",
         "document.body.removeChild(document.getElementById('b'))",
@@ -155,7 +155,7 @@ fn what_would_throw_a_dom_exception_is_refused() {
         "document.querySelector('input:checked')",
         "document.querySelector('')",
         "document.body.outerHTML = 'x'",
-        "document.getElementById('a').innerHTML = '<b>x</b>'",
+        "document.getElementById('g').innerHTML = '<b>x</b>'",
     ] {
         for reference in [false, true] {
             let mut page = Page::new(html, Limits::default(), reference).expect("a page");

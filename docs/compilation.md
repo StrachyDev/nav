@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6d) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM ; reste : événements, collections, `innerHTML` en écriture, styles, liaisons DOM au-dessus de `nav-dom` (avec M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6d) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM ; reste : événements, collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, qui attend M2 (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2016,7 +2016,9 @@ exécute ses scripts dans un royaume dont l'hôte est le document `nav-dom`.
   `insertBefore`, `removeChild`, `contains`), `Document` (`documentElement`,
   `head`, `body`, `title`, `getElementById`, `querySelector`,
   `createElement`, `createTextNode`, `createComment`), `Element` (`tagName`,
-  `id`, `className`, attributs, `innerHTML` en lecture, enfants et voisins
+  `id`, `className`, attributs, `innerHTML` (en écriture, par l'algorithme
+  d'analyse de fragment de HTML avec l'élément pour contexte, via
+  `nav_html::parse_fragment` et `Document::import`), enfants et voisins
   éléments, `querySelector`, `matches`, `closest`), `HTMLElement`,
   `CharacterData` (`data`, `length`), `Text`, `Comment`, `DocumentType`. Les
   messages de Chromium pour un argument manquant ou d'une autre sorte.
@@ -2041,7 +2043,7 @@ La référence est Chromium : `tests/data/gen-dom.js`, exécuté dans une page,
 lance chaque cas dans une `iframe` (le corps, puis les scripts en fin de
 corps), attend, retire les `<script>` et lit `body.innerHTML`.
 
-Vérification : 33 cas identiques à Chromium 156 dans les deux interprètes
+Vérification : 43 cas identiques à Chromium 156 dans les deux interprètes
 (journaux, erreurs, corps final), dont un rendu de liste mis à jour par une
 minuterie ; 11 refus ; test de fuite : enveloppes en cycle, nœuds créés,
 minuterie en attente, tout libéré avec la page.
@@ -2095,7 +2097,7 @@ minuterie en attente, tout libéré avec la page.
 | 2026-12-12 | `91dac33` | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 86 suites de scripts identiques à Node.js ; bancs inchangés |
 | 2026-12-12 | `6a47fac` | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
-| 2026-12-12 | — | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM | 33 cas identiques à Chromium |
+| 2026-12-12 | — | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
 
 ## 8. Questions ouvertes
 

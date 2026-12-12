@@ -44,6 +44,17 @@
     ["<div id=a></div>", ["Promise.resolve().then(() => { document.getElementById('a').textContent = 'micro'; }); document.getElementById('a').textContent = 'sync'; console.log(document.getElementById('a').textContent)"], 0],
     ["<p id=a class='one two'>x</p>", ["const a = document.getElementById('a'); console.log(a.matches('.one.two'), a.matches('p#a'), a.matches('div, p'), a.closest('body') === document.body, a.closest('html') === document.documentElement, a.closest('div'))"], 0],
     ["<div id=a>x</div>", ["const a = document.getElementById('a'); const keys = []; for (const k of ['appendChild', 'textContent', 'tagName', 'getAttribute']) keys.push(k in a); console.log(keys.join(), typeof a.appendChild, a.appendChild.name, a.appendChild.length)"], 0],
+    // Setting innerHTML: the fragment parsing algorithm with the element as context.
+    ["<div id=a>old</div>", ["const a = document.getElementById('a'); a.innerHTML = '<b>bold</b> &amp; <i>it</i><!--c-->'; console.log(a.childElementCount, a.firstChild.tagName, a.textContent, a.innerHTML)"], 0],
+    ["<table><tbody id=t></tbody></table>", ["const t = document.getElementById('t'); t.innerHTML = '<tr><td>1</td></tr>'; console.log(t.innerHTML, t.firstChild.tagName)"], 0],
+    ["<div id=a></div>", ["const a = document.getElementById('a'); a.innerHTML = '<p>one<p>two<ul><li>x</ul>'; console.log(a.innerHTML)"], 0],
+    ["<div id=a></div>", ["let ran = false;", "document.getElementById('a').innerHTML = '<script>ran = true</scr' + 'ipt><b>after</b>'; console.log(ran, document.getElementById('a').childElementCount); document.getElementById('a').removeChild(document.getElementById('a').firstChild);"], 0],
+    ["<p id=p>x</p>", ["const p = document.getElementById('p'); p.innerHTML = null; console.log(JSON.stringify(p.innerHTML)); p.innerHTML = 42; console.log(p.innerHTML)"], 0],
+    ["<textarea id=t></textarea><style id=s></style>", ["const t = document.getElementById('t'); t.innerHTML = '<b>x</b>'; document.getElementById('s').innerHTML = 'p > a { color: red }'; console.log(t.innerHTML, t.childElementCount, document.getElementById('s').innerHTML)"], 0],
+    ["<div id=a></div>", ["const a = document.getElementById('a'); a.innerHTML = 'a&nbsp;b &lt;c&gt; &copy; &#x1F600; &amp'; console.log(a.textContent, a.innerHTML)"], 0],
+    ["<div id=a><span id=s>1</span></div>", ["const s = document.getElementById('s'); document.getElementById('a').innerHTML = '<em>2</em>'; console.log(s.parentNode, document.getElementById('s'), s.textContent)"], 0],
+    ["<div id=a></div>", ["const a = document.getElementById('a'); a.innerHTML = '<a href=\"x\" title=\"q&quot;\" data-x>t</a><input disabled>'; console.log(a.innerHTML, a.firstChild.getAttribute('title'), a.firstChild.hasAttribute('data-x'))"], 0],
+    ["<ul id=list></ul>", ["const items = ['<b>bold</b>', 'a & b', 'plain']; const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); document.getElementById('list').innerHTML = items.map((item) => '<li>' + esc(item) + '</li>').join('');", "console.log(document.querySelector('#list li:nth-child(2)').textContent)"], 0],
   ];
   const run = ([body, scripts, wait], index) => new Promise((resolve) => {
     const lines = [];
