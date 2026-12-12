@@ -1,0 +1,17 @@
+[package]
+name = "nav-dom-js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "DOM bindings of the Nav browser: the document as nav-js scripts see it."
+
+[dependencies]
+nav-css = { path = "../nav-css" }
+nav-dom = { path = "../nav-dom" }
+nav-html = { path = "../nav-html" }
+nav-js = { path = "../nav-js" }
+
+[lints]
+workspace = true

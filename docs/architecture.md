@@ -112,6 +112,9 @@ nav/
 │   │   ├── src/history.rs
 │   │   ├── src/pages.rs
 │   │   └── src/snapshot.rs
+│   ├── nav-dom-js/
+│   │   ├── src/lib.rs
+│   │   └── src/dom.rs
 │   └── nav-js/
 │       ├── src/lib.rs
 │       ├── src/main.rs
@@ -287,10 +290,10 @@ sont écrits sur la sortie d'erreur.
 
 ### `nav-js`
 
-Compilateur JavaScript expérimental (étapes M6a à M6s de
-[`compilation.md`](compilation.md)), isolé du moteur : aucune crate ne dépend
-de lui et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
-JavaScript dans les pages.
+Compilateur JavaScript expérimental (étapes M6a à M6t de
+[`compilation.md`](compilation.md)), isolé du moteur : seule `nav-dom-js` en
+dépend, et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
+JavaScript dans les pages que le moteur affiche.
 
 C'est la seule crate du workspace où du code `unsafe` est possible : elle
 remplace `unsafe_code = "forbid"` par `deny`, et seul `src/native.rs`
@@ -330,6 +333,16 @@ l'autorise, pour exécuter le code machine généré par Cranelift.
   autre moteur) et `bench`, qui
   compare l'interprète de référence, l'interprète typé et le code natif, et
   rapporte la mémoire.
+
+### `nav-dom-js`
+
+Liaisons DOM (étape M6t de [`compilation.md`](compilation.md)) : `Page`
+analyse un document avec `nav-html` et exécute ses scripts dans un royaume
+`nav-js` dont l'hôte est le document (`Node`, `Document`, `Element`,
+`Text`…), avec `nav-css` pour `querySelector`. Le moteur n'en dépend pas
+(invariant 7 de `compilation.md`) : les pages qu'il affiche restent sans
+JavaScript. Ce que Chromium ferait d'une `DOMException`, et les membres que
+les navigateurs ont et qui ne sont pas écrits, sont refusés.
 
 ### `nav-net`
 

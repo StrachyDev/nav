@@ -17,6 +17,15 @@ impl NodeId {
         Self(NonZeroU32::new(value).expect("node index is non-zero"))
     }
 
+    /// The node at arena index `index`, as [`NodeId::index`] gives it, for
+    /// an embedder that names nodes by number; `None` past `u32::MAX`.
+    /// Whether the document has such a node is for [`crate::Document::node`]
+    /// to say.
+    pub fn from_arena_index(index: usize) -> Option<Self> {
+        let value = u32::try_from(index.checked_add(1)?).ok()?;
+        NonZeroU32::new(value).map(Self)
+    }
+
     /// Returns the arena index of this node.
     ///
     /// The index is only meaningful for the document that created the node.

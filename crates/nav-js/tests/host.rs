@@ -52,12 +52,14 @@ impl Host for Counters {
                 parent: None,
                 methods: vec![("addEventListener", 2)],
                 accessors: vec![],
+                unprovided: vec!["dispatchEvent"],
             },
             HostClass {
                 name: "Counter",
                 parent: Some(EVENT_TARGET),
                 methods: vec![("increment", 0), ("add", 1), ("fail", 0), ("notify", 1)],
                 accessors: vec![("value", true), ("label", false)],
+                unprovided: vec![],
             },
         ]
     }
@@ -213,7 +215,7 @@ fn members_call_the_host() {
             "=> [\"increment\", 0, 1]",
             "=> \"function increment() { [native code] }\"",
             "=> \"increment,add,fail,notify,value,label\"",
-            "=> \"increment,add,fail,notify,value,label,addEventListener\"",
+            "=> \"increment,add,fail,notify,value,label,addEventListener,dispatchEvent\"",
             "=> true",
             "=> undefined",
         ]
@@ -246,7 +248,15 @@ fn members_check_their_receiver() {
 #[test]
 fn host_globals_are_neither_declared_nor_assigned() {
     let _turn = turn();
-    let results = both_ways(&["let counter = 1;", "counter = 1", "typeof document"]);
+    let results = both_ways(&[
+        "let counter = 1;",
+        "counter = 1",
+        "typeof document",
+        "document.dispatchEvent",
+        "document.dispatchEvent = 1",
+    ]);
+    assert!(results[3].starts_with("!! Unsupported"), "{}", results[3]);
+    assert!(results[4].starts_with("!! Unsupported"), "{}", results[4]);
     assert!(results[0].starts_with("!! Unsupported"), "{}", results[0]);
     assert!(results[1].starts_with("!! Unsupported"), "{}", results[1]);
     assert_eq!(results[2], "=> \"object\"");

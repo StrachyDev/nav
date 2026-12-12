@@ -1406,6 +1406,16 @@ name = "nav-dom"
 version = "0.1.0"
 
 [[package]]
+name = "nav-dom-js"
+version = "0.1.0"
+dependencies = [
+ "nav-css",
+ "nav-dom",
+ "nav-html",
+ "nav-js",
+]
+
+[[package]]
 name = "nav-engine"
 version = "0.1.0"
 dependencies = [

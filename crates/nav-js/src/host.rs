@@ -74,6 +74,10 @@ pub struct HostClass {
     pub methods: Vec<(&'static str, u32)>,
     /// Accessors, and whether each has a setter.
     pub accessors: Vec<(&'static str, bool)>,
+    /// Members browsers have that the host does not provide yet: reading
+    /// or writing them is refused, rather than reading `undefined` or
+    /// making a property of the script's.
+    pub unprovided: Vec<&'static str>,
 }
 
 /// What a script asks of a member of a host class.
@@ -185,9 +189,17 @@ pub fn script_error(name: &str, message: &str) -> Error {
     Error::new(ErrorKind::Uncaught, format!("{name}: {message}"))
 }
 
+/// What the host refuses to do, rather than doing it differently from a
+/// browser.
+pub fn unsupported(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Unsupported, message)
+}
+
 /// A member of a host class, as the realm numbers them.
 struct Installed {
     member: Member,
+    /// A member the host does not provide: using it is refused.
+    unprovided: bool,
 }
 
 #[derive(Default)]
@@ -238,6 +250,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
                     name,
                     access: Access::Call,
                 },
+                unprovided: false,
             });
             let function = heap::new_function(
                 Callable::Host {
@@ -266,6 +279,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
                     name,
                     access: Access::Get,
                 },
+                unprovided: false,
             });
             let get = heap::new_function(
                 Callable::Host {
@@ -283,6 +297,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
                         name,
                         access: Access::Set,
                     },
+                    unprovided: false,
                 });
                 Some(JsValue::Function(heap::new_function(
                     Callable::Host {
@@ -301,6 +316,39 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
                 Definition::Accessor {
                     get: Some(JsValue::Function(get)),
                     set: Some(set.unwrap_or(JsValue::Undefined)),
+                    enumerable: true,
+                    configurable: true,
+                },
+            )?;
+        }
+        for &name in &class.unprovided {
+            let mut accessor = |access: Access, label: String| -> Result<JsValue, Error> {
+                let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+                members.push(Installed {
+                    member: Member {
+                        class: class_id,
+                        name,
+                        access,
+                    },
+                    unprovided: true,
+                });
+                Ok(JsValue::Function(heap::new_function(
+                    Callable::Host {
+                        member,
+                        name: Arc::from(label),
+                        length: u32::from(access == Access::Set),
+                    },
+                    Vec::new(),
+                )?))
+            };
+            let get = accessor(Access::Get, format!("get {name}"))?;
+            let set = accessor(Access::Set, format!("set {name}"))?;
+            heap::define_own(
+                &prototype,
+                &PropertyKey::from_name(Arc::from(name)),
+                Definition::Accessor {
+                    get: Some(get),
+                    set: Some(set),
                     enumerable: true,
                     configurable: true,
                 },
@@ -469,21 +517,33 @@ pub(crate) fn call(
     this: &JsValue,
     args: Vec<JsValue>,
 ) -> Result<JsValue, Error> {
-    let (host, member, allowed) = STATE.with(|state| {
+    let (host, member, allowed, unprovided) = STATE.with(|state| {
         let state = state.borrow();
-        let member = state
-            .members
-            .get(member as usize)
-            .map(|installed| installed.member);
+        let installed = state.members.get(member as usize);
+        let unprovided = installed.is_some_and(|installed| installed.unprovided);
+        let member = installed.map(|installed| installed.member);
         let allowed = match (member, unwrap(this)) {
             (Some(member), Some(object)) => is_a(&state.classes, object.class, member.class),
             _ => false,
         };
-        (state.host.clone(), member, allowed)
+        (state.host.clone(), member, allowed, unprovided)
     });
     let (Some(host), Some(member)) = (host, member) else {
         return Err(missing_host());
     };
+    if unprovided {
+        let class = STATE.with(|state| {
+            state
+                .borrow()
+                .classes
+                .get(member.class as usize)
+                .map_or("", |class| class.name)
+        });
+        return Err(unsupported(format!(
+            "`{}` of `{class}` is not supported yet",
+            member.name
+        )));
+    }
     let Some(object) = unwrap(this).filter(|_| allowed) else {
         return Err(script_error("TypeError", "Illegal invocation"));
     };

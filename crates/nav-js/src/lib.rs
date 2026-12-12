@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, steps M6a to M6s of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6t of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
@@ -58,6 +58,7 @@ use std::fmt;
 pub use heap::{MemoryStats, live_objects};
 pub use host::{
     Access, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,
+    unsupported,
 };
 pub use number::{number_to_string, string_to_number};
 pub use realm::Realm;

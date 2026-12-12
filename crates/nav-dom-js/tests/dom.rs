@@ -1,0 +1,192 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Scripts that read and change a document, against a browser, Chromium:
+//! `tests/data/gen-dom.js` generates the table. Every case runs in a page
+//! of each interpreter, which must agree.
+
+use std::sync::Mutex;
+
+use nav_dom_js::Page;
+use nav_js::{ErrorKind, Limits, Value};
+
+/// Tests of this file run one at a time: one of them counts live objects.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn error_line(error: &nav_js::Error) -> String {
+    match error.kind() {
+        ErrorKind::Uncaught => format!("error\t{}", error.message()),
+        ErrorKind::Syntax => format!("error\tSyntaxError: {}", error.message()),
+        other => format!("error\t{other:?}: {}", error.message()),
+    }
+}
+
+fn record(lines: &mut Vec<String>, result: &Result<Value, nav_js::Error>, output: &[String]) {
+    lines.extend(output.iter().map(|line| format!("log\t{line}")));
+    if let Err(error) = result {
+        lines.push(error_line(error));
+    }
+}
+
+fn run(body: &str, scripts: &[String], wait: f64, reference: bool) -> String {
+    let html = format!("<!doctype html><html><head></head><body>{body}</body></html>");
+    let mut page = Page::new(&html, Limits::default(), reference).expect("a page");
+    let mut lines = Vec::new();
+    for script in scripts {
+        let (result, output) = page.run_script(script);
+        record(&mut lines, &result, &output);
+    }
+    for (result, output) in page.advance(wait + 300.0) {
+        record(&mut lines, &result, &output);
+    }
+    lines.push(format!("body\t{}", page.body_html()));
+    page.close().expect("the page closes");
+    lines.join("\n")
+}
+
+/// Decodes a JSON string literal, as `JSON.stringify` writes them.
+fn json_string(text: &str) -> String {
+    let inner = text
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .expect("a JSON string");
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                let code = u32::from_str_radix(&hex, 16).expect("a \\u escape");
+                out.push(char::from_u32(code).expect("a scalar value"));
+            }
+            Some(other) => out.push(other),
+            None => panic!("a dangling escape"),
+        }
+    }
+    out
+}
+
+/// Decodes a JSON array of strings.
+fn json_strings(text: &str) -> Vec<String> {
+    let mut strings = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut end = start;
+        while let Some((index, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        strings.push(json_string(&text[start..=end]));
+    }
+    strings
+}
+
+#[test]
+fn documents_change_as_in_a_browser() {
+    let _turn = turn();
+    let table = include_str!("data/dom.tsv");
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for line in table.lines().filter(|line| !line.is_empty()) {
+        let mut columns = line.splitn(4, '\t');
+        let body = json_string(columns.next().expect("body"));
+        let scripts = json_strings(columns.next().expect("scripts"));
+        let wait: f64 = columns.next().expect("wait").parse().expect("a number");
+        let expected = json_string(columns.next().expect("expected"));
+        let typed = run(&body, &scripts, wait, false);
+        let reference = run(&body, &scripts, wait, true);
+        assert_eq!(typed, reference, "typed vs reference\n{body}\n{scripts:?}");
+        if typed != expected {
+            failures.push(format!(
+                "{body} {scripts:?}\n  expected: {expected:?}\n  actual:   {typed:?}"
+            ));
+        }
+        count += 1;
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {count} differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert!(count >= 30, "only {count} cases");
+}
+
+/// What a browser answers with a `DOMException` is refused, not answered
+/// differently, and so are selectors the engine does not match exactly.
+#[test]
+fn what_would_throw_a_dom_exception_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><div id=a><p id=b></p></div></body></html>";
+    for script in [
+        "document.getElementById('b').appendChild(document.getElementById('a'))",
+        "document.body.removeChild(document.getElementById('b'))",
+        "document.body.insertBefore(document.createElement('i'), document.getElementById('b'))",
+        "document.createTextNode('t').appendChild(document.createElement('i'))",
+        "document.appendChild(document.createElement('i'))",
+        "document.getElementById('a').setAttribute('a b', 'x')",
+        "document.createElement('1x')",
+        "document.querySelector('input:checked')",
+        "document.querySelector('')",
+        "document.body.outerHTML = 'x'",
+        "document.getElementById('a').innerHTML = '<b>x</b>'",
+    ] {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+}
+
+#[test]
+fn pages_free_everything_when_closed() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><div id=a></div></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        for script in [
+            "const a = document.getElementById('a'); a.self = a; a.list = [a, document, document.body]; document.back = a;",
+            "for (let i = 0; i < 50; i++) { const p = document.createElement('p'); p.textContent = i; p.owner = p; a.appendChild(p); }",
+            "setTimeout(() => { a.later = a; }, 1e9);",
+        ] {
+            page.run_script(script).0.expect(script);
+        }
+        assert!(page.body_html().starts_with("<div id=\"a\"><p>0</p>"));
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}

@@ -1,0 +1,66 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! DOM bindings of the Nav browser: a document as `nav-js` scripts see it.
+//!
+//! A [`Page`] parses an HTML document with `nav-html`, then runs scripts in
+//! a `nav-js` realm whose host is the document: `document`, its nodes and
+//! their interfaces, as Web IDL defines them and Chromium behaves, for the
+//! members written so far. What a browser would answer with a
+//! `DOMException`, and the members not written yet, are refused rather
+//! than answered differently.
+//!
+//! The rendering engine does not depend on this crate: invariant 7 of
+//! `docs/compilation.md` keeps scripts out of the engine until its static
+//! cache is stable. The document lives on the realm's thread; [`Page`]
+//! reads it there.
+
+mod dom;
+
+use std::sync::mpsc;
+
+use nav_js::{Error, Limits, Realm, Value};
+
+/// A document and the realm whose scripts change it.
+pub struct Page {
+    realm: Realm,
+}
+
+impl Page {
+    /// Parses `html`, as a browser's parser with scripting enabled would,
+    /// and makes a realm for its scripts: in the typed interpreter, or with
+    /// `reference`, in the reference interpreter.
+    pub fn new(html: &str, limits: Limits, reference: bool) -> Result<Page, Error> {
+        let html = html.to_owned();
+        let realm = Realm::with_host(limits, reference, move || dom::Dom::install(&html))?;
+        Ok(Page { realm })
+    }
+
+    /// Runs `source` as the page's next script, then its microtasks; see
+    /// [`Realm::run_script`].
+    pub fn run_script(&mut self, source: &str) -> (Result<Value, Error>, Vec<String>) {
+        self.realm.run_script(source)
+    }
+
+    /// Moves the page's clock on; see [`Realm::advance`].
+    pub fn advance(&mut self, ms: f64) -> Vec<(Result<Value, Error>, Vec<String>)> {
+        self.realm.advance(ms)
+    }
+
+    /// The HTML of the body's children, as `document.body.innerHTML` reads
+    /// it; empty without a body.
+    pub fn body_html(&mut self) -> String {
+        let (sender, receiver) = mpsc::channel();
+        let _ = self.realm.run_host(move |_| {
+            let _ = sender.send(dom::body_html());
+            Ok(())
+        });
+        receiver.recv().unwrap_or_default()
+    }
+
+    /// Ends the page and frees everything its scripts made.
+    pub fn close(self) -> Result<nav_js::MemoryStats, Error> {
+        self.realm.close()
+    }
+}

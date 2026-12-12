@@ -1,0 +1,988 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The document as a host of a `nav-js` realm: its interfaces, their
+//! members, and how each reads or changes the `nav-dom` tree.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nav_css::SelectorList;
+use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
+use nav_js::{
+    Access, Error, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,
+    unsupported,
+};
+
+// The interfaces, numbered by their place in `Dom::classes`.
+const EVENT_TARGET: u32 = 0;
+const NODE: u32 = 1;
+const DOCUMENT: u32 = 2;
+const ELEMENT: u32 = 3;
+const HTML_ELEMENT: u32 = 4;
+const CHARACTER_DATA: u32 = 5;
+const TEXT: u32 = 6;
+const COMMENT: u32 = 7;
+const DOCUMENT_TYPE: u32 = 8;
+
+thread_local! {
+    /// The document of the realm of this thread.
+    static DOM: RefCell<Option<Rc<Dom>>> = const { RefCell::new(None) };
+}
+
+/// The document, which the realm reaches through [`Host`].
+pub(crate) struct Dom {
+    document: RefCell<Document>,
+}
+
+/// The HTML of the body's children, on the realm's thread.
+pub(crate) fn body_html() -> String {
+    DOM.with(|dom| {
+        let dom = dom.borrow();
+        let Some(dom) = dom.as_ref() else {
+            return String::new();
+        };
+        let document = dom.document.borrow();
+        match body(&document) {
+            Some(body) => nav_dom::serialize_children(&document, body),
+            None => String::new(),
+        }
+    })
+}
+
+impl Dom {
+    /// Parses `html` and makes the host of the realm being started.
+    pub(crate) fn install(html: &str) -> Rc<dyn Host> {
+        let parsed = nav_html::parse_with_options(
+            html,
+            nav_html::ParseOptions::default().scripting_enabled(true),
+        );
+        let dom = Rc::new(Dom {
+            document: RefCell::new(parsed.into_document()),
+        });
+        DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
+        dom
+    }
+}
+
+fn node_id(object: HostObject) -> Option<NodeId> {
+    usize::try_from(object.id)
+        .ok()
+        .and_then(nav_dom::NodeId::from_arena_index)
+}
+
+/// The class of the wrapper of `node`.
+fn class_of(document: &Document, node: NodeId) -> u32 {
+    match document.node(node).map(nav_dom::Node::data) {
+        Some(NodeData::Document) => DOCUMENT,
+        Some(NodeData::Element(element)) if element.namespace() == HTML_NAMESPACE => HTML_ELEMENT,
+        Some(NodeData::Element(_)) => ELEMENT,
+        Some(NodeData::Text(_)) => TEXT,
+        Some(NodeData::Comment(_)) => COMMENT,
+        Some(NodeData::Doctype(_)) | None => DOCUMENT_TYPE,
+    }
+}
+
+fn wrap(document: &Document, node: Option<NodeId>) -> HostValue {
+    match node {
+        Some(node) => HostValue::Object(HostObject {
+            class: class_of(document, node),
+            id: node.index() as u64,
+        }),
+        None => HostValue::Null,
+    }
+}
+
+fn string(text: impl Into<Arc<str>>) -> HostValue {
+    HostValue::String(text.into())
+}
+
+fn is_element(document: &Document, node: NodeId) -> bool {
+    matches!(
+        document.node(node).map(nav_dom::Node::data),
+        Some(NodeData::Element(_))
+    )
+}
+
+fn is_html_element(document: &Document, node: NodeId) -> bool {
+    matches!(
+        document.node(node).map(nav_dom::Node::data),
+        Some(NodeData::Element(element)) if element.namespace() == HTML_NAMESPACE
+    )
+}
+
+fn parent(document: &Document, node: NodeId) -> Option<NodeId> {
+    document.node(node).and_then(nav_dom::Node::parent)
+}
+
+/// The elements under `root` in tree order, `root` excluded.
+fn descendants(document: &Document, root: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = document.children(root).collect();
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        out.push(node);
+        let mut children: Vec<NodeId> = document.children(node).collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    out
+}
+
+fn document_element(document: &Document) -> Option<NodeId> {
+    document
+        .children(document.root())
+        .find(|child| is_element(document, *child))
+}
+
+fn child_named(document: &Document, parent: NodeId, name: &str) -> Option<NodeId> {
+    document.children(parent).find(|child| {
+        matches!(
+            document.node(*child).map(nav_dom::Node::data),
+            Some(NodeData::Element(element))
+                if element.namespace() == HTML_NAMESPACE && element.name() == name
+        )
+    })
+}
+
+fn body(document: &Document) -> Option<NodeId> {
+    child_named(document, document_element(document)?, "body")
+}
+
+/// The text of a node, as `textContent` reads it: the data of a text or a
+/// comment, the text of an element's descendants, `null` otherwise.
+fn text_content(document: &Document, node: NodeId) -> HostValue {
+    match document.node(node).map(nav_dom::Node::data) {
+        Some(NodeData::Text(text) | NodeData::Comment(text)) => string(&**text),
+        Some(NodeData::Element(_)) => {
+            let mut out = String::new();
+            for descendant in descendants(document, node) {
+                if let Some(NodeData::Text(text)) =
+                    document.node(descendant).map(nav_dom::Node::data)
+                {
+                    out.push_str(text);
+                }
+            }
+            string(out)
+        }
+        _ => HostValue::Null,
+    }
+}
+
+fn element_attribute<'a>(document: &'a Document, node: NodeId, name: &str) -> Option<&'a str> {
+    match document.node(node).map(nav_dom::Node::data) {
+        Some(NodeData::Element(element)) => element.attribute(name),
+        _ => None,
+    }
+}
+
+/// An attribute name as an HTML element takes it: in ASCII lowercase.
+/// Names that are not valid XML names would throw a `DOMException`.
+fn attribute_name(
+    document: &Document,
+    node: NodeId,
+    name: &str,
+    op: &str,
+) -> Result<String, Error> {
+    let valid = !name.is_empty()
+        && !name
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | '>' | '/' | '=' | '\0'));
+    if !valid {
+        return Err(unsupported(format!(
+            "`{op}` with an invalid attribute name throws a DOMException, which is not supported yet"
+        )));
+    }
+    Ok(if is_html_element(document, node) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    })
+}
+
+/// The node an argument stands for, or V8's `TypeError` for anything else.
+fn node_argument(
+    value: &HostValue,
+    op: &str,
+    interface: &str,
+    index: usize,
+) -> Result<NodeId, Error> {
+    match value {
+        HostValue::Object(object) if object.class != EVENT_TARGET => {
+            node_id(*object).ok_or_else(|| unsupported("an unknown node"))
+        }
+        _ => Err(script_error(
+            "TypeError",
+            &format!(
+                "Failed to execute '{op}' on '{interface}': parameter {index} is not of type 'Node'."
+            ),
+        )),
+    }
+}
+
+fn arguments_needed(op: &str, interface: &str, needed: usize, given: usize) -> Error {
+    script_error(
+        "TypeError",
+        &format!(
+            "Failed to execute '{op}' on '{interface}': {needed} argument{} required, but only {given} present.",
+            if needed == 1 { "" } else { "s" }
+        ),
+    )
+}
+
+fn selector(cx: &mut HostContext<'_>, value: &HostValue) -> Result<SelectorList, Error> {
+    let text = cx.to_string(value)?;
+    SelectorList::parse(&text).map_err(|_| {
+        unsupported(format!(
+            "the selector `{text}` is not supported yet, or invalid, which throws a DOMException"
+        ))
+    })
+}
+
+/// Whether `node` may receive `child`: what the pre-insertion validity
+/// checks of the DOM standard allow without a `DOMException`.
+fn check_insertion(
+    document: &Document,
+    parent: NodeId,
+    child: NodeId,
+    op: &str,
+) -> Result<(), Error> {
+    let refused = || {
+        unsupported(format!(
+            "this `{op}` throws a DOMException, which is not supported yet"
+        ))
+    };
+    let mut ancestor = Some(parent);
+    while let Some(node) = ancestor {
+        if node == child {
+            return Err(refused());
+        }
+        ancestor = self::parent(document, node);
+    }
+    let parent_data = document.node(parent).map(nav_dom::Node::data);
+    let child_data = document.node(child).map(nav_dom::Node::data);
+    match (parent_data, child_data) {
+        (
+            Some(NodeData::Element(_)),
+            Some(NodeData::Element(_) | NodeData::Text(_) | NodeData::Comment(_)),
+        ) => Ok(()),
+        // A document keeps one element, and no text.
+        (Some(NodeData::Document), Some(NodeData::Comment(_))) => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
+impl Host for Dom {
+    fn classes(&self) -> Vec<HostClass> {
+        vec![
+            HostClass {
+                name: "EventTarget",
+                parent: None,
+                methods: vec![],
+                accessors: vec![],
+                unprovided: vec!["addEventListener", "removeEventListener", "dispatchEvent"],
+            },
+            HostClass {
+                name: "Node",
+                parent: Some(EVENT_TARGET),
+                methods: vec![
+                    ("appendChild", 1),
+                    ("removeChild", 1),
+                    ("insertBefore", 2),
+                    ("contains", 1),
+                    ("hasChildNodes", 0),
+                ],
+                accessors: vec![
+                    ("nodeType", false),
+                    ("nodeName", false),
+                    ("parentNode", false),
+                    ("parentElement", false),
+                    ("firstChild", false),
+                    ("lastChild", false),
+                    ("previousSibling", false),
+                    ("nextSibling", false),
+                    ("textContent", true),
+                ],
+                unprovided: vec![
+                    "childNodes",
+                    "ownerDocument",
+                    "isConnected",
+                    "nodeValue",
+                    "baseURI",
+                    "cloneNode",
+                    "replaceChild",
+                    "normalize",
+                    "isEqualNode",
+                    "isSameNode",
+                    "compareDocumentPosition",
+                    "getRootNode",
+                    "lookupPrefix",
+                    "lookupNamespaceURI",
+                    "isDefaultNamespace",
+                ],
+            },
+            HostClass {
+                name: "Document",
+                parent: Some(NODE),
+                methods: vec![
+                    ("getElementById", 1),
+                    ("querySelector", 1),
+                    ("createElement", 1),
+                    ("createTextNode", 1),
+                    ("createComment", 1),
+                ],
+                accessors: vec![
+                    ("documentElement", false),
+                    ("head", false),
+                    ("body", false),
+                    ("title", true),
+                ],
+                unprovided: vec![
+                    "getElementsByTagName",
+                    "getElementsByClassName",
+                    "getElementsByName",
+                    "querySelectorAll",
+                    "createDocumentFragment",
+                    "createElementNS",
+                    "createAttribute",
+                    "createEvent",
+                    "createRange",
+                    "createTreeWalker",
+                    "importNode",
+                    "adoptNode",
+                    "write",
+                    "writeln",
+                    "open",
+                    "close",
+                    "hasFocus",
+                    "elementFromPoint",
+                    "elementsFromPoint",
+                    "getSelection",
+                    "cookie",
+                    "URL",
+                    "documentURI",
+                    "location",
+                    "domain",
+                    "referrer",
+                    "lastModified",
+                    "readyState",
+                    "defaultView",
+                    "activeElement",
+                    "forms",
+                    "images",
+                    "links",
+                    "scripts",
+                    "children",
+                    "childElementCount",
+                    "firstElementChild",
+                    "lastElementChild",
+                    "append",
+                    "prepend",
+                    "replaceChildren",
+                    "doctype",
+                    "characterSet",
+                    "charset",
+                    "contentType",
+                    "compatMode",
+                    "visibilityState",
+                    "hidden",
+                    "styleSheets",
+                    "fonts",
+                    "implementation",
+                    "currentScript",
+                    "dir",
+                    "designMode",
+                    "onclick",
+                    "onload",
+                    "onreadystatechange",
+                    "onvisibilitychange",
+                ],
+            },
+            HostClass {
+                name: "Element",
+                parent: Some(NODE),
+                methods: vec![
+                    ("getAttribute", 1),
+                    ("setAttribute", 2),
+                    ("removeAttribute", 1),
+                    ("hasAttribute", 1),
+                    ("querySelector", 1),
+                    ("matches", 1),
+                    ("closest", 1),
+                ],
+                accessors: vec![
+                    ("tagName", false),
+                    ("id", true),
+                    ("className", true),
+                    ("innerHTML", true),
+                    ("firstElementChild", false),
+                    ("lastElementChild", false),
+                    ("previousElementSibling", false),
+                    ("nextElementSibling", false),
+                    ("childElementCount", false),
+                ],
+                unprovided: vec![
+                    "outerHTML",
+                    "children",
+                    "classList",
+                    "attributes",
+                    "localName",
+                    "namespaceURI",
+                    "prefix",
+                    "slot",
+                    "shadowRoot",
+                    "attachShadow",
+                    "getAttributeNames",
+                    "getAttributeNode",
+                    "getAttributeNS",
+                    "setAttributeNS",
+                    "removeAttributeNS",
+                    "hasAttributeNS",
+                    "hasAttributes",
+                    "toggleAttribute",
+                    "querySelectorAll",
+                    "getElementsByTagName",
+                    "getElementsByClassName",
+                    "insertAdjacentHTML",
+                    "insertAdjacentElement",
+                    "insertAdjacentText",
+                    "append",
+                    "prepend",
+                    "before",
+                    "after",
+                    "remove",
+                    "replaceWith",
+                    "replaceChildren",
+                    "getBoundingClientRect",
+                    "getClientRects",
+                    "scrollIntoView",
+                    "scroll",
+                    "scrollTo",
+                    "scrollBy",
+                    "scrollTop",
+                    "scrollLeft",
+                    "scrollWidth",
+                    "scrollHeight",
+                    "clientTop",
+                    "clientLeft",
+                    "clientWidth",
+                    "clientHeight",
+                    "animate",
+                    "requestFullscreen",
+                ],
+            },
+            HostClass {
+                name: "HTMLElement",
+                parent: Some(ELEMENT),
+                methods: vec![],
+                accessors: vec![],
+                unprovided: vec![
+                    "style",
+                    "dataset",
+                    "hidden",
+                    "title",
+                    "lang",
+                    "dir",
+                    "tabIndex",
+                    "innerText",
+                    "outerText",
+                    "offsetParent",
+                    "offsetTop",
+                    "offsetLeft",
+                    "offsetWidth",
+                    "offsetHeight",
+                    "click",
+                    "focus",
+                    "blur",
+                    "contentEditable",
+                    "isContentEditable",
+                    "draggable",
+                    "value",
+                    "checked",
+                    "disabled",
+                    "href",
+                    "src",
+                    "type",
+                    "name",
+                    "onclick",
+                    "oninput",
+                    "onchange",
+                    "onsubmit",
+                    "onkeydown",
+                    "onkeyup",
+                    "onkeypress",
+                    "onmousedown",
+                    "onmouseup",
+                    "onmouseover",
+                    "onmouseout",
+                    "onmousemove",
+                    "onfocus",
+                    "onblur",
+                    "onload",
+                    "onerror",
+                    "onscroll",
+                ],
+            },
+            HostClass {
+                name: "CharacterData",
+                parent: Some(NODE),
+                methods: vec![],
+                accessors: vec![("data", true), ("length", false)],
+                unprovided: vec![
+                    "appendData",
+                    "deleteData",
+                    "insertData",
+                    "replaceData",
+                    "substringData",
+                    "before",
+                    "after",
+                    "remove",
+                    "replaceWith",
+                    "previousElementSibling",
+                    "nextElementSibling",
+                ],
+            },
+            HostClass {
+                name: "Text",
+                parent: Some(CHARACTER_DATA),
+                methods: vec![],
+                accessors: vec![],
+                unprovided: vec!["splitText", "wholeText", "assignedSlot"],
+            },
+            HostClass {
+                name: "Comment",
+                parent: Some(CHARACTER_DATA),
+                methods: vec![],
+                accessors: vec![],
+                unprovided: vec![],
+            },
+            HostClass {
+                name: "DocumentType",
+                parent: Some(NODE),
+                methods: vec![],
+                accessors: vec![("name", false)],
+                unprovided: vec![
+                    "publicId",
+                    "systemId",
+                    "before",
+                    "after",
+                    "remove",
+                    "replaceWith",
+                ],
+            },
+        ]
+    }
+
+    fn globals(&self) -> Vec<(&'static str, HostValue)> {
+        let document = self.document.borrow();
+        vec![("document", wrap(&document, Some(document.root())))]
+    }
+
+    fn invoke(
+        &self,
+        cx: &mut HostContext<'_>,
+        member: Member,
+        this: HostObject,
+        args: Vec<HostValue>,
+    ) -> Result<HostValue, Error> {
+        let node = node_id(this).ok_or_else(|| unsupported("an unknown node"))?;
+        let arg = |index: usize| args.get(index).cloned().unwrap_or(HostValue::Undefined);
+        let interface = match member.class {
+            DOCUMENT => "Document",
+            ELEMENT => "Element",
+            CHARACTER_DATA => "CharacterData",
+            _ => "Node",
+        };
+        let need = |count: usize| {
+            if args.len() < count {
+                Err(arguments_needed(member.name, interface, count, args.len()))
+            } else {
+                Ok(())
+            }
+        };
+        match (member.name, member.access) {
+            // Node: the tree.
+            ("nodeType", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(HostValue::Number(
+                    match document.node(node).map(nav_dom::Node::data) {
+                        Some(NodeData::Element(_)) => 1.0,
+                        Some(NodeData::Text(_)) => 3.0,
+                        Some(NodeData::Comment(_)) => 8.0,
+                        Some(NodeData::Document) => 9.0,
+                        _ => 10.0,
+                    },
+                ))
+            }
+            ("nodeName" | "tagName", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(string(match document.node(node).map(nav_dom::Node::data) {
+                    Some(NodeData::Element(element)) if element.namespace() == HTML_NAMESPACE => {
+                        element.name().to_ascii_uppercase()
+                    }
+                    Some(NodeData::Element(element)) => element.name().to_owned(),
+                    Some(NodeData::Text(_)) => "#text".to_owned(),
+                    Some(NodeData::Comment(_)) => "#comment".to_owned(),
+                    Some(NodeData::Document) => "#document".to_owned(),
+                    Some(NodeData::Doctype(doctype)) => doctype.name().to_owned(),
+                    None => String::new(),
+                }))
+            }
+            ("parentNode", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(wrap(&document, parent(&document, node)))
+            }
+            ("parentElement", Access::Get) => {
+                let document = self.document.borrow();
+                let parent =
+                    parent(&document, node).filter(|parent| is_element(&document, *parent));
+                Ok(wrap(&document, parent))
+            }
+            ("firstChild" | "lastChild" | "previousSibling" | "nextSibling", Access::Get) => {
+                let document = self.document.borrow();
+                let data = document.node(node);
+                let found = match member.name {
+                    "firstChild" => data.and_then(nav_dom::Node::first_child),
+                    "lastChild" => data.and_then(nav_dom::Node::last_child),
+                    "previousSibling" => data.and_then(nav_dom::Node::previous_sibling),
+                    _ => data.and_then(nav_dom::Node::next_sibling),
+                };
+                Ok(wrap(&document, found))
+            }
+            ("hasChildNodes", Access::Call) => {
+                let document = self.document.borrow();
+                Ok(HostValue::Boolean(document.children(node).next().is_some()))
+            }
+            ("contains", Access::Call) => {
+                need(1)?;
+                let other = match arg(0) {
+                    HostValue::Null => return Ok(HostValue::Boolean(false)),
+                    other => node_argument(&other, "contains", "Node", 1)?,
+                };
+                let document = self.document.borrow();
+                let mut current = Some(other);
+                while let Some(candidate) = current {
+                    if candidate == node {
+                        return Ok(HostValue::Boolean(true));
+                    }
+                    current = parent(&document, candidate);
+                }
+                Ok(HostValue::Boolean(false))
+            }
+            ("textContent", Access::Get) => Ok(text_content(&self.document.borrow(), node)),
+            ("textContent", Access::Set) => {
+                let text = match arg(0) {
+                    HostValue::Null => Arc::from(""),
+                    other => cx.to_string(&other)?,
+                };
+                let mut document = self.document.borrow_mut();
+                match document.node(node).map(nav_dom::Node::data) {
+                    Some(NodeData::Text(_) | NodeData::Comment(_)) => {
+                        document
+                            .set_character_data(node, &text)
+                            .map_err(tree_error)?;
+                    }
+                    Some(NodeData::Element(_)) => {
+                        let children: Vec<NodeId> = document.children(node).collect();
+                        for child in children {
+                            document.detach(child).map_err(tree_error)?;
+                        }
+                        if !text.is_empty() {
+                            let child = document.create_text(&*text);
+                            document.append_child(node, child).map_err(tree_error)?;
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(HostValue::Undefined)
+            }
+            ("appendChild", Access::Call) => {
+                need(1)?;
+                let child = node_argument(&arg(0), "appendChild", "Node", 1)?;
+                let mut document = self.document.borrow_mut();
+                check_insertion(&document, node, child, "appendChild")?;
+                document.append_child(node, child).map_err(tree_error)?;
+                Ok(arg(0))
+            }
+            ("insertBefore", Access::Call) => {
+                need(2)?;
+                let child = node_argument(&arg(0), "insertBefore", "Node", 1)?;
+                let reference = match arg(1) {
+                    HostValue::Null => None,
+                    other => Some(node_argument(&other, "insertBefore", "Node", 2)?),
+                };
+                let mut document = self.document.borrow_mut();
+                check_insertion(&document, node, child, "insertBefore")?;
+                match reference {
+                    None => document.append_child(node, child).map_err(tree_error)?,
+                    Some(reference) if parent(&document, reference) == Some(node) => {
+                        if reference != child {
+                            document
+                                .insert_before(reference, child)
+                                .map_err(tree_error)?;
+                        }
+                    }
+                    Some(_) => {
+                        return Err(unsupported(
+                            "this `insertBefore` throws a DOMException, which is not supported yet",
+                        ));
+                    }
+                }
+                Ok(arg(0))
+            }
+            ("removeChild", Access::Call) => {
+                need(1)?;
+                let child = node_argument(&arg(0), "removeChild", "Node", 1)?;
+                let mut document = self.document.borrow_mut();
+                if parent(&document, child) != Some(node) {
+                    return Err(unsupported(
+                        "this `removeChild` throws a DOMException, which is not supported yet",
+                    ));
+                }
+                document.detach(child).map_err(tree_error)?;
+                Ok(arg(0))
+            }
+
+            // Document.
+            ("documentElement", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(wrap(&document, document_element(&document)))
+            }
+            ("head" | "body", Access::Get) => {
+                let document = self.document.borrow();
+                let found = document_element(&document)
+                    .and_then(|root| child_named(&document, root, member.name));
+                Ok(wrap(&document, found))
+            }
+            ("title", Access::Get) => {
+                let document = self.document.borrow();
+                let title = descendants(&document, document.root()).into_iter().find(|node| {
+                    matches!(
+                        document.node(*node).map(nav_dom::Node::data),
+                        Some(NodeData::Element(element))
+                            if element.namespace() == HTML_NAMESPACE && element.name() == "title"
+                    )
+                });
+                let text = match title.map(|title| text_content(&document, title)) {
+                    Some(HostValue::String(text)) => text,
+                    _ => Arc::from(""),
+                };
+                // Whitespace stripped and collapsed.
+                let collapsed: Vec<&str> = text
+                    .split([' ', '\t', '\n', '\u{c}', '\r'])
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                Ok(string(collapsed.join(" ")))
+            }
+            ("getElementById", Access::Call) => {
+                need(1)?;
+                let id = cx.to_string(&arg(0))?;
+                let document = self.document.borrow();
+                let found = descendants(&document, document.root())
+                    .into_iter()
+                    .find(|candidate| element_attribute(&document, *candidate, "id") == Some(&*id));
+                Ok(wrap(&document, found))
+            }
+            ("createElement", Access::Call) => {
+                need(1)?;
+                let name = cx.to_string(&arg(0))?;
+                let valid = name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_alphabetic())
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-');
+                if !valid {
+                    return Err(unsupported(
+                        "`createElement` with this name throws a DOMException or needs a custom element, which is not supported yet",
+                    ));
+                }
+                let mut document = self.document.borrow_mut();
+                let element = document.create_element(name.to_ascii_lowercase(), []);
+                Ok(wrap(&document, Some(element)))
+            }
+            ("createTextNode" | "createComment", Access::Call) => {
+                need(1)?;
+                let text = cx.to_string(&arg(0))?;
+                let mut document = self.document.borrow_mut();
+                let created = if member.name == "createTextNode" {
+                    document.create_text(&*text)
+                } else {
+                    document.create_comment(&*text)
+                };
+                Ok(wrap(&document, Some(created)))
+            }
+            ("querySelector", Access::Call) => {
+                need(1)?;
+                let list = selector(cx, &arg(0))?;
+                let document = self.document.borrow();
+                let found = descendants(&document, node).into_iter().find(|candidate| {
+                    is_element(&document, *candidate) && list.matches(&document, *candidate)
+                });
+                Ok(wrap(&document, found))
+            }
+
+            // Element.
+            ("id" | "className", Access::Get) => {
+                let name = if member.name == "id" { "id" } else { "class" };
+                let document = self.document.borrow();
+                Ok(string(
+                    element_attribute(&document, node, name).unwrap_or(""),
+                ))
+            }
+            ("id" | "className", Access::Set) => {
+                let name = if member.name == "id" { "id" } else { "class" };
+                let value = cx.to_string(&arg(0))?;
+                self.document
+                    .borrow_mut()
+                    .set_attribute(node, name, &value)
+                    .map_err(tree_error)?;
+                Ok(HostValue::Undefined)
+            }
+            ("getAttribute" | "hasAttribute", Access::Call) => {
+                need(1)?;
+                let name = cx.to_string(&arg(0))?;
+                let document = self.document.borrow();
+                let name = if is_html_element(&document, node) {
+                    name.to_ascii_lowercase()
+                } else {
+                    name.to_string()
+                };
+                let value = element_attribute(&document, node, &name);
+                Ok(if member.name == "hasAttribute" {
+                    HostValue::Boolean(value.is_some())
+                } else {
+                    value.map_or(HostValue::Null, string)
+                })
+            }
+            ("setAttribute", Access::Call) => {
+                need(2)?;
+                let name = cx.to_string(&arg(0))?;
+                let value = cx.to_string(&arg(1))?;
+                let mut document = self.document.borrow_mut();
+                let name = attribute_name(&document, node, &name, "setAttribute")?;
+                document
+                    .set_attribute(node, &name, &value)
+                    .map_err(tree_error)?;
+                Ok(HostValue::Undefined)
+            }
+            ("removeAttribute", Access::Call) => {
+                need(1)?;
+                let name = cx.to_string(&arg(0))?;
+                let mut document = self.document.borrow_mut();
+                let name = if is_html_element(&document, node) {
+                    name.to_ascii_lowercase()
+                } else {
+                    name.to_string()
+                };
+                document.remove_attribute(node, &name).map_err(tree_error)?;
+                Ok(HostValue::Undefined)
+            }
+            ("innerHTML" | "title", Access::Set) => Err(unsupported(format!(
+                "setting `{}` is not supported yet",
+                member.name
+            ))),
+            ("innerHTML", Access::Get) => Ok(string(nav_dom::serialize_children(
+                &self.document.borrow(),
+                node,
+            ))),
+            ("firstElementChild" | "lastElementChild", Access::Get) => {
+                let document = self.document.borrow();
+                let mut children = document
+                    .children(node)
+                    .filter(|child| is_element(&document, *child));
+                let found = if member.name == "firstElementChild" {
+                    children.next()
+                } else {
+                    children.last()
+                };
+                Ok(wrap(&document, found))
+            }
+            ("previousElementSibling" | "nextElementSibling", Access::Get) => {
+                let document = self.document.borrow();
+                let mut current = Some(node);
+                loop {
+                    current = current
+                        .and_then(|current| document.node(current))
+                        .and_then(|data| {
+                            if member.name == "previousElementSibling" {
+                                data.previous_sibling()
+                            } else {
+                                data.next_sibling()
+                            }
+                        });
+                    match current {
+                        Some(candidate) if is_element(&document, candidate) => {
+                            return Ok(wrap(&document, Some(candidate)));
+                        }
+                        Some(_) => {}
+                        None => return Ok(HostValue::Null),
+                    }
+                }
+            }
+            ("childElementCount", Access::Get) => {
+                let document = self.document.borrow();
+                let count = document
+                    .children(node)
+                    .filter(|child| is_element(&document, *child))
+                    .count();
+                Ok(HostValue::Number(count as f64))
+            }
+            ("matches" | "closest", Access::Call) => {
+                need(1)?;
+                let list = selector(cx, &arg(0))?;
+                let document = self.document.borrow();
+                if member.name == "matches" {
+                    return Ok(HostValue::Boolean(list.matches(&document, node)));
+                }
+                let mut current = Some(node);
+                while let Some(candidate) =
+                    current.filter(|candidate| is_element(&document, *candidate))
+                {
+                    if list.matches(&document, candidate) {
+                        return Ok(wrap(&document, Some(candidate)));
+                    }
+                    current = parent(&document, candidate);
+                }
+                Ok(HostValue::Null)
+            }
+
+            // CharacterData and DocumentType.
+            ("data", Access::Get) => Ok(text_content(&self.document.borrow(), node)),
+            ("data", Access::Set) => {
+                let text = match arg(0) {
+                    HostValue::Null => Arc::from(""),
+                    other => cx.to_string(&other)?,
+                };
+                self.document
+                    .borrow_mut()
+                    .set_character_data(node, &text)
+                    .map_err(tree_error)?;
+                Ok(HostValue::Undefined)
+            }
+            ("length", Access::Get) => match text_content(&self.document.borrow(), node) {
+                HostValue::String(text) => {
+                    Ok(HostValue::Number(text.encode_utf16().count() as f64))
+                }
+                _ => Ok(HostValue::Number(0.0)),
+            },
+            ("name", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(string(match document.node(node).map(nav_dom::Node::data) {
+                    Some(NodeData::Doctype(doctype)) => doctype.name(),
+                    _ => "",
+                }))
+            }
+            (name, _) => Err(unsupported(format!(
+                "`{name}` of the DOM is not supported yet"
+            ))),
+        }
+    }
+}
+
+fn tree_error(error: nav_dom::TreeError) -> Error {
+    unsupported(format!("a DOM change failed: {error}"))
+}
