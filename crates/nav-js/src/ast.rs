@@ -537,6 +537,12 @@ pub(crate) enum Intrinsic {
     /// Calls the first operand with the second as `this` and the elements
     /// of the third as arguments.
     Apply(Arc<str>),
+    /// A new regular expression for a literal, whose pattern and flags
+    /// the parser checked.
+    RegExp {
+        pattern: Arc<str>,
+        flags: crate::regexp::Flags,
+    },
     /// Starts the iteration of `for...of`: a hidden iterator that reads an
     /// array by index while its length allows, a string by code points,
     /// a map or a set through a cursor the map keeps up to date.

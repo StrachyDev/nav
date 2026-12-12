@@ -602,6 +602,10 @@ fn callee_text(expr: &Expr) -> String {
         Expr::This { .. } => "this".to_owned(),
         Expr::Literal(Value::String(text)) => format!("\"{text}\""),
         Expr::Literal(value) => value.to_string(),
+        Expr::Intrinsic {
+            op: Intrinsic::RegExp { pattern, flags },
+            ..
+        } => format!("/{pattern}/{}", flags.text()),
         Expr::Member { object, key } => member_text(object, key),
         Expr::CallValue { callee, .. } => format!("{}(...)", callee_text(callee)),
         Expr::CallMethod { object, key, .. } => format!("{}(...)", member_text(object, key)),
@@ -806,6 +810,7 @@ impl Parser<'_> {
             Token::Ident(name) => format!("`{name}`"),
             Token::Punct(punct) => format!("`{punct}`"),
             Token::Template { .. } => "a template".to_owned(),
+            Token::RegExp { .. } => "a regular expression".to_owned(),
             Token::Eof => "the end of the input".to_owned(),
         }
     }
@@ -2542,6 +2547,28 @@ impl Parser<'_> {
             body: prologue,
             per_iteration: Vec::new(),
             labels,
+        })
+    }
+
+    /// A regular expression literal, whose errors are early errors: its
+    /// flags, then its pattern, compiled once here for them.
+    fn regexp_literal(&mut self, pattern: &str, flags: &str) -> Result<Expr, Error> {
+        let Some(flags) = crate::regexp::Flags::parse(flags) else {
+            return Err(self.syntax("Invalid regular expression flags"));
+        };
+        if let Err(error) = crate::regexp::Regex::new(pattern, flags) {
+            return Err(match error.message().strip_prefix("SyntaxError: ") {
+                Some(message) if error.kind() == ErrorKind::Uncaught => self.syntax(message),
+                _ => error,
+            });
+        }
+        self.advance();
+        Ok(Expr::Intrinsic {
+            op: Intrinsic::RegExp {
+                pattern: Arc::from(pattern),
+                flags,
+            },
+            args: Vec::new(),
         })
     }
 
@@ -4567,6 +4594,7 @@ impl Parser<'_> {
             Token::Punct("[") => self.array_literal(),
             Token::Punct("{") => self.object_literal(),
             Token::Template { .. } => self.template(),
+            Token::RegExp { pattern, flags } => self.regexp_literal(&pattern, &flags),
             Token::Punct(punct) => Err(self.syntax(format!("unexpected `{punct}`"))),
             Token::Eof => Err(self.syntax("unexpected end of input")),
             Token::Ident(word) => match &*word {

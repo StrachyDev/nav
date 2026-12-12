@@ -24,6 +24,12 @@ pub(crate) enum Token {
         head: bool,
         tail: bool,
     },
+    /// A regular expression literal, as written between its slashes, and
+    /// its flags.
+    RegExp {
+        pattern: Box<str>,
+        flags: Box<str>,
+    },
     Eof,
 }
 
@@ -55,6 +61,9 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<Lexed>, Error> {
         tokens: Vec::new(),
         braces: 0,
         substitutions: Vec::new(),
+        parens: Vec::new(),
+        blocks: Vec::new(),
+        closer_starts_expression: false,
     };
     lexer.run()?;
     Ok(lexer.tokens)
@@ -96,6 +105,14 @@ struct Lexer<'a> {
     braces: usize,
     /// For each `${` open, the brace depth at which its `}` closes it.
     substitutions: Vec<usize>,
+    /// For each `(` open, whether it follows `if`, `while`, `for` or
+    /// `with`: a statement, so an expression, may follow its `)`.
+    parens: Vec<bool>,
+    /// For each `{` open, whether it opens a block rather than an object
+    /// literal: a statement, so an expression, may follow its `}`.
+    blocks: Vec<bool>,
+    /// Whether the last `)` or `}` closed one of those.
+    closer_starts_expression: bool,
 }
 
 impl Lexer<'_> {
@@ -140,6 +157,8 @@ impl Lexer<'_> {
                 self.substitutions.pop();
                 self.pos += 1;
                 self.template(start, false)?
+            } else if ch == '/' && self.expression_expected() {
+                self.regexp(start)?
             } else if is_unsupported_identifier_char(ch) {
                 return Err(self.error(
                     ErrorKind::Unsupported,
@@ -464,6 +483,109 @@ impl Lexer<'_> {
         }
     }
 
+    /// Whether an expression may start here, where a `/` starts a regular
+    /// expression rather than a division. JavaScript decides it by the
+    /// grammar; the previous token decides it here, and for `)` and `}`
+    /// what they closed. The rare cases told wrong (a `}` that ends a
+    /// `case` block, an object literal after a label) are refused by the
+    /// parser as syntax errors rather than misread.
+    fn expression_expected(&self) -> bool {
+        let Some(last) = self.tokens.last() else {
+            return true;
+        };
+        match &last.token {
+            Token::Number(_) | Token::String(_) | Token::RegExp { .. } => false,
+            Token::Template { tail, .. } => !tail,
+            Token::Ident(word) => matches!(
+                &**word,
+                "return"
+                    | "typeof"
+                    | "instanceof"
+                    | "in"
+                    | "new"
+                    | "delete"
+                    | "void"
+                    | "throw"
+                    | "case"
+                    | "do"
+                    | "else"
+                    | "yield"
+                    | "await"
+            ),
+            Token::Punct(")" | "}") => self.closer_starts_expression,
+            Token::Punct("]" | "++" | "--") => false,
+            Token::Punct(_) | Token::Eof => true,
+        }
+    }
+
+    /// Whether a `{` here opens a block: after a statement's head or end,
+    /// an arrow or a keyword such as `else`; an object literal after any
+    /// other punctuator or after a keyword that takes an expression.
+    fn opens_block(&self) -> bool {
+        match self.tokens.last().map(|last| &last.token) {
+            None => true,
+            Some(Token::Punct(punct)) => matches!(*punct, ")" | "]" | "}" | ";" | "{" | "=>"),
+            Some(Token::Ident(_)) => !self.expression_expected(),
+            Some(_) => false,
+        }
+    }
+
+    /// A regular expression literal: its body up to the `/` that is not
+    /// escaped or in a class, then its flags. Its pattern is checked by
+    /// the parser.
+    fn regexp(&mut self, start: usize) -> Result<Token, Error> {
+        self.pos += 1;
+        let body = self.pos;
+        let mut class = false;
+        loop {
+            match self.bump() {
+                None => {
+                    return Err(self.error(
+                        ErrorKind::Syntax,
+                        "Invalid regular expression: missing /",
+                        start,
+                    ));
+                }
+                Some(ch) if is_line_terminator(ch) => {
+                    return Err(self.error(
+                        ErrorKind::Syntax,
+                        "Invalid regular expression: missing /",
+                        start,
+                    ));
+                }
+                Some('\\') => match self.bump() {
+                    Some(next) if !is_line_terminator(next) => {}
+                    _ => {
+                        return Err(self.error(
+                            ErrorKind::Syntax,
+                            "Invalid regular expression: missing /",
+                            start,
+                        ));
+                    }
+                },
+                Some('[') => class = true,
+                Some(']') => class = false,
+                Some('/') if !class => break,
+                Some(_) => {}
+            }
+        }
+        let pattern = Box::from(&self.source[body..self.pos - 1]);
+        let flags = self.pos;
+        while self.peek().is_some_and(is_identifier_part) {
+            self.pos += 1;
+        }
+        if self
+            .peek()
+            .is_some_and(|ch| ch == '\\' || is_unsupported_identifier_char(ch))
+        {
+            return Err(self.error(ErrorKind::Syntax, "Invalid regular expression flags", start));
+        }
+        Ok(Token::RegExp {
+            pattern,
+            flags: Box::from(&self.source[flags..self.pos]),
+        })
+    }
+
     fn punctuator(&mut self, ch: char, start: usize) -> Result<Token, Error> {
         let rest = &self.source[self.pos..];
         for &punct in PUNCTUATORS {
@@ -475,12 +597,27 @@ impl Lexer<'_> {
             if punct == "?." && rest[2..].starts_with(|next: char| next.is_ascii_digit()) {
                 continue;
             }
-            self.pos += punct.len();
             match punct {
-                "{" => self.braces += 1,
-                "}" => self.braces = self.braces.saturating_sub(1),
+                "{" => {
+                    let block = self.opens_block();
+                    self.blocks.push(block);
+                    self.braces += 1;
+                }
+                "}" => {
+                    self.closer_starts_expression = self.blocks.pop().unwrap_or(true);
+                    self.braces = self.braces.saturating_sub(1);
+                }
+                "(" => {
+                    let head = matches!(
+                        self.tokens.last().map(|last| &last.token),
+                        Some(Token::Ident(word)) if matches!(&**word, "if" | "while" | "for" | "with")
+                    );
+                    self.parens.push(head);
+                }
+                ")" => self.closer_starts_expression = self.parens.pop().unwrap_or(false),
                 _ => {}
             }
+            self.pos += punct.len();
             return Ok(Token::Punct(punct));
         }
         if ch == '#' {

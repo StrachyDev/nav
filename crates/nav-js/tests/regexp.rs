@@ -134,6 +134,8 @@ fn kind_of(source: &str, limits: Limits) -> (ErrorKind, String) {
 fn refusals() {
     for source in [
         // Unicode property escapes, the `v` flag, `matchAll`.
+        "/\\p{L}/u.test('a')",
+        "/a/v",
         "new RegExp('\\\\p{L}', 'u')",
         "new RegExp('[\\\\P{L}]', 'u')",
         "new RegExp('\\\\p', 'u')",
@@ -255,4 +257,11 @@ fn compile_limits() {
             "{source}: {result}"
         );
     }
+}
+
+/// Regular expression literals; `tests/data/gen-regexp-literals.js`
+/// generates the table.
+#[test]
+fn literals_match_javascript() {
+    check_table(include_str!("data/regexp-literals.tsv"), 100);
 }

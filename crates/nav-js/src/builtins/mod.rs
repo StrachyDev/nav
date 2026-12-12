@@ -720,7 +720,6 @@ pub(crate) fn regexp_to_display(value: &JsValue) -> Result<Arc<str>, Error> {
 /// flags the parser checked with [`crate::regexp::Flags::parse`] and
 /// [`crate::regexp::Regex::new`], for their early errors; each evaluation
 /// of a literal makes a new object.
-#[allow(dead_code, reason = "for regular expression literals, which come next")]
 pub(crate) fn regexp_literal(pattern: &str, flags: crate::regexp::Flags) -> Result<JsValue, Error> {
     regexp::literal(pattern, flags)
 }

@@ -93,6 +93,7 @@ pub(crate) fn run(
             Ok(JsValue::Object(heap::new_array(values)?))
         }
         Intrinsic::Iterator { kind, text } => iterator(&first, *kind, text),
+        Intrinsic::RegExp { pattern, flags } => super::regexp_literal(pattern, *flags),
         Intrinsic::IterNext => {
             let JsValue::Object(iterator) = &first else {
                 return Err(Error::new(ErrorKind::Internal, "no iterator"));

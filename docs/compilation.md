@@ -1647,6 +1647,16 @@ neuf à onze fois plus vite. Une opération sur une map coûte environ une
 microseconde, comme une écriture de propriété : c'est l'interprète, pas
 l'index, qui domine.
 
+Itération (après la fusion) : `for…of` parcourt un itérateur caché, qui lit
+un tableau par indice tant que sa longueur le permet, une chaîne par points
+de code, une `Map` ou un `Set` par un curseur que la table garde à jour
+quand des entrées partent ou que la table se compacte : les entrées ajoutées
+pendant la boucle sont visitées, comme dans V8. Un `finally` caché rend le
+curseur quelle que soit la sortie de la boucle. L'étalement, la
+déstructuration et `Array.from` prennent d'un coup ce que l'itérateur
+donnerait. 55 cas calculés par Node.js (`tests/data/gen-iteration.js`).
+`keys()`, `values()`, `entries()` et les objets itérateurs restent refusés.
+
 ### M6n — `async` et `await` (étape 5, seconde moitié)
 
 Une fonction qui attend doit s'arrêter au milieu de son corps et reprendre
@@ -1694,7 +1704,18 @@ plus hors du dépôt, identiques à Node.js ; tests de fuite, dont 20 000
 attentes abandonnées dans une limite de 2 000 objets. Le banc d'essai
 fabrique sa console dans le royaume : une fonction de l'hôte comme réaction
 passe par la file de l'hôte, après celle du royaume, et faussait l'ordre.
-### Expressions régulières
+### M6o — expressions régulières (étape 3, bibliothèque)
+
+Écrites par un agent en parallèle, puis fusionnées ; les littéraux sont
+venus après la fusion. Le lexer décide si un `/` commence une expression
+régulière ou divise d'après le jeton précédent, et pour `)` et `}` d'après
+ce qu'ils ferment : la tête d'un `if`, `while`, `for` ou `with`, un bloc
+plutôt qu'un littéral objet. Le motif et les drapeaux sont vérifiés à
+l'analyse, avec les messages de V8 pour ces erreurs précoces, et chaque
+évaluation d'un littéral fait un nouvel objet, par un `Intrinsic`. 111 cas
+calculés par Node.js (`tests/data/gen-regexp-literals.js`), dont les places
+où un `/` divise ou commence un littéral.
+
 
 Un moteur d'expressions régulières écrit pour `nav-js`, sans crate de regex,
 dans `src/regexp/` :
@@ -1900,7 +1921,10 @@ elle était quadratique.
 | 2026-12-12 | `c99c886` | M6k | Conversions par le `toString` et le `valueOf` du script | 81 cas identiques à Node.js |
 | 2026-12-12 | `dca4709` | M6l (5, première moitié) | Promesses et microtâches (travail d'un agent, fusionné) | 368 cas et 15 300 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `6fa5b81` | M6m | `Map` et `Set` (travail d'un agent, fusionné) | 406 cas et 5 300 programmes aléatoires identiques à Node.js |
-| 2026-12-12 | — | M6n (5) | `async`/`await` par cadres repris | 104 cas et 3 200 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | `378a128` | M6n (5) | `async`/`await` par cadres repris | 104 cas et 3 200 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
+| 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
+| 2026-12-12 | — | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 
