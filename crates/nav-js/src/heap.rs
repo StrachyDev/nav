@@ -1233,6 +1233,18 @@ pub(crate) fn with_keyed<R>(
     Some(f(elements, index.get_or_insert_with(Box::default)))
 }
 
+/// A copy of the internal state of an object of a built-in kind.
+pub(crate) fn internal_slots(object: &ObjectRef) -> Vec<JsValue> {
+    object.0.borrow().elements.clone()
+}
+
+/// Replaces the internal state of an object of a built-in kind; the old
+/// values drop after the borrow.
+pub(crate) fn set_internal_slots(object: &ObjectRef, values: Vec<JsValue>) {
+    let previous = std::mem::replace(&mut object.0.borrow_mut().elements, values);
+    drop(previous);
+}
+
 /// Whether `object` was made by an error constructor.
 pub(crate) fn is_error(object: &ObjectRef) -> bool {
     object.class() == Class::Error
@@ -1551,6 +1563,7 @@ pub(crate) fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::PromiseConstructor
             | Builtin::MapConstructor
             | Builtin::SetConstructor
+            | Builtin::RegExpConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
@@ -2657,6 +2670,20 @@ fn object_assign(
             JsValue::Object(next) | JsValue::Function(next) => next.clone(),
             _ => break,
         };
+        // A getter without setter of a built-in prototype, such as
+        // `RegExp.prototype.source`.
+        // V8 names the receiver `[object Object]` there, regular expression
+        // or not; for `size` of a map, below, it names it as usual.
+        if let Class::Namespace(global @ Global::RegExpPrototype) = next.class()
+            && let Some(Member::Getter(_)) = builtins::namespace_member(global, &name)
+        {
+            if strict {
+                return Err(type_error(format!(
+                    "Cannot set property {name} of [object Object] which has only a getter"
+                )));
+            }
+            return Ok(Assigned::Done);
+        }
         let found = next
             .0
             .borrow()
@@ -2941,6 +2968,8 @@ enum Conversion {
     Class,
     /// `Error.prototype.toString`.
     Error,
+    /// `RegExp.prototype.toString`.
+    RegExp,
 }
 
 /// Converting an object that defines its own `toString` or `valueOf`, or
@@ -2967,6 +2996,9 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
             && builtins::ErrorType::of_prototype(global).is_some()
         {
             return Ok(Conversion::Error);
+        }
+        if class == Class::Namespace(Global::RegExpPrototype) {
+            return Ok(Conversion::RegExp);
         }
         match proto {
             JsValue::Object(next) | JsValue::Function(next) => current = next,
@@ -3003,10 +3035,11 @@ pub(crate) fn error_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
 
 /// What converting a function to a primitive gives: its source text.
 pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Error> {
-    if let Conversion::Error = refuse_user_conversion(function)? {
-        return error_to_string(function);
+    match refuse_user_conversion(function)? {
+        Conversion::Error => error_to_string(function),
+        Conversion::RegExp => builtins::regexp_to_display(&JsValue::Function(function.clone())),
+        Conversion::Class => Ok(function_source(function)),
     }
-    Ok(function_source(function))
 }
 
 /// `Array.prototype.join`: the elements joined with `separator`; nested
@@ -3024,9 +3057,18 @@ fn append_object(
     active: &mut Vec<usize>,
     separator: &str,
 ) -> Result<(), Error> {
-    if let Conversion::Error = refuse_user_conversion(object)? {
-        text.push_str(&error_to_string(object)?);
-        return check_length(text);
+    match refuse_user_conversion(object)? {
+        Conversion::Error => {
+            text.push_str(&error_to_string(object)?);
+            return check_length(text);
+        }
+        Conversion::RegExp => {
+            text.push_str(&builtins::regexp_to_display(&JsValue::Object(
+                object.clone(),
+            ))?);
+            return check_length(text);
+        }
+        Conversion::Class => {}
     }
     match object.class() {
         Class::Object | Class::Error | Class::Function | Class::Cell => {

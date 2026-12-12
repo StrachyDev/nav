@@ -30,6 +30,7 @@ mod number;
 mod object;
 /// Also the internal API an `await` uses: see `docs/compilation.md`.
 pub(crate) mod promise;
+mod regexp;
 mod sort;
 mod string;
 
@@ -292,6 +293,24 @@ builtins! {
     SetIsSubsetOf => "isSubsetOf", 1, collection;
     SetIsSupersetOf => "isSupersetOf", 1, collection;
     SetIsDisjointFrom => "isDisjointFrom", 1, collection;
+    RegExpConstructor => "RegExp", 2, regexp;
+    RegExpExec => "exec", 1, regexp;
+    RegExpTest => "test", 1, regexp;
+    RegExpToString => "toString", 0, regexp;
+    RegExpCompile => "compile", 2, regexp;
+    RegExpSourceGetter => "get source", 0, regexp;
+    RegExpFlagsGetter => "get flags", 0, regexp;
+    RegExpHasIndicesGetter => "get hasIndices", 0, regexp;
+    RegExpGlobalGetter => "get global", 0, regexp;
+    RegExpIgnoreCaseGetter => "get ignoreCase", 0, regexp;
+    RegExpMultilineGetter => "get multiline", 0, regexp;
+    RegExpDotAllGetter => "get dotAll", 0, regexp;
+    RegExpUnicodeGetter => "get unicode", 0, regexp;
+    RegExpUnicodeSetsGetter => "get unicodeSets", 0, regexp;
+    RegExpStickyGetter => "get sticky", 0, regexp;
+    StringMatch => "match", 1, regexp;
+    StringSearch => "search", 1, regexp;
+    RegExpEscape => "escape", 1, regexp;
 }
 
 /// The global names the engine provides.
@@ -341,6 +360,8 @@ pub(crate) enum Global {
     Set,
     MapPrototype,
     SetPrototype,
+    RegExp,
+    RegExpPrototype,
 }
 
 impl Global {
@@ -371,6 +392,7 @@ impl Global {
             "AggregateError" => Self::AggregateError,
             "Map" => Self::Map,
             "Set" => Self::Set,
+            "RegExp" => Self::RegExp,
             _ => return None,
         })
     }
@@ -419,6 +441,8 @@ impl Global {
             Self::Set => "Set",
             Self::MapPrototype => "Map.prototype",
             Self::SetPrototype => "Set.prototype",
+            Self::RegExp => "RegExp",
+            Self::RegExpPrototype => "RegExp.prototype",
         }
     }
 
@@ -434,6 +458,7 @@ impl Global {
             Self::PromisePrototype => Builtin::PromiseConstructor,
             Self::MapPrototype => Builtin::MapConstructor,
             Self::SetPrototype => Builtin::SetConstructor,
+            Self::RegExpPrototype => Builtin::RegExpConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -450,6 +475,7 @@ impl Global {
             Builtin::PromiseConstructor => Self::PromisePrototype,
             Builtin::MapConstructor => Self::MapPrototype,
             Builtin::SetConstructor => Self::SetPrototype,
+            Builtin::RegExpConstructor => Self::RegExpPrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -468,6 +494,7 @@ impl Global {
                 | Self::PromisePrototype
                 | Self::MapPrototype
                 | Self::SetPrototype
+                | Self::RegExpPrototype
         ) || ErrorType::of_prototype(self).is_some()
     }
 
@@ -502,6 +529,7 @@ impl Global {
             Self::AggregateError => Builtin::AggregateErrorConstructor,
             Self::Map => Builtin::MapConstructor,
             Self::Set => Builtin::SetConstructor,
+            Self::RegExp => Builtin::RegExpConstructor,
             _ => return None,
         })
     }
@@ -522,6 +550,7 @@ impl Global {
             Self::MapPrototype => "Map",
             Self::SetPrototype => "Set",
             other if ErrorType::of_prototype(other).is_some() => "Object",
+            Self::RegExpPrototype => "Object",
             other => other.name(),
         }
     }
@@ -574,6 +603,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
         Global::PromisePrototype => promise::method(name).map(Member::Function),
         Global::MapPrototype => collection::prototype_member(Internal::Map, name),
         Global::SetPrototype => collection::prototype_member(Internal::Set, name),
+        Global::RegExpPrototype => regexp::prototype_member(name),
         other => match ErrorType::of_prototype(other) {
             Some(kind) => error::prototype_member(kind, name),
             None => None,
@@ -634,6 +664,7 @@ pub(crate) fn unprovided_member(
         (_, Some(Global::Math)) => MATH,
         (_, Some(Global::Json)) => JSON,
         (_, Some(Global::Console)) => CONSOLE,
+        (Some(Builtin::RegExpConstructor), _) => regexp::UNPROVIDED_STATICS,
         _ => &[],
     };
     list.contains(&name)
@@ -649,6 +680,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::NumberConstructor => number::static_member(name),
         Builtin::PromiseConstructor => promise::static_member(name).map(Member::Function),
         Builtin::MapConstructor => collection::static_member(builtin, name),
+        Builtin::RegExpConstructor => regexp::static_member(name),
         _ => None,
     }
 }
@@ -676,6 +708,27 @@ pub(crate) fn boolean_method(name: &str) -> Option<Builtin> {
 /// The method every object inherits from `Object.prototype` under `name`.
 pub(crate) fn object_method(name: &str) -> Option<Builtin> {
     object::method(name)
+}
+
+/// `RegExp.prototype.toString` of `value`, without running the script,
+/// for conversions to strings.
+pub(crate) fn regexp_to_display(value: &JsValue) -> Result<Arc<str>, Error> {
+    regexp::to_display(value)
+}
+
+/// A new `RegExp` object for a literal `/pattern/flags`, whose pattern and
+/// flags the parser checked with [`crate::regexp::Flags::parse`] and
+/// [`crate::regexp::Regex::new`], for their early errors; each evaluation
+/// of a literal makes a new object.
+#[allow(dead_code, reason = "for regular expression literals, which come next")]
+pub(crate) fn regexp_literal(pattern: &str, flags: crate::regexp::Flags) -> Result<JsValue, Error> {
+    regexp::literal(pattern, flags)
+}
+
+/// What `console.log` shows of a regular expression before its own
+/// properties.
+pub(crate) fn regexp_inspect_base(object: &heap::ObjectRef) -> Result<String, Error> {
+    regexp::inspect_base(object)
 }
 
 /// What a built-in needs from the interpreter that runs it.
@@ -904,6 +957,7 @@ pub(crate) fn construct(
         Builtin::MapConstructor | Builtin::SetConstructor => {
             collection::construct(builtin, invoke, args)
         }
+        Builtin::RegExpConstructor => regexp::construct(invoke, args, text),
         _ => Err(type_error(format!("{text} is not a constructor"))),
     }
 }

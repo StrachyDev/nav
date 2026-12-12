@@ -35,11 +35,13 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "includes" => Builtin::StringIncludes,
         "indexOf" => Builtin::StringIndexOf,
         "lastIndexOf" => Builtin::StringLastIndexOf,
+        "match" => Builtin::StringMatch,
         "padEnd" => Builtin::StringPadEnd,
         "padStart" => Builtin::StringPadStart,
         "repeat" => Builtin::StringRepeat,
         "replace" => Builtin::StringReplace,
         "replaceAll" => Builtin::StringReplaceAll,
+        "search" => Builtin::StringSearch,
         "slice" => Builtin::StringSlice,
         "split" => Builtin::StringSplit,
         "startsWith" => Builtin::StringStartsWith,
@@ -168,6 +170,11 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             };
         }
         _ => {}
+    }
+    // Given a regular expression, `replace`, `replaceAll` and `split` are
+    // its methods.
+    if let Some(result) = super::regexp::string_method(builtin, &mut cx)? {
+        return Ok(result);
     }
     let text = this_string(&cx, builtin)?;
     match builtin {

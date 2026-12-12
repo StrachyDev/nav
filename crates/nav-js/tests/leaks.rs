@@ -397,3 +397,61 @@ fn waiting_async_functions_are_freed() {
     assert!(program.interpret(small).is_ok(), "typed interpreter");
     assert_eq!(live_objects(), 0);
 }
+
+#[test]
+fn regular_expressions_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // A regular expression in a cycle, with matches and their groups.
+        (
+            "let re = new RegExp('(?<a>x)(y)?', 'dg'); re.self = re; let m = re.exec('xx'); m.re = re; re.m = m; m.groups.m = m; m.indices.length;",
+            true,
+        ),
+        // Replacement functions that keep what they are given.
+        (
+            "let keep = []; 'a-b-c'.replace(new RegExp('(?<x>\\\\w)', 'g'), (m, x, i, s, g) => { g.keep = keep; keep.push(g); return x; }); keep.length;",
+            true,
+        ),
+        // Matches, splits and searches in a loop.
+        (
+            "let n = 0; for (let i = 0; i < 200; i++) { let re = new RegExp('(a)|b', 'g'); re.r = re; n += 'abab'.match(re).length + 'a,b'.split(new RegExp(',')).length + 'ab'.search(re); } n;",
+            true,
+        ),
+        // A syntax error after cycles.
+        (
+            "let re = new RegExp('a'); re.self = re; new RegExp('(');",
+            false,
+        ),
+        // The step limit in the middle of backtracking.
+        (
+            "let re = new RegExp('(a+)+b'); re.self = re; re.test('a'.repeat(40));",
+            false,
+        ),
+        // A refusal in the middle of a replacement.
+        (
+            "let o = {}; o.o = o; '😀'.replace(new RegExp('\\\\ud83d', 'g'), () => o);",
+            false,
+        ),
+        // A thrown error caught after a cycle through a match.
+        (
+            "let r; try { let m = new RegExp('a').exec('a'); m.m = m; throw m; } catch (e) { r = e.m === e; } r;",
+            true,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}

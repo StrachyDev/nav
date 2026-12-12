@@ -106,6 +106,14 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
                 'f' => out.push_str(&number_text(value::to_number(arg)?)),
                 'j' => out.push_str(&inspect_value(arg)?),
                 'c' => {}
+                // `%o` also shows hidden properties: a regular expression's
+                // `lastIndex`.
+                'o' if arg.as_object().is_some_and(|object| {
+                    heap::internal_kind(object) == Some(Internal::RegExp)
+                }) =>
+                {
+                    out.push_str(&inspect_regexp_hidden(arg)?);
+                }
                 // `%o` also shows hidden properties; for an array, its length.
                 'o' if heap::is_array(arg) => {
                     let mut shown = inspect_value(arg)?;
@@ -214,6 +222,27 @@ fn key_text(key: &str) -> String {
     }
 }
 
+/// `util.inspect` of a regular expression with `showHidden`, as `%o` shows
+/// it; only one without properties of its own besides `lastIndex`.
+fn inspect_regexp_hidden(value: &JsValue) -> Result<String, Error> {
+    let Some(object) = value.as_object() else {
+        return inspect_value(value);
+    };
+    let names = heap::own_property_names(object)?;
+    if names.len() != 1 {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "`%o` of a regular expression with properties is not supported yet",
+        ));
+    }
+    let last_index = heap::get(value, &PropertyKey::from_name(Arc::from("lastIndex")))?;
+    Ok(format!(
+        "{} {{ [lastIndex]: {} }}",
+        super::regexp_inspect_base(object)?,
+        inspect_value(&last_index)?
+    ))
+}
+
 /// `util.inspect` of any value with the default options.
 fn inspect_value(value: &JsValue) -> Result<String, Error> {
     let mut inspector = Inspector {
@@ -271,6 +300,17 @@ impl Inspector {
         if heap::namespace_of(object) == Some(Global::PromisePrototype) {
             return Ok("Object [Promise] {}".to_owned());
         }
+        // A regular expression shows as `/source/flags`, then its own
+        // properties unless it is too deep.
+        let regexp_base = if heap::internal_kind(object) == Some(Internal::RegExp) {
+            let base = super::regexp_inspect_base(object)?;
+            if keys.is_empty() || depth > DEPTH {
+                return Ok(base);
+            }
+            Some(base)
+        } else {
+            None
+        };
         // An error shows its stack, then what its stack does not say.
         let mut hidden_cause = false;
         let mut hidden_errors = false;
@@ -292,7 +332,7 @@ impl Inspector {
         } else {
             keys
         };
-        let base = if let Some(base) = error_base {
+        let base = if let Some(base) = error_base.or(regexp_base) {
             base
         } else if function {
             heap::function_label(object)

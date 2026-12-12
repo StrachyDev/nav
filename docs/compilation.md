@@ -1694,6 +1694,169 @@ plus hors du dépôt, identiques à Node.js ; tests de fuite, dont 20 000
 attentes abandonnées dans une limite de 2 000 objets. Le banc d'essai
 fabrique sa console dans le royaume : une fonction de l'hôte comme réaction
 passe par la file de l'hôte, après celle du royaume, et faussait l'ordre.
+### Expressions régulières
+
+Un moteur d'expressions régulières écrit pour `nav-js`, sans crate de regex,
+dans `src/regexp/` :
+
+- `parse.rs` suit pas à pas le `regexp-parser.cc` de V8 plutôt que la
+  grammaire de la norme, pour accepter exactement les mêmes motifs (syntaxe
+  d'ECMAScript 2025 et annexe B hors `u` : échappements d'identité, octaux,
+  `\c` hors lettre, `{` littéral, lookaheads quantifiables, `\k` sans groupe
+  nommé) et lever la même première erreur avec le même texte
+  (`Invalid regular expression: /(/: Unterminated group`). Il comprend les
+  modificateurs `(?i:…)`, `(?-s:…)` et les groupes nommés en double dans des
+  alternatives différentes, avec la règle exacte de V8 pour les accepter.
+  Comme V8, il garde les groupes en cours sur une pile au lieu de récurser.
+  Il reproduit aussi un écart de V8 : V8 ne restaure pas ses drapeaux quand
+  un groupe se ferme, si bien qu'avec `u`, `\w` et `\W` sont construits avec
+  le `i` du dernier groupe ouvert (`(?i:)\w` accepte `ſ`) ; le repli sur la
+  casse reste celui du groupe ;
+- `compile.rs` produit les instructions d'un automate à retour arrière. Un
+  quantificateur devient une boucle à compteur, jamais des copies de son
+  corps (`a{1000000}` reste petit), qui suit le `RepeatMatcher` de la norme :
+  chaque tour remet à zéro les groupes qu'il contient, et un tour au-delà du
+  minimum qui ne consomme rien échoue. Le corps d'un lookbehind est compilé
+  pour lire de droite à gauche ;
+- `matcher.rs` exécute ces instructions sur les unités UTF-16, une paire de
+  substitution comptant pour un caractère avec `u`. Les choix à reprendre et
+  l'annulation de chaque écriture (groupes, compteurs) vont sur une seule
+  pile allouée sur le tas : aucune récursion, et revenir en arrière restaure
+  exactement l'état du choix. Un lookaround pose une marque sur cette pile ;
+  quand son corps réussit, les choix au-dessus disparaissent (il est
+  atomique) et les annulations restent. Un caractère quantifié (`\s+`,
+  `[a-z]*`, `.*`) est consommé d'un coup, sans un cadre par caractère ;
+- l'insensibilité à la casse compare des formes canoniques, par classes
+  d'équivalence générées depuis Node.js (`tests/data/gen-regexp-case.js`
+  écrit `case_data.rs`) : sans `u`, le `Canonicalize` de la norme fondé sur
+  `toUpperCase` avec ses exceptions, vérifié contre V8 pour les 65 536 unités
+  de code, en littéral et en classe ; avec `u`, le pliage simple, trouvé en
+  cherchant chaque point de code ayant une casse parmi tous les autres et
+  vérifié pour chaque paire de chaque classe par une référence arrière. Une
+  classe est fermée sur ces équivalences une fois, à la compilation. `\w` et
+  `\b` avec `u` et `i` comptent `ſ` et le signe kelvin, comme la norme ;
+- le coût est compté : chaque instruction et chaque retour arrière comptent
+  dans la limite de pas (huit instructions pour un pas), si bien qu'un motif
+  exponentiel (`(a+)+b`) finit sur une `Limit` au lieu de bloquer. Compiler
+  un motif compte un pas par unité, et prend un temps en proportion : la
+  fermeture d'une classe ne visite que ses caractères ayant une casse, les
+  groupes de même nom se vérifient par intervalles d'indices, les
+  références à un nom partagent une liste. La pile de retour arrière est
+  bornée à 4 M cadres et l'imbrication des groupes à 1 000 niveaux, au-delà
+  desquels c'est aussi une `Limit` (V8 lève alors une `RangeError` ou
+  `Stack overflow`, à d'autres seuils).
+
+Côté JavaScript (`src/builtins/regexp.rs`) :
+
+- `RegExp`, avec ou sans `new`, depuis une chaîne et des drapeaux ou depuis
+  une autre expression (`RegExp(re) === re`), drapeaux `d g i m s u y` ;
+  `RegExp.escape` ;
+- `exec` (tableau avec `index`, `input`, `groups` sans prototype, `indices`
+  avec `d`), `test`, `toString`, les accesseurs `source` (avec `/` et les fins
+  de ligne échappés comme V8), `flags`, `global`, `ignoreCase`, `multiline`,
+  `dotAll`, `unicode`, `unicodeSets`, `sticky`, `hasIndices`, y compris sur
+  `RegExp.prototype` lui-même et leurs `TypeError` sur un autre objet ;
+- `lastIndex`, propriété propre modifiable, ni énumérable ni supprimable, avec
+  la sémantique de `g` et `y` ; avec `u`, un `lastIndex` au milieu d'une
+  paire repart du début de la paire, comme V8 ;
+- `match`, `replace` et `replaceAll` (`$$ $& $\` $' $n $nn $<nom>`, fonction
+  appelée avec les groupes et l'objet `groups`), `search`, `split` avec
+  limite et groupes ;
+- `console.log` montre `/a/g`, ses propriétés propres
+  (`/a/g { x: 1 }`), `[RegExp: null prototype]` ou le nom du constructeur
+  comme Node.js, y compris imbriqué ; `String(re)` donne `/a/g`,
+  `Object.prototype.toString` `[object RegExp]`, `typeof` `"object"`.
+
+Conception :
+
+- un objet `RegExp` est un objet interne (`Internal::RegExp`) dont les
+  éléments portent la source et les drapeaux, en chaînes ; sa forme compilée,
+  qui ne contient aucune valeur du script, vient d'un petit cache par fil
+  d'exécution (donc par exécution), indexé par source et drapeaux ;
+- le moteur n'a pas de symboles : le protocole de la norme
+  (`Symbol.match`, `Symbol.replace`…) est suivi directement. Une méthode de
+  chaîne qui reçoit un objet héritant de `RegExp.prototype` appelle la
+  méthode de `RegExp.prototype`, qui lit `flags`, `exec`, `lastIndex` et
+  `constructor` par des lectures de propriétés ordinaires, comme la norme :
+  un `exec` ou un `flags` propre du script est appelé exactement quand V8
+  l'appelle. Une expression qui ne redéfinit rien de tout cela prend un
+  chemin plus court aux résultats identiques ;
+- l'API est prête pour les littéraux `/a/g` : `Regex::new(motif, drapeaux)`
+  compile une fois, `Regex::exec` cherche ensuite ;
+- les accesseurs de `RegExp.prototype` sont un nouveau genre de membre
+  intégré (`Member::Getter`), lu comme un accesseur par la recherche de
+  propriétés ; écrire `re.source` est ignoré hors mode strict et lève la
+  `TypeError` de V8 en mode strict.
+
+Refusé plutôt qu'approché :
+
+- les échappements de propriétés Unicode `\p{…}` (il faudrait les tables de
+  toutes les propriétés), le drapeau `v`, `matchAll` (le moteur n'a pas
+  d'itérateurs), les statiques historiques `RegExp.$1`…, `compile` ;
+- un résultat qui contiendrait une moitié de paire de substitution (`.` sans
+  `u` sur `😀`), que les chaînes du moteur ne peuvent pas porter ; tester ou
+  chercher reste possible ;
+- les noms de groupes hors ASCII, comme les identifiants du moteur ;
+- deux comportements de V8 qui s'écartent de la norme : des groupes de même
+  nom qui peuvent participer ensemble au même résultat, que V8 accepte dans
+  quelques cas ; et, avec `i` venu seulement d'un modificateur, un caractère
+  hors Latin-1 ayant des équivalents Latin-1 (`(?i:ſ)`), ou sans `u` une
+  classe qui n'atteint un caractère Latin-1 que par un tel caractère
+  (`(?i:[Ÿ])` et `ÿ`) : V8 ne les fait pas correspondre quand la chaîne est
+  stockée sur un octet par caractère, une représentation interne qu'aucun
+  script ne voit ;
+- convertir en chaîne une expression dont `source` ou `flags` est un
+  accesseur du script, poser `lastIndex` sur `RegExp.prototype` (les
+  prototypes intégrés ne se modifient pas), `%o` d'une expression ayant des
+  propriétés propres.
+
+Limite connue : V8 compile les motifs paresseusement et lève
+`Regular expression too large` au premier `exec` d'un motif d'environ un
+million de caractères ; le moteur l'accepte.
+
+Vérification :
+
+- 753 cas calculés par Node.js (`tests/data/gen-regexp.js`), chacun dans un
+  contexte neuf : chaque message d'erreur de syntaxe de V8, l'annexe B, les
+  quantificateurs et la remise à zéro des groupes, les lookarounds et
+  références arrière dans les deux sens, la casse dans les deux modes, les
+  paires de substitution, `lastIndex`, les méthodes de chaînes, les `exec`
+  redéfinis par le script, l'affichage ;
+- 400 programmes aléatoires dans les tests (`gen-regexp-programs.js`) :
+  motifs tirés sur un petit alphabet choisi pour la casse (`s S ſ k K K ß ẞ`,
+  un caractère astral, des fins de ligne), drapeaux et chaînes au hasard,
+  passés à `exec`, `replace`, `split`, `match` et `search`, résultats
+  `indices` et `$<nom>` compris ; et 60 000 de plus hors du dépôt avec
+  `nav-js batch`, sur trois graines : 60 000 identiques, erreurs de syntaxe
+  comprises. Les séries précédentes avaient trouvé quatre sortes d'écarts :
+  un groupe non capturant autour d'un lookaround se quantifie chez V8, les
+  drapeaux que V8 ne restaure pas (tous deux corrigés), et les deux
+  comportements de V8 refusés plus haut, que le générateur écarte. 10 000
+  programmes ciblés de plus mêlent modificateurs, `\w`, `\W`, `\b` et
+  classes : tous identiques ;
+- les classes de casse vérifiées aussi sur des chaînes stockées sur un
+  octet, où V8 se comporte autrement : c'est ce qui a montré le cas des
+  classes sous `(?i:…)` refusé plus haut ;
+- mémoire : expressions, résultats et objets `groups` pris dans des cycles,
+  gardés par des fonctions de remplacement, puis une erreur de syntaxe, la
+  limite de pas au milieu d'un retour arrière ou un refus : aucun objet
+  vivant à la fin ;
+- limites, en debug : neuf motifs exponentiels finissent sur la limite de
+  pas, 5 000 groupes imbriqués sur la limite d'imbrication, 900 niveaux
+  passent, `^a*$` sur un million de caractères n'empile rien ; la
+  compilation de 100 000 classes sous `i` atteint la limite de pas, et
+  5 000 groupes d'un même nom, avec 5 000 références, compilent vite.
+
+Mesures release, médiane de 7 exécutions, binaires d'avant et d'après
+alternés trois fois : les onze charges existantes ne bougent pas au-delà du
+bruit (`library` 23,3 à 23,8 ms avant, 23,3 à 23,6 ms après ; `objects` 32,4
+à 34,2 ms contre 33,7 à 34,4 ms ; `fib` natif 440 à 442 µs contre 444 à
+458 µs). Une charge d'expressions régulières (une boucle `exec` à groupes
+nommés, un `split`, deux `replace` dont un par fonction, sur 27 000
+caractères) prend 17,6 ms, contre 3,4 ms à V8 au premier lancement et
+2,3 ms à chaud : V8 compile ses motifs en code machine. Une boucle `exec` sur
+une même chaîne ne la reconvertit pas en UTF-16 à chaque appel ; sans cela,
+elle était quadratique.
 
 ## 6. Invariants
 
