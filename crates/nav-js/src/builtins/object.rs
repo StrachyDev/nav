@@ -195,24 +195,18 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::ObjectFromEntries => {
             let entries = cx.arg(0);
-            let JsValue::Object(list) = &entries else {
-                return Err(match entries {
-                    JsValue::Undefined | JsValue::Null => type_error(format!(
-                        "{} is not iterable (cannot read property Symbol(Symbol.iterator))",
-                        value::type_name(&entries)
-                    )),
-                    _ => unsupported(
-                        "`Object.fromEntries` of something other than an array is not supported yet",
-                    ),
-                });
-            };
-            if !heap::is_array(&entries) {
-                return Err(unsupported(
-                    "`Object.fromEntries` of something other than an array is not supported yet",
-                ));
+            // V8 names neither.
+            if matches!(entries, JsValue::Undefined | JsValue::Null) {
+                return Err(type_error("undefined is not iterable"));
             }
+            let Some(iterable) = super::iterator::classify(&entries)? else {
+                return Err(super::collection::not_iterable(&entries));
+            };
             let result = JsValue::Object(heap::new_object(Vec::new())?);
-            for entry in heap::array_values(list) {
+            // One entry at a time, as the iterator gives them: a getter of
+            // an entry may change what is iterated.
+            let iterator = super::iterator::open(iterable)?;
+            while let Some(entry) = super::iterator::step(cx.invoke, &iterator)? {
                 if entry.as_object().is_none() {
                     return Err(type_error(format!(
                         "Iterator value {} is not an entry object",

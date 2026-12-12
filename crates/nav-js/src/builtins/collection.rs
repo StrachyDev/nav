@@ -23,17 +23,22 @@
 //! iterators when it rebuilds a table, so that compacting is never
 //! observable.
 //!
-//! What needs iterators is refused: `keys()`, `values()`, `entries()`,
-//! and the set methods given a set-like object that is neither a map nor a
-//! set. The prototype of a map or a set cannot change, and no other object
-//! may inherit from `Map.prototype` or `Set.prototype` (see
-//! [`heap::set_prototype`]), so that `Symbol.toStringTag`, which scripts
-//! cannot read yet, is always the one of the class.
+//! `keys()`, `values()` and `entries()` return iterator objects (see
+//! [`super::iterator`]) whose place is such a cursor, given back when the
+//! iteration ends or when the iterator dies. The set methods given a
+//! set-like object that is neither a map nor a set are refused: they would
+//! call its `keys` and the `next` of what it returns. The prototype of a
+//! map or a set cannot change, and no other object may inherit from
+//! `Map.prototype` or `Set.prototype` (see [`heap::set_prototype`]), so
+//! that `Symbol.toStringTag`, which scripts cannot read yet, is always the
+//! one of the class.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::iterator::{Iterable, Kind};
 use super::{
     Args, Builtin, Global, Invoke, Member, WORK_PER_STEP, callback, range_error, type_error,
     unsupported,
@@ -91,6 +96,62 @@ pub(crate) struct KeyIndex {
     dead: usize,
     /// The next slot of each iteration under way; `None` marks a free place.
     cursors: Vec<Option<usize>>,
+}
+
+/// Cursors opened and not given back yet, in the whole process: a map that
+/// dies does not give its cursors back, so that a test can tell an
+/// iteration that never gave its cursor back.
+static OPEN_CURSORS: AtomicUsize = AtomicUsize::new(0);
+
+/// The cursors of maps and sets opened and not given back, across threads.
+/// Every iteration gives its cursor back when it ends, when it is left, and
+/// when its iterator dies unfinished, so this returns to zero once no
+/// script runs.
+pub fn open_cursors() -> usize {
+    OPEN_CURSORS.load(Ordering::Relaxed)
+}
+
+impl KeyIndex {
+    /// Registers a new cursor at the start; its handle.
+    fn open(&mut self) -> usize {
+        OPEN_CURSORS.fetch_add(1, Ordering::Relaxed);
+        match self.cursors.iter().position(Option::is_none) {
+            Some(free) => {
+                self.cursors[free] = Some(0);
+                free
+            }
+            None => {
+                self.cursors.push(Some(0));
+                self.cursors.len() - 1
+            }
+        }
+    }
+
+    /// Gives back cursor `handle`. The caller forgets it: the handle may go
+    /// to another iteration next.
+    pub(crate) fn release(&mut self, handle: usize) {
+        if let Some(place) = self.cursors.get_mut(handle)
+            && place.take().is_some()
+        {
+            OPEN_CURSORS.fetch_sub(1, Ordering::Relaxed);
+        }
+        while self.cursors.last() == Some(&None) {
+            self.cursors.pop();
+        }
+    }
+
+    /// The next entry of cursor `handle` and moves it on: its slot.
+    fn advance(&mut self, handle: usize) -> Option<usize> {
+        let Some(Some(mut slot)) = self.cursors.get(handle).copied() else {
+            return None;
+        };
+        while slot < self.live.len() && !self.live[slot] {
+            slot += 1;
+        }
+        let found = slot < self.live.len();
+        self.cursors[handle] = Some(slot + usize::from(found));
+        found.then_some(slot)
+    }
 }
 
 /// Charges the entries a loop goes through, a step for every
@@ -334,36 +395,28 @@ pub(super) fn prototype_tag(object: &ObjectRef) -> Option<&'static str> {
     }
 }
 
-/// Whether `value` is a map, a set or one of their prototypes: something
-/// JavaScript would iterate with the iterators the engine does not have.
+/// Whether `value` is a map, a set, an iterator or one of their
+/// prototypes: what `console.log` shows with its entries.
 pub(crate) fn is_keyed(value: &JsValue) -> bool {
     match value {
         JsValue::Object(object) => {
             matches!(
                 heap::internal_kind(object),
-                Some(Internal::Map | Internal::Set)
+                Some(Internal::Map | Internal::Set | Internal::Iterator(_))
             ) || prototype_tag(object).is_some()
+                || heap::namespace_of(object).is_some_and(|global| {
+                    global.iterator_source().is_some() || global == Global::IteratorPrototype
+                })
         }
         _ => false,
     }
 }
 
-/// Starts an iteration of a map or a set that outlives a call, as a
-/// `for...of` loop does: the handle of its cursor, which
-/// [`cursor_next`] moves and [`close_cursor`] gives up.
+/// Starts an iteration of a map or a set that outlives a call, as an
+/// iterator object does: the handle of its cursor, which [`cursor_next`]
+/// moves and [`close_cursor`] gives back.
 pub(crate) fn open_cursor(object: &ObjectRef) -> Result<usize, Error> {
-    keyed(object, |_, index| {
-        match index.cursors.iter().position(Option::is_none) {
-            Some(free) => {
-                index.cursors[free] = Some(0);
-                free
-            }
-            None => {
-                index.cursors.push(Some(0));
-                index.cursors.len() - 1
-            }
-        }
-    })
+    keyed(object, |_, index| index.open())
 }
 
 /// The next entry of the iteration `handle`: a map's key and value, a
@@ -374,55 +427,52 @@ pub(crate) fn cursor_next(
 ) -> Result<Option<(JsValue, JsValue)>, Error> {
     let width = width(heap::internal_kind(object).unwrap_or(Internal::Set));
     keyed(object, |elements, index| {
-        let Some(Some(mut slot)) = index.cursors.get(handle).copied() else {
-            return None;
-        };
-        while slot < index.live.len() && !index.live[slot] {
-            slot += 1;
-        }
-        let entry = (slot < index.live.len()).then(|| {
+        index.advance(handle).map(|slot| {
             let key = elements[slot * width].clone();
             let value = elements[slot * width + width - 1].clone();
             (key, value)
-        });
-        index.cursors[handle] = Some(slot + usize::from(entry.is_some()));
-        entry
+        })
     })
 }
 
-/// Gives up the iteration `handle`.
+/// Gives back the iteration `handle`, which the caller forgets.
 pub(crate) fn close_cursor(object: &ObjectRef, handle: usize) {
-    heap::with_keyed(object, |_, index| {
-        if let Some(place) = index.cursors.get_mut(handle) {
-            *place = None;
-        }
-        while index.cursors.last() == Some(&None) {
-            index.cursors.pop();
-        }
-    });
+    heap::with_keyed(object, |_, index| index.release(handle));
 }
 
-/// Gives each value an iteration of a map or a set yields to `f`, live: a
-/// map's entries as `[key, value]` arrays.
-pub(crate) fn iterate_live(
+/// The entries the iteration `handle` has yet to visit, without moving
+/// it: at most `most` of them, a key and a value each for a map, a key
+/// each for a set, and how many there are in all. The slots gone through
+/// count for [`take_shown`].
+pub(crate) fn cursor_preview(
     object: &ObjectRef,
-    mut f: impl FnMut(JsValue) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let map = heap::internal_kind(object) == Some(Internal::Map);
-    let handle = open_cursor(object)?;
-    let result = (|| {
-        while let Some((key, value)) = cursor_next(object, handle)? {
-            let item = if map {
-                JsValue::Object(heap::new_array(vec![key, value])?)
-            } else {
-                key
-            };
-            f(item)?;
+    handle: usize,
+    most: usize,
+) -> Option<(Vec<JsValue>, usize)> {
+    let width = width(heap::internal_kind(object)?);
+    let (entries, remaining, scanned) = heap::with_keyed(object, |elements, index| {
+        let mut entries = Vec::new();
+        let mut remaining = 0;
+        let start = index
+            .cursors
+            .get(handle)
+            .copied()
+            .flatten()
+            .unwrap_or(usize::MAX);
+        let mut scanned = 0;
+        for slot in start.min(index.live.len())..index.live.len() {
+            scanned += 1;
+            if index.live[slot] {
+                if remaining < most {
+                    entries.extend(elements[slot * width..(slot + 1) * width].iter().cloned());
+                }
+                remaining += 1;
+            }
         }
-        Ok(())
-    })();
-    close_cursor(object, handle);
-    result
+        (entries, remaining, scanned)
+    })?;
+    SHOWN.with(|shown| shown.set(shown.get().saturating_add(scanned)));
+    Some((entries, remaining))
 }
 
 /// An iteration of a map or a set under way. Its place is kept in the
@@ -436,21 +486,9 @@ struct Cursor {
 
 impl Cursor {
     fn open(object: &ObjectRef, width: usize) -> Result<Self, Error> {
-        let handle = keyed(object, |_, index| {
-            match index.cursors.iter().position(Option::is_none) {
-                Some(free) => {
-                    index.cursors[free] = Some(0);
-                    free
-                }
-                None => {
-                    index.cursors.push(Some(0));
-                    index.cursors.len() - 1
-                }
-            }
-        })?;
         Ok(Self {
             object: object.clone(),
-            handle,
+            handle: open_cursor(object)?,
             width,
         })
     }
@@ -459,92 +497,48 @@ impl Cursor {
     fn next(&self) -> Result<Option<(JsValue, JsValue)>, Error> {
         let (handle, width) = (self.handle, self.width);
         keyed(&self.object, |elements, index| {
-            let Some(Some(mut slot)) = index.cursors.get(handle).copied() else {
-                return None;
-            };
-            while slot < index.live.len() && !index.live[slot] {
-                slot += 1;
-            }
-            let entry = (slot < index.live.len()).then(|| {
+            index.advance(handle).map(|slot| {
                 let key = elements[slot * width].clone();
                 let value = elements[slot * width + width - 1].clone();
                 (key, value)
-            });
-            index.cursors[handle] = Some(slot + usize::from(entry.is_some()));
-            entry
+            })
         })
     }
 }
 
 impl Drop for Cursor {
     fn drop(&mut self) {
-        let handle = self.handle;
-        heap::with_keyed(&self.object, |_, index| {
-            if let Some(place) = index.cursors.get_mut(handle) {
-                *place = None;
-            }
-            while index.cursors.last() == Some(&None) {
-                index.cursors.pop();
-            }
-        });
+        close_cursor(&self.object, self.handle);
     }
 }
 
 /// The values an iterable gives, for the iterables the engine has: arrays,
-/// strings, maps and sets. Each is read as its iterator reads it, live: the
-/// length of an array again at each step, and the entries a map gains
-/// during the iteration.
+/// strings, maps, sets and iterator objects. Each is read as its iterator
+/// reads it, live: the length of an array again at each step, and the
+/// entries a map gains during the iteration. An iterator object is stepped
+/// itself, sharing its place with the script.
 enum Source {
     Array { array: JsValue, next: usize },
     String { text: Arc<str>, next: usize },
     Keyed { cursor: Cursor, kind: Internal },
+    Iterator(ObjectRef),
 }
 
 impl Source {
     fn new(iterable: &JsValue) -> Result<Self, Error> {
-        match iterable {
-            JsValue::String(text) => Ok(Self::String {
-                text: Arc::clone(text),
+        Ok(match super::iterator::classify(iterable)? {
+            Some(Iterable::Array(array)) => Self::Array {
+                array: JsValue::Object(array),
                 next: 0,
-            }),
-            JsValue::Object(object) => {
-                if heap::is_array(iterable) {
-                    return Ok(Self::Array {
-                        array: iterable.clone(),
-                        next: 0,
-                    });
-                }
-                if let Some(kind @ (Internal::Map | Internal::Set)) = heap::internal_kind(object) {
-                    return Ok(Self::Keyed {
-                        cursor: Cursor::open(object, width(kind))?,
-                        kind,
-                    });
-                }
-                // Their iterators exist, but reject them as receivers.
-                match heap::namespace_of(object) {
-                    Some(Global::MapPrototype) => {
-                        return Err(incompatible("Map.prototype.entries", iterable));
-                    }
-                    Some(Global::SetPrototype) => {
-                        return Err(incompatible("Set.prototype.values", iterable));
-                    }
-                    // A function in V8.
-                    Some(Global::FunctionPrototype) => {
-                        return Err(type_error(
-                            "function is not iterable (cannot read property Symbol(Symbol.iterator))",
-                        ));
-                    }
-                    _ => {}
-                }
-                if inherits_iterator(iterable)? {
-                    return Err(unsupported(
-                        "iterating an object that inherits the iterator of an array or a string is not supported yet",
-                    ));
-                }
-                Err(not_iterable(iterable))
-            }
-            other => Err(not_iterable(other)),
-        }
+            },
+            Some(Iterable::String(text)) => Self::String { text, next: 0 },
+            Some(Iterable::Keyed(object, kind)) => Self::Keyed {
+                cursor: Cursor::open(&object, width(kind))?,
+                kind,
+            },
+            Some(Iterable::Iterator(iterator)) => Self::Iterator(iterator),
+            None => return Err(not_iterable(iterable)),
+        })
     }
 
     fn next(&mut self, cx: &mut Args<'_>) -> Result<Option<JsValue>, Error> {
@@ -575,36 +569,21 @@ impl Source {
                 }
                 Some((key, _)) => Some(key),
             }),
+            Self::Iterator(iterator) => super::iterator::step(cx.invoke, iterator),
         }
     }
-}
-
-/// Whether an object that is no array inherits `Symbol.iterator` from an
-/// array, `Array.prototype` or `String.prototype` (itself included), which
-/// JavaScript would call.
-fn inherits_iterator(value: &JsValue) -> Result<bool, Error> {
-    let mut current = value.clone();
-    for _ in 0..10_000 {
-        let Some(object) = current.as_object() else {
-            return Ok(false);
-        };
-        if heap::is_array(&current)
-            || matches!(
-                heap::namespace_of(object),
-                Some(Global::ArrayPrototype | Global::StringPrototype)
-            )
-        {
-            return Ok(true);
-        }
-        current = heap::prototype_of(&current)?;
-    }
-    Ok(false)
 }
 
 /// V8's error for a value that has no iterator.
-fn not_iterable(value: &JsValue) -> Error {
+pub(crate) fn not_iterable(value: &JsValue) -> Error {
     let text = match value {
         JsValue::Undefined | JsValue::Null => value::type_name(value).to_owned(),
+        // A function in V8, a namespace here.
+        JsValue::Object(object)
+            if heap::namespace_of(object) == Some(Global::FunctionPrototype) =>
+        {
+            "function".to_owned()
+        }
         JsValue::Object(_) => "object".to_owned(),
         JsValue::Function(_) => "function".to_owned(),
         other => match value::to_js_string(other) {
@@ -639,9 +618,13 @@ pub(crate) fn receiver_text(value: &JsValue) -> Result<String, Error> {
         JsValue::Function(function) => return Ok(heap::function_source(function).to_string()),
         other => return Ok(value::to_js_string(other)?.to_string()),
     };
-    // A function in V8, a namespace here.
-    if heap::namespace_of(object) == Some(Global::FunctionPrototype) {
-        return Ok("function () { [native code] }".to_owned());
+    match heap::namespace_of(object) {
+        // A function in V8, a namespace here.
+        Some(Global::FunctionPrototype) => return Ok("function () { [native code] }".to_owned()),
+        // Its `constructor` and its `Symbol.toStringTag` are accessors,
+        // which V8 counts as missing here.
+        Some(Global::IteratorPrototype) => return Ok("[object Object]".to_owned()),
+        _ => {}
     }
     let data = |name: &str| -> Result<JsValue, Error> {
         Ok(match heap::lookup(value, &name_key(name))? {
@@ -862,15 +845,12 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::MapSize | Builtin::SetSize => JsValue::Number(size(&object)? as f64),
         Builtin::MapForEach | Builtin::SetForEach => for_each(&mut cx, &object, width)?,
-        Builtin::MapKeys
-        | Builtin::MapValues
-        | Builtin::MapEntries
-        | Builtin::SetValues
-        | Builtin::SetEntries => {
-            return Err(unsupported(format!(
-                "iterators are not supported yet: `{}` returns one",
-                method_name(builtin)
-            )));
+        Builtin::MapKeys => JsValue::Object(super::iterator::keyed_iterator(&object, Kind::Keys)?),
+        Builtin::MapValues | Builtin::SetValues => {
+            JsValue::Object(super::iterator::keyed_iterator(&object, Kind::Values)?)
+        }
+        Builtin::MapEntries | Builtin::SetEntries => {
+            JsValue::Object(super::iterator::keyed_iterator(&object, Kind::Entries)?)
         }
         _ => set_method(&mut cx, builtin, &object)?,
     })

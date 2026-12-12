@@ -16,6 +16,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use super::iterator::Iterable;
 use super::{
     Args, Builtin, Member, callback, index_key, range_error, relative_index, to_integer,
     type_error, unsupported,
@@ -40,6 +41,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
     Some(match name {
         "at" => Builtin::ArrayAt,
         "concat" => Builtin::ArrayConcat,
+        "entries" => Builtin::ArrayEntries,
         "every" => Builtin::ArrayEvery,
         "fill" => Builtin::ArrayFill,
         "filter" => Builtin::ArrayFilter,
@@ -53,6 +55,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "includes" => Builtin::ArrayIncludes,
         "indexOf" => Builtin::ArrayIndexOf,
         "join" => Builtin::ArrayJoin,
+        "keys" => Builtin::ArrayKeys,
         "lastIndexOf" => Builtin::ArrayLastIndexOf,
         "map" => Builtin::ArrayMap,
         "pop" => Builtin::ArrayPop,
@@ -70,6 +73,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "toSpliced" => Builtin::ArrayToSpliced,
         "toString" => Builtin::ArrayToString,
         "unshift" => Builtin::ArrayUnshift,
+        "values" => Builtin::ArrayValues,
         "with" => Builtin::ArrayWith,
         _ => return None,
     })
@@ -304,59 +308,50 @@ fn construct(cx: &Args<'_>) -> Result<JsValue, Error> {
     array(cx.args.clone())
 }
 
-/// `Array.from` for strings, arrays and objects with a `length`.
+/// `Array.from`: what an iterable gives (arrays, strings, maps, sets and
+/// iterator objects, stepped one value at a time when a mapping function
+/// runs in between), or the elements of an object with a `length`.
 fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
     let items = cx.arg(0);
     let map = cx.arg(1);
-    if !matches!(map, JsValue::Undefined) {
+    let mapping = !matches!(map, JsValue::Undefined);
+    if mapping {
         callback(&map)?;
     }
     let this_arg = cx.arg(2);
+    if matches!(items, JsValue::Undefined | JsValue::Null) {
+        return Err(type_error(format!(
+            "{} is not iterable (cannot read property Symbol(Symbol.iterator))",
+            value::type_name(&items)
+        )));
+    }
+    if let Some(iterable) = super::iterator::classify(&items)? {
+        // Without a mapping function no code runs between two steps.
+        let iterable = match iterable {
+            Iterable::Array(source) if !mapping => return array(heap::array_values(&source)),
+            Iterable::String(text) if !mapping => {
+                check_length(text.chars().count())?;
+                return array(
+                    text.chars()
+                        .map(|ch| JsValue::String(Arc::from(ch.to_string())))
+                        .collect(),
+                );
+            }
+            other => other,
+        };
+        let iterator = super::iterator::open(iterable)?;
+        if !mapping {
+            return array(super::iterator::drain(cx.invoke, &iterator, None)?);
+        }
+        let mut mapped = Vec::new();
+        while let Some(item) = super::iterator::step(cx.invoke, &iterator)? {
+            let index = JsValue::Number(mapped.len() as f64);
+            mapped.push(cx.call(&map, this_arg.clone(), vec![item, index])?);
+            check_length(mapped.len())?;
+        }
+        return array(mapped);
+    }
     let values: Vec<JsValue> = match &items {
-        JsValue::Undefined | JsValue::Null => {
-            return Err(type_error(format!(
-                "{} is not iterable (cannot read property Symbol(Symbol.iterator))",
-                value::type_name(&items)
-            )));
-        }
-        // Strings iterate by code points.
-        JsValue::String(text) => {
-            check_length(text.chars().count())?;
-            text.chars()
-                .map(|ch| JsValue::String(Arc::from(ch.to_string())))
-                .collect()
-        }
-        JsValue::Object(object) if heap::is_array(&items) => heap::array_values(object),
-        JsValue::Object(object)
-            if matches!(
-                heap::internal_kind(object),
-                Some(heap::Internal::Map | heap::Internal::Set)
-            ) =>
-        {
-            // The mapping function runs at each step, as the iterator goes.
-            let source = object.clone();
-            let mut mapped = Vec::new();
-            let mapping = !matches!(map, JsValue::Undefined);
-            super::collection::iterate_live(&source, |item| {
-                let item = if mapping {
-                    cx.call(
-                        &map,
-                        this_arg.clone(),
-                        vec![item, JsValue::Number(mapped.len() as f64)],
-                    )?
-                } else {
-                    item
-                };
-                mapped.push(item);
-                check_length(mapped.len())
-            })?;
-            return array(mapped);
-        }
-        _ if super::collection::is_keyed(&items) => {
-            return Err(unsupported(
-                "`Array.from` of an object inheriting from a Map or a Set is not supported yet",
-            ));
-        }
         JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
         object => {
             let length = cx.length_of(object)?;
@@ -367,7 +362,7 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
             values
         }
     };
-    if matches!(map, JsValue::Undefined) {
+    if !mapping {
         return array(values);
     }
     let mut mapped = Vec::with_capacity(values.len());

@@ -53,6 +53,7 @@ mod value;
 
 use std::fmt;
 
+pub use builtins::open_cursors;
 pub use heap::{MemoryStats, live_objects};
 pub use number::{number_to_string, string_to_number};
 pub use value::Value;

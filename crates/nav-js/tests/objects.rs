@@ -296,7 +296,7 @@ fn errors_match_javascript() {
     }
     for source in [
         "let o = {}; o.toLocaleString;",
-        "let a = []; a.keys;",
+        "let a = []; a.copyWithin;",
         "\"a\".localeCompare;",
         "(1).toPrecision;",
         "let a = [1]; a.length = 0;",

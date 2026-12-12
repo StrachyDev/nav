@@ -36,6 +36,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "indexOf" => Builtin::StringIndexOf,
         "lastIndexOf" => Builtin::StringLastIndexOf,
         "match" => Builtin::StringMatch,
+        "matchAll" => Builtin::StringMatchAll,
         "padEnd" => Builtin::StringPadEnd,
         "padStart" => Builtin::StringPadStart,
         "repeat" => Builtin::StringRepeat,

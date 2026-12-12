@@ -133,14 +133,18 @@ fn kind_of(source: &str, limits: Limits) -> (ErrorKind, String) {
 #[test]
 fn refusals() {
     for source in [
-        // Unicode property escapes, the `v` flag, `matchAll`.
+        // Unicode property escapes, the `v` flag.
         "/\\p{L}/u.test('a')",
         "/a/v",
         "new RegExp('\\\\p{L}', 'u')",
         "new RegExp('[\\\\P{L}]', 'u')",
         "new RegExp('\\\\p', 'u')",
         "new RegExp('a', 'v')",
-        "'a'.matchAll(new RegExp('a', 'g'))",
+        // `matchAll` with a constructor that has `Symbol.species`, and
+        // the matches holding half of a surrogate pair.
+        "let re = new RegExp('a', 'g'); re.constructor = Map; 'a'.matchAll(re)",
+        "class R extends RegExp {} let re = new RegExp('a', 'g'); re.constructor = R; 'a'.matchAll(re)",
+        "[...'😀'.matchAll(new RegExp('.', 'g'))]",
         "RegExp.$1",
         "RegExp.lastMatch",
         "new RegExp('a').compile('b')",

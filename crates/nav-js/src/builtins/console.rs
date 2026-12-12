@@ -14,8 +14,9 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use super::iterator::Kind;
 use super::{Args, Builtin, Global, Settled, collection, unsupported};
-use crate::heap::{self, Internal, ObjectRef, PropertyKey};
+use crate::heap::{self, Internal, IterSource, ObjectRef, PropertyKey};
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -84,7 +85,7 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
             // hidden properties four levels deep.
             if matches!(spec, 's' | 'j' | 'o') && collection::is_keyed(arg) {
                 return Err(unsupported(format!(
-                    "`%{spec}` of a Map or a Set is not supported yet"
+                    "`%{spec}` of a Map, a Set or an iterator is not supported yet"
                 )));
             }
             match spec {
@@ -288,6 +289,9 @@ impl Inspector {
             return Ok(format!("[Circular *{number}]"));
         }
         if let Some(text) = self.keyed(value, object, depth, id)? {
+            return Ok(text);
+        }
+        if let Some(text) = self.iterator(value, object, depth, id)? {
             return Ok(text);
         }
         let is_array = heap::is_array(value);
@@ -830,6 +834,117 @@ impl Inspector {
             None => String::new(),
         };
         let open = format!("{prefix}{{");
+        self.reduce(output, &base, &open, "}", false, false, value, 0, depth)
+            .map(Some)
+    }
+}
+
+impl Inspector {
+    /// An iterator object or one of the prototypes of the iterators, as
+    /// `formatRaw` shows them: the remaining entries of an iterator of a
+    /// map or a set, previewed without moving it, in `[Map Iterator] {`
+    /// (`[Map Entries] {` for entries), then its own properties; any other
+    /// iterator as an object tagged `Object [Array Iterator] {}`. `None`
+    /// for any other object.
+    fn iterator(
+        &mut self,
+        value: &JsValue,
+        object: &ObjectRef,
+        depth: usize,
+        id: usize,
+    ) -> Result<Option<String>, Error> {
+        let tag = match (heap::internal_kind(object), heap::namespace_of(object)) {
+            (Some(Internal::Iterator(_)), _) => heap::tag(object),
+            (_, Some(global))
+                if global.iterator_source().is_some() || global == Global::IteratorPrototype =>
+            {
+                global.tag()
+            }
+            _ => return Ok(None),
+        };
+        let keys = heap::own_keys(object)?;
+        let constructor = heap::constructor_name(object)?;
+        let constructor = constructor.as_deref();
+        let preview = super::iterator::preview(object, MAX_ARRAY_LENGTH);
+        let open = match &preview {
+            Some((source, kind, _, _)) => {
+                let kind_name = if *source == IterSource::Map {
+                    "Map"
+                } else {
+                    "Set"
+                };
+                let shown = if *kind == Kind::Entries {
+                    "Entries"
+                } else {
+                    "Iterator"
+                };
+                format!("[{kind_name} {shown}] {{")
+            }
+            None => {
+                let open = format!("{}{{", prefix(constructor, tag, "Object", ""));
+                if keys.is_empty() {
+                    return Ok(Some(format!("{open}}}")));
+                }
+                open
+            }
+        };
+        if depth > DEPTH {
+            let short = prefix_of(constructor, tag, "Object");
+            return Ok(Some(match constructor {
+                Some(_) => format!("[{short}]"),
+                None => short,
+            }));
+        }
+        self.current_depth = depth;
+        self.path.push(id);
+        self.indentation += 2;
+        let mut output = Vec::new();
+        let result = (|| -> Result<(), Error> {
+            if let Some((_, kind, values, remaining)) = &preview {
+                if *kind == Kind::Entries {
+                    for pair in values.chunks(2) {
+                        let shown = vec![
+                            self.value(&pair[0], depth + 1)?,
+                            self.value(&pair[1], depth + 1)?,
+                        ];
+                        output
+                            .push(self.reduce(shown, "", "[", "]", false, false, value, 0, depth)?);
+                    }
+                } else {
+                    for item in values {
+                        output.push(self.value(item, depth + 1)?);
+                    }
+                }
+                let more = remaining.saturating_sub(MAX_ARRAY_LENGTH);
+                if more > 0 {
+                    output.push(format!(
+                        "... {more} more item{}",
+                        if more > 1 { "s" } else { "" }
+                    ));
+                }
+            }
+            for key in &keys {
+                // An accessor is shown, never called.
+                let shown = match heap::own_accessor(object, key) {
+                    Some((true, true)) => "[Getter/Setter]".to_owned(),
+                    Some((true, false)) => "[Getter]".to_owned(),
+                    Some(_) => "[Setter]".to_owned(),
+                    None => {
+                        let element = heap::get(value, &PropertyKey::from_name(key.clone()))?;
+                        self.value(&element, depth + 1)?
+                    }
+                };
+                output.push(format!("{}: {shown}", key_text(key)));
+            }
+            Ok(())
+        })();
+        self.indentation -= 2;
+        self.path.pop();
+        result?;
+        let base = match self.circular.iter().find(|(other, _)| *other == id) {
+            Some((_, number)) => format!("<ref *{number}>"),
+            None => String::new(),
+        };
         self.reduce(output, &base, &open, "}", false, false, value, 0, depth)
             .map(Some)
     }

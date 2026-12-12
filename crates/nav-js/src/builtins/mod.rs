@@ -24,6 +24,7 @@ pub(crate) mod convert;
 mod error;
 mod function;
 pub(crate) mod intrinsic;
+pub(crate) mod iterator;
 mod json;
 mod math;
 mod number;
@@ -36,11 +37,13 @@ mod string;
 
 use std::sync::Arc;
 
+pub use collection::open_cursors;
 pub(crate) use collection::{KeyIndex, receiver_text};
 pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
+pub(crate) use iterator::{PLACE as ITER_PLACE, SOURCE as ITER_SOURCE};
 pub(crate) use promise::{Microtasks, Settled, run_jobs, settled};
 
-use crate::heap::{self, Internal, MAX_ARRAY_LENGTH, PropertyKey};
+use crate::heap::{self, Internal, IterSource, MAX_ARRAY_LENGTH, PropertyKey};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
 
@@ -146,6 +149,9 @@ builtins! {
     ArrayToString => "toString", 0, array;
     ArrayUnshift => "unshift", 1, array;
     ArrayWith => "with", 2, array;
+    ArrayKeys => "keys", 0, iterator;
+    ArrayValues => "values", 0, iterator;
+    ArrayEntries => "entries", 0, iterator;
 
     StringConstructor => "String", 1, string;
     StringFromCharCode => "fromCharCode", 1, string;
@@ -175,6 +181,7 @@ builtins! {
     StringTrimEnd => "trimEnd", 0, string;
     StringTrimStart => "trimStart", 0, string;
     StringValueOf => "valueOf", 0, string;
+    StringMatchAll => "matchAll", 1, regexp;
 
     NumberConstructor => "Number", 1, number;
     NumberIsFinite => "isFinite", 1, number;
@@ -311,6 +318,14 @@ builtins! {
     StringMatch => "match", 1, regexp;
     StringSearch => "search", 1, regexp;
     RegExpEscape => "escape", 1, regexp;
+    ArrayIteratorNext => "next", 0, iterator;
+    StringIteratorNext => "next", 0, iterator;
+    MapIteratorNext => "next", 0, iterator;
+    SetIteratorNext => "next", 0, iterator;
+    RegExpStringIteratorNext => "next", 0, iterator;
+    // The getter of `constructor` of `%IteratorPrototype%`, which gives
+    // the `Iterator` the engine does not have.
+    IteratorConstructorGetter => "get constructor", 0, iterator;
 }
 
 /// The global names the engine provides.
@@ -362,6 +377,14 @@ pub(crate) enum Global {
     SetPrototype,
     RegExp,
     RegExpPrototype,
+    /// The prototypes of the iterator objects, and `%IteratorPrototype%`,
+    /// from which they inherit: reachable by `Object.getPrototypeOf`.
+    ArrayIteratorPrototype,
+    StringIteratorPrototype,
+    MapIteratorPrototype,
+    SetIteratorPrototype,
+    RegExpStringIteratorPrototype,
+    IteratorPrototype,
 }
 
 impl Global {
@@ -443,6 +466,12 @@ impl Global {
             Self::SetPrototype => "Set.prototype",
             Self::RegExp => "RegExp",
             Self::RegExpPrototype => "RegExp.prototype",
+            Self::ArrayIteratorPrototype => "%ArrayIteratorPrototype%",
+            Self::StringIteratorPrototype => "%StringIteratorPrototype%",
+            Self::MapIteratorPrototype => "%MapIteratorPrototype%",
+            Self::SetIteratorPrototype => "%SetIteratorPrototype%",
+            Self::RegExpStringIteratorPrototype => "%RegExpStringIteratorPrototype%",
+            Self::IteratorPrototype => "%IteratorPrototype%",
         }
     }
 
@@ -495,7 +524,32 @@ impl Global {
                 | Self::MapPrototype
                 | Self::SetPrototype
                 | Self::RegExpPrototype
+                | Self::IteratorPrototype
         ) || ErrorType::of_prototype(self).is_some()
+            || self.iterator_source().is_some()
+    }
+
+    /// What the iterators that inherit from this prototype walk.
+    pub(crate) fn iterator_source(self) -> Option<IterSource> {
+        Some(match self {
+            Self::ArrayIteratorPrototype => IterSource::Array,
+            Self::StringIteratorPrototype => IterSource::String,
+            Self::MapIteratorPrototype => IterSource::Map,
+            Self::SetIteratorPrototype => IterSource::Set,
+            Self::RegExpStringIteratorPrototype => IterSource::RegExpString,
+            _ => return None,
+        })
+    }
+
+    /// The prototype of the iterators that walk `source`.
+    pub(crate) fn iterator_prototype(source: IterSource) -> Self {
+        match source {
+            IterSource::Array => Self::ArrayIteratorPrototype,
+            IterSource::String => Self::StringIteratorPrototype,
+            IterSource::Map => Self::MapIteratorPrototype,
+            IterSource::Set => Self::SetIteratorPrototype,
+            IterSource::RegExpString => Self::RegExpStringIteratorPrototype,
+        }
     }
 
     /// Whether the global is a plain object (a namespace of functions)
@@ -551,6 +605,13 @@ impl Global {
             Self::SetPrototype => "Set",
             other if ErrorType::of_prototype(other).is_some() => "Object",
             Self::RegExpPrototype => "Object",
+            // Their `Symbol.toStringTag`.
+            Self::ArrayIteratorPrototype => "Array Iterator",
+            Self::StringIteratorPrototype => "String Iterator",
+            Self::MapIteratorPrototype => "Map Iterator",
+            Self::SetIteratorPrototype => "Set Iterator",
+            Self::RegExpStringIteratorPrototype => "RegExp String Iterator",
+            Self::IteratorPrototype => "Iterator",
             other => other.name(),
         }
     }
@@ -604,6 +665,10 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
         Global::MapPrototype => collection::prototype_member(Internal::Map, name),
         Global::SetPrototype => collection::prototype_member(Internal::Set, name),
         Global::RegExpPrototype => regexp::prototype_member(name),
+        Global::IteratorPrototype => iterator::prototype_member(None, name),
+        other if other.iterator_source().is_some() => {
+            iterator::prototype_member(other.iterator_source(), name)
+        }
         other => match ErrorType::of_prototype(other) {
             Some(kind) => error::prototype_member(kind, name),
             None => None,
@@ -665,9 +730,16 @@ pub(crate) fn unprovided_member(
         (_, Some(Global::Json)) => JSON,
         (_, Some(Global::Console)) => CONSOLE,
         (Some(Builtin::RegExpConstructor), _) => regexp::UNPROVIDED_STATICS,
+        (_, Some(Global::IteratorPrototype)) => iterator::HELPERS,
         _ => &[],
     };
     list.contains(&name)
+}
+
+/// Every own name of a built-in prototype, when the engine knows them all
+/// (in V8's order); `None` for the others, whose names are refused.
+pub(crate) fn namespace_own_names(global: Global) -> Option<&'static [&'static str]> {
+    iterator::own_names(global)
 }
 
 /// The static members of a built-in function: `Object.keys`,

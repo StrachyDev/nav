@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     ArithOp, BinaryOp, CLASS_BINDING, Cases, Class, ClassMember, CompareOp, Expr, FIELDS_BINDING,
-    FuncId, Function, FunctionKind, Home, Ident, Intrinsic, IterKind, Key, LogicalOp, NEW_TARGET,
-    PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
+    FuncId, Function, FunctionKind, Home, Ident, Intrinsic, IterKind, IterMode, Key, LogicalOp,
+    NEW_TARGET, PropDef, PropKind, SCRIPT, Script, Stmt, UnaryOp,
 };
 use crate::lexer::{Lexed, Token, tokenize};
 use crate::number::number_to_string;
@@ -413,6 +413,8 @@ enum Binding {
 enum Step {
     Hidden(Arc<str>, Expr),
     Bind(Pattern, Expr),
+    /// An expression evaluated for its effect: the step of a hole.
+    Eval(Expr),
 }
 
 /// What a destructuring says when its value cannot be destructured.
@@ -424,6 +426,9 @@ struct Source {
     iterate: IterKind,
     /// The text V8 shows for the outermost value of the destructuring.
     outer: Arc<str>,
+    /// Whether the pattern declares its names, which then cannot throw
+    /// when bound; an assignment can (a constant, the temporal dead zone).
+    declares: bool,
 }
 
 impl Source {
@@ -444,6 +449,7 @@ impl Source {
                 IterKind::Value
             },
             outer: printed.unwrap_or_else(|| Arc::from(callee_text(value))),
+            declares: true,
         }
     }
 
@@ -454,6 +460,7 @@ impl Source {
             nested: false,
             iterate,
             outer: Arc::from(outer),
+            declares: true,
         }
     }
 }
@@ -526,7 +533,7 @@ fn spread_list(args: Vec<Expr>, kind: IterKind) -> Expr {
                 let text = Arc::from(callee_text(&inner));
                 Expr::Intrinsic {
                     op: Intrinsic::Iterate {
-                        live: false,
+                        mode: IterMode::Copy,
                         kind,
                         text,
                     },
@@ -2063,6 +2070,7 @@ impl Parser<'_> {
             nested: true,
             iterate: IterKind::Value,
             outer: Arc::clone(&source.outer),
+            declares: source.declares,
         };
         // An array pattern right under a property names the outer value.
         let property = Source {
@@ -2070,6 +2078,7 @@ impl Parser<'_> {
             nested: true,
             iterate: IterKind::Property,
             outer: Arc::clone(&source.outer),
+            declares: source.declares,
         };
         match pattern {
             Pattern::Name(..) | Pattern::Target(_) => steps.push(Step::Bind(pattern, value)),
@@ -2137,11 +2146,27 @@ impl Parser<'_> {
                     .text
                     .clone()
                     .unwrap_or_else(|| Arc::from("(intermediate value)"));
+                // Names declared without defaults run no code between two
+                // steps: the values can be taken first and read by index.
+                // Anything else steps the iterator element by element, as
+                // the code in between may watch it.
+                let plain = elements
+                    .iter()
+                    .all(|element| matches!(element, None | Some((Pattern::Name(..), None))))
+                    && rest
+                        .as_deref()
+                        .is_none_or(|rest| matches!(rest, Pattern::Name(..)));
+                let stepped = !(plain && source.declares);
+                let mode = if stepped {
+                    IterMode::Step
+                } else {
+                    IterMode::Take(rest.is_none().then_some(elements.len()))
+                };
                 steps.push(Step::Hidden(
                     Arc::clone(&holder),
                     Expr::Intrinsic {
                         op: Intrinsic::Iterate {
-                            live: true,
+                            mode,
                             kind: source.iterate,
                             text,
                         },
@@ -2150,12 +2175,25 @@ impl Parser<'_> {
                 ));
                 let count = elements.len();
                 for (index, element) in elements.into_iter().enumerate() {
-                    let Some((pattern, default)) = element else {
-                        continue;
+                    let read = if stepped {
+                        Expr::Intrinsic {
+                            op: Intrinsic::IterStep,
+                            args: vec![name_at(&holder, offset)],
+                        }
+                    } else {
+                        Expr::Member {
+                            object: Box::new(name_at(&holder, offset)),
+                            key: Key::Computed(Box::new(Expr::Literal(Value::Number(
+                                index as f64,
+                            )))),
+                        }
                     };
-                    let read = Expr::Member {
-                        object: Box::new(name_at(&holder, offset)),
-                        key: Key::Computed(Box::new(Expr::Literal(Value::Number(index as f64)))),
+                    let Some((pattern, default)) = element else {
+                        // A hole still takes a value from the iterator.
+                        if stepped {
+                            steps.push(Step::Eval(read));
+                        }
+                        continue;
                     };
                     let value = self.read_or_default(read, default, offset, steps);
                     self.destructure(pattern, value, &inner, offset, steps)?;
@@ -2213,7 +2251,7 @@ impl Parser<'_> {
                 Step::Bind(Pattern::Target(target), value) => {
                     Stmt::Expr(assign_to(target, value, strict))
                 }
-                Step::Bind(_, value) => Stmt::Expr(value),
+                Step::Bind(_, value) | Step::Eval(value) => Stmt::Expr(value),
             })
             .collect()
     }
@@ -2233,7 +2271,7 @@ impl Parser<'_> {
                     assign_to(Expr::Name(Ident::new(name, offset)), value, strict)
                 }
                 Step::Bind(Pattern::Target(target), value) => assign_to(target, value, strict),
-                Step::Bind(_, value) => value,
+                Step::Bind(_, value) | Step::Eval(value) => value,
             })
             .collect()
     }
@@ -2354,6 +2392,7 @@ impl Parser<'_> {
         let value = self.assignment()?;
         let mut source = Source::of(&value);
         source.iterate = IterKind::Value;
+        source.declares = false;
         let holder = self.temp();
         let mut steps = Vec::new();
         self.destructure(pattern, name_at(&holder, 0), &source, 0, &mut steps)?;
@@ -2484,7 +2523,7 @@ impl Parser<'_> {
                 &list,
                 Expr::Intrinsic {
                     op: Intrinsic::Iterate {
-                        live: true,
+                        mode: IterMode::Take(None),
                         kind: IterKind::Text,
                         text,
                     },
@@ -2524,7 +2563,8 @@ impl Parser<'_> {
             });
         }
         // V8 names the value `.for` in its errors.
-        let source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        let mut source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        source.declares = binding != Binding::Assign;
         let mut steps = Vec::new();
         self.destructure(pattern, element(), &source, 0, &mut steps)?;
         prologue.extend(self.bind_statements(steps, binding));
@@ -2573,7 +2613,9 @@ impl Parser<'_> {
     }
 
     /// `for (... of source) body`: a loop on a hidden iterator, which a
-    /// hidden `finally` closes however the loop ends.
+    /// hidden `finally` drops however the loop ends: built-in iterators
+    /// have no `return` to call, and a dropped iterator of a map gives its
+    /// cursor back. An iterator object the loop walks keeps its place.
     fn for_of(
         &mut self,
         binding: Binding,
@@ -2599,7 +2641,8 @@ impl Parser<'_> {
             args: vec![name_at(&iterator, 0)],
         };
         // V8 names the value `.for` in its errors.
-        let source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        let mut source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        source.declares = binding != Binding::Assign;
         let mut steps = Vec::new();
         self.destructure(pattern, call(Intrinsic::IterValue), &source, 0, &mut steps)?;
         let mut prologue = self.bind_statements(steps, binding);
@@ -2618,7 +2661,11 @@ impl Parser<'_> {
                 body: vec![loop_],
                 param: None,
                 handler: None,
-                finalizer: Some(vec![Stmt::Expr(call(Intrinsic::IterClose))]),
+                finalizer: Some(vec![Stmt::Expr(Expr::Assign {
+                    target: Ident::new(Arc::clone(&iterator), 0),
+                    op: None,
+                    value: Box::new(Expr::Literal(Value::Undefined)),
+                })]),
             },
         ]))
     }
