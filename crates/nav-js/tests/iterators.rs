@@ -128,6 +128,9 @@ fn refusals() {
         "let it = new Map().keys(); it.return = () => ({});",
         "Object.defineProperty(new Set().values(), 'next', {value: 1})",
         "Object.assign(new Map().entries(), {return: 1})",
+        // Also as a class field on an iterator a parent constructor gives.
+        "function A() { return [1, 2].values(); } class B extends A { next = () => ({done: true}); } [...new B()]",
+        "function A() { return new Map([[1, 1]]).keys(); } class B extends A { return = () => ({}); } for (const x of new B()) break;",
         // Another prototype, or an object inheriting from an iterator.
         "Object.setPrototypeOf(new Map().keys(), {})",
         "let it = new Set().values(); it.__proto__ = null;",

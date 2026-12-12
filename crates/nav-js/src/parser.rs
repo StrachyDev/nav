@@ -429,8 +429,8 @@ struct Source {
     /// Whether the pattern declares its names, which then cannot throw
     /// when bound; an assignment can (a constant, the temporal dead zone).
     declares: bool,
-    /// Whether the value is a new array, whose iterator the script cannot
-    /// see: only for the outermost pattern.
+    /// Whether the value is a new array literal, which nothing else can
+    /// reach: only for the outermost pattern.
     fresh: bool,
 }
 
@@ -453,7 +453,14 @@ impl Source {
             },
             outer: printed.unwrap_or_else(|| Arc::from(callee_text(value))),
             declares: true,
-            fresh: false,
+            fresh: matches!(
+                value,
+                Expr::Array(_)
+                    | Expr::Intrinsic {
+                        op: Intrinsic::Spread(_),
+                        ..
+                    }
+            ),
         }
     }
 
@@ -2154,27 +2161,41 @@ impl Parser<'_> {
                     .text
                     .clone()
                     .unwrap_or_else(|| Arc::from("(intermediate value)"));
-                // Names without defaults run no code between two steps: the
-                // values can be taken first and read by index, except from
-                // an iterator the script holds when an assignment may throw
-                // halfway (not for a new array). Anything else steps the
-                // iterator element by element, as the code in between may
-                // watch it.
+                // Names, without defaults or with literal ones, run no code
+                // between two steps, and what the last element (or the
+                // rest) runs comes after the last step: the values can then
+                // be taken first and read by index, except from an iterator
+                // the script holds when an assignment may throw halfway (not
+                // for a new array). Anything else steps the iterator element
+                // by element, as the code in between may watch it.
                 let name = |pattern: &Pattern| {
                     matches!(pattern, Pattern::Name(..) | Pattern::Target(Expr::Name(_)))
                 };
-                let plain = elements.iter().all(|element| match element {
+                let quiet = |element: &Option<(Pattern, Option<Expr>)>| match element {
                     None => true,
-                    Some((pattern, default)) => default.is_none() && name(pattern),
-                }) && rest.as_deref().is_none_or(name);
+                    Some((pattern, default)) => {
+                        name(pattern)
+                            && default
+                                .as_ref()
+                                .is_none_or(|default| matches!(default, Expr::Literal(_)))
+                    }
+                };
+                let plain = match rest {
+                    None => elements.iter().rev().skip(1).all(quiet),
+                    Some(_) => elements.iter().all(quiet),
+                };
                 let count = match rest {
                     None => u32::try_from(elements.len())
                         .ok()
                         .filter(|&count| count != EVERY),
                     Some(_) => Some(EVERY),
                 };
-                let mode = match (plain, source.declares || source.fresh, count) {
-                    (_, _, None) | (false, _, _) => IterMode::Step,
+                // A new array nobody else sees, `[a, b] = [b, a]`, is read by
+                // index whatever runs between two steps.
+                let mode = match (plain, source.declares, count) {
+                    (_, _, None) => IterMode::Step,
+                    _ if source.fresh => IterMode::Take,
+                    (false, _, _) => IterMode::Step,
                     (true, true, _) => IterMode::Take,
                     (true, false, _) => IterMode::Share,
                 };
@@ -2223,6 +2244,15 @@ impl Parser<'_> {
                         args: vec![name_at(&holder, offset)],
                     };
                     self.destructure(*rest, value, &inner, offset, steps)?;
+                }
+                // A stepped iterator of a map gives its cursor back once
+                // dropped: the hidden variable lets go of it at once.
+                if stepped {
+                    steps.push(Step::Eval(Expr::Assign {
+                        target: Ident::new(holder, 0),
+                        op: None,
+                        value: Box::new(Expr::Literal(Value::Undefined)),
+                    }));
                 }
             }
         }
@@ -2412,15 +2442,6 @@ impl Parser<'_> {
         let mut source = Source::of(&value);
         source.iterate = IterKind::Value;
         source.declares = false;
-        // `[a, b] = [b, a]`: an iterator nobody else sees.
-        source.fresh = matches!(
-            value,
-            Expr::Array(_)
-                | Expr::Intrinsic {
-                    op: Intrinsic::Spread(_),
-                    ..
-                }
-        );
         let holder = self.temp();
         let mut steps = Vec::new();
         self.destructure(pattern, name_at(&holder, 0), &source, 0, &mut steps)?;

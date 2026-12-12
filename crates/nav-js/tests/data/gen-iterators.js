@@ -75,6 +75,16 @@ const cases = [
   "let it = new Set([1, 2, 3]).values(); let e; try { [x, y] = it; } catch (error) { e = String(error); } let x, y; [e, it.next().value]",
   "let x = 1, y = 2; [x, y] = [y, x]; [x, y]", "let a, b; [a, b] = 'xy'; a + b", "let x; [x] = new Map([[1, 2]]); x", "let a, b; [a, b] = new Map([[1, 2]]).keys(); [a, b]",
   "let a, r; [a, ...r] = [1, 2, 3].values(); [a, r]", "let s = new Set([1, 2]); let a, b; [a, b] = [...s, 3]; [a, b]",
+  // What the last element runs comes after the last step.
+  "let it = new Set([1, undefined, 3]).values(); const [a, b = it.next().value] = it; [a, b, it.next()]",
+  "let it = new Set([1, 2, 3, 4]).values(); const [a, {length}] = it; [a, length, it.next().value]",
+  "let it = new Set([1, 2, 3, 4]).values(); const [a, ...[b, c = it.next()]] = it; [a, b, c]",
+  "let it = new Set([1, 2, 3, 4]).values(); let o = {set p(v) { this.seen = [v, it.next().value]; }}; let a; [a, o.p] = it; [a, o.seen, it.next().value]",
+  "let arr = [1]; const [a, b = arr.push(5, 6)] = arr; [a, b, arr.length]", "let it = new Set([undefined, 2, 3]).values(); const [a = 'd', b] = it; [a, b, it.next().value]",
+  "let p = [undefined]; let x, y; [x = 0, y = 'y'] = p; [x, y]", "let log = []; const [{v}, b = log.push('b')] = [{get v() { log.push('v'); return 1; }}]; [v, b, log]",
+  "let log = []; let o = {set p(x) { log.push('p' + x); }}; [o.p, o.p] = [1, 2]; log", "const c = 0; let it = new Set([undefined, 2, 3]).values(); let a; try { [a = 1, c] = it; } catch (e) {} [a, it.next().value]", "let arr = []; const [x, [y = arr.push(1)] = [undefined]] = arr; [x, y, arr]",
+  "let m = new Map([[1, {v: 1}], [2, {v: 2}]]); let out = []; for (const [k, {v}] of m) { out.push(k + v); m.delete(2); } out",
+  "let pairs = [[1, {get v() { pairs.push([9, {v: 9}]); return 1; }}]]; let out = []; for (const [k, {v}] of pairs) { out.push(k + v); if (out.length > 3) break; } out",
   // Exhaustion.
   "let a = [1]; let it = a.values(); it.next(); it.next(); a.push(2); it.next()",
   "let m = new Map([[1, 1]]); let it = m.keys(); [...it]; m.set(2, 2); [...it]",

@@ -551,6 +551,20 @@ fn iterators_free_and_give_back_their_cursors() {
         assert_eq!(live_objects(), 0, "typed interpreter: {source}");
         assert_eq!(open_cursors(), 0, "typed interpreter: {source}");
     }
+    // Patterns that step an iterator of a map or a set, then the step
+    // limit inside the same function.
+    for source in [
+        "let m = new Map([[1, undefined], [2, 2]]); function f() { const [[k, v = 0]] = m; while (true) {} } f();",
+        "let s = new Set([1, 2, 3]); function f() { let a; [a = 0] = s.values(); while (true) {} } f();",
+    ] {
+        let short = Limits {
+            max_steps: 50_000,
+            ..limits
+        };
+        assert!(evaluate(source, short).is_err(), "{source}");
+        assert_eq!(live_objects(), 0, "{source}");
+        assert_eq!(open_cursors(), 0, "{source}");
+    }
     // Thousands of abandoned waiting loops fit in few objects: each frame,
     // its hidden iterator and its cursor go with its promise during the
     // run.
