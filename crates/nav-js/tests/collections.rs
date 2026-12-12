@@ -126,8 +126,6 @@ fn what_needs_iterators_is_unsupported() {
         "new Set([1]).values()",
         "new Set().keys()",
         "new Set().entries()",
-        "Array.from(new Map([[1, 2]]))",
-        "Array.from(new Set([1]))",
         "Array.from(Set.prototype)",
         "new Set([1]).union({size: 1, has() { return true; }, keys() { return {}; }})",
         "new Set([1]).isSubsetOf({size: 1, has: Set.prototype.has, keys: Set.prototype.keys})",
@@ -151,7 +149,6 @@ fn what_needs_iterators_is_unsupported() {
         "new WeakMap()",
         "typeof WeakSet",
         "WeakRef",
-        "for (const x of new Set([1])) {}",
     ];
     for source in scripts {
         let result = three_ways(source);
@@ -267,4 +264,11 @@ fn compaction_keeps_order_and_lookups() {
         order.join() === model.join() ? 'same' : order.join() + ' vs ' + model.join();
     ";
     assert_eq!(three_ways(source), "ok\t\"same\"");
+}
+
+/// `for...of`, spread, `Array.from` and destructuring over maps, sets,
+/// arrays and strings; `tests/data/gen-iteration.js` generates the table.
+#[test]
+fn iteration_matches_javascript() {
+    check_table(include_str!("data/iteration.tsv"), 50);
 }

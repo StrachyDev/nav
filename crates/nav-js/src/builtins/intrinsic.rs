@@ -92,6 +92,23 @@ pub(crate) fn run(
             invoke.charge(values.len())?;
             Ok(JsValue::Object(heap::new_array(values)?))
         }
+        Intrinsic::Iterator { kind, text } => iterator(&first, *kind, text),
+        Intrinsic::IterNext => {
+            let JsValue::Object(iterator) = &first else {
+                return Err(Error::new(ErrorKind::Internal, "no iterator"));
+            };
+            Ok(JsValue::Boolean(step(iterator)?))
+        }
+        Intrinsic::IterValue => match &first {
+            JsValue::Object(iterator) => Ok(heap::internal_slot(iterator, CURRENT)),
+            _ => Err(Error::new(ErrorKind::Internal, "no iterator")),
+        },
+        Intrinsic::IterClose => {
+            if let JsValue::Object(iterator) = &first {
+                close(iterator);
+            }
+            Ok(JsValue::Undefined)
+        }
         Intrinsic::Apply(text) => {
             let list = arguments(args.get(2))?;
             let this = args.get(1).cloned().unwrap_or(JsValue::Undefined);
@@ -103,6 +120,95 @@ pub(crate) fn run(
             invoke.construct(first, list, text)
         }
     }
+}
+
+// The slots of a hidden iterator: what it iterates, where it is (an index
+// or a cursor's handle), the value it is at, and what it iterates.
+const SOURCE: usize = 0;
+const PLACE: usize = 1;
+const CURRENT: usize = 2;
+const KIND: usize = 3;
+const ARRAY: f64 = 0.0;
+const MAP: f64 = 1.0;
+const SET: f64 = 2.0;
+const DONE: f64 = 3.0;
+
+/// The hidden iterator `for...of` walks `value` with.
+fn iterator(value: &JsValue, kind: IterKind, text: &str) -> Result<JsValue, Error> {
+    let (source, place, tag) = match value {
+        JsValue::Object(_) if heap::is_array(value) => (value.clone(), 0.0, ARRAY),
+        JsValue::String(_) => (iterate(value, false, kind, text)?, 0.0, ARRAY),
+        JsValue::Object(object) => match heap::internal_kind(object) {
+            Some(found @ (heap::Internal::Map | heap::Internal::Set)) => {
+                let handle = super::collection::open_cursor(object)?;
+                let tag = if found == heap::Internal::Map {
+                    MAP
+                } else {
+                    SET
+                };
+                (value.clone(), handle as f64, tag)
+            }
+            _ => return Err(not_iterable(value, kind, text)),
+        },
+        other => return Err(not_iterable(other, kind, text)),
+    };
+    let slots = vec![
+        source,
+        JsValue::Number(place),
+        JsValue::Undefined,
+        JsValue::Number(tag),
+    ];
+    Ok(JsValue::Object(heap::new_array(slots)?))
+}
+
+fn number_slot(iterator: &ObjectRef, slot: usize) -> f64 {
+    match heap::internal_slot(iterator, slot) {
+        JsValue::Number(number) => number,
+        _ => DONE,
+    }
+}
+
+/// Moves `iterator` on: whether it found a value. Once done, it stays done.
+fn step(iterator: &ObjectRef) -> Result<bool, Error> {
+    let tag = number_slot(iterator, KIND);
+    let JsValue::Object(source) = heap::internal_slot(iterator, SOURCE) else {
+        return Ok(false);
+    };
+    let place = number_slot(iterator, PLACE) as usize;
+    if tag == ARRAY {
+        if place < heap::array_length(&source) {
+            let index = u32::try_from(place).unwrap_or(u32::MAX);
+            let value = heap::get(&JsValue::Object(source), &PropertyKey::Index(index))?;
+            heap::set_internal_slot(iterator, CURRENT, value);
+            heap::set_internal_slot(iterator, PLACE, JsValue::Number((place + 1) as f64));
+            return Ok(true);
+        }
+    } else if tag == MAP || tag == SET {
+        if let Some((key, value)) = super::collection::cursor_next(&source, place)? {
+            let current = if tag == MAP {
+                JsValue::Object(heap::new_array(vec![key, value])?)
+            } else {
+                key
+            };
+            heap::set_internal_slot(iterator, CURRENT, current);
+            return Ok(true);
+        }
+        super::collection::close_cursor(&source, place);
+    }
+    heap::set_internal_slot(iterator, KIND, JsValue::Number(DONE));
+    heap::set_internal_slot(iterator, CURRENT, JsValue::Undefined);
+    Ok(false)
+}
+
+/// Ends `iterator`, giving up a map's cursor.
+fn close(iterator: &ObjectRef) {
+    let tag = number_slot(iterator, KIND);
+    if (tag == MAP || tag == SET)
+        && let JsValue::Object(source) = heap::internal_slot(iterator, SOURCE)
+    {
+        super::collection::close_cursor(&source, number_slot(iterator, PLACE) as usize);
+    }
+    heap::set_internal_slot(iterator, KIND, JsValue::Number(DONE));
 }
 
 /// The elements of an argument list an intrinsic built.
@@ -131,16 +237,20 @@ fn iterate(value: &JsValue, live: bool, kind: IterKind, text: &str) -> Result<Js
                 .collect();
             Ok(JsValue::Object(heap::new_array(points)?))
         }
+        // A map or a set gives what its iterator would, all at once: no
+        // code of the script runs in between.
         JsValue::Object(object)
             if matches!(
                 heap::internal_kind(object),
                 Some(heap::Internal::Map | heap::Internal::Set)
             ) =>
         {
-            Err(Error::new(
-                ErrorKind::Unsupported,
-                "iterating this kind of object is not supported yet",
-            ))
+            let mut values = Vec::new();
+            super::collection::iterate_live(object, |item| {
+                values.push(item);
+                Ok(())
+            })?;
+            Ok(JsValue::Object(heap::new_array(values)?))
         }
         other => Err(not_iterable(other, kind, text)),
     }

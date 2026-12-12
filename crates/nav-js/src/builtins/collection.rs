@@ -348,6 +348,83 @@ pub(crate) fn is_keyed(value: &JsValue) -> bool {
     }
 }
 
+/// Starts an iteration of a map or a set that outlives a call, as a
+/// `for...of` loop does: the handle of its cursor, which
+/// [`cursor_next`] moves and [`close_cursor`] gives up.
+pub(crate) fn open_cursor(object: &ObjectRef) -> Result<usize, Error> {
+    keyed(object, |_, index| {
+        match index.cursors.iter().position(Option::is_none) {
+            Some(free) => {
+                index.cursors[free] = Some(0);
+                free
+            }
+            None => {
+                index.cursors.push(Some(0));
+                index.cursors.len() - 1
+            }
+        }
+    })
+}
+
+/// The next entry of the iteration `handle`: a map's key and value, a
+/// set's value twice; `None` at the end.
+pub(crate) fn cursor_next(
+    object: &ObjectRef,
+    handle: usize,
+) -> Result<Option<(JsValue, JsValue)>, Error> {
+    let width = width(heap::internal_kind(object).unwrap_or(Internal::Set));
+    keyed(object, |elements, index| {
+        let Some(Some(mut slot)) = index.cursors.get(handle).copied() else {
+            return None;
+        };
+        while slot < index.live.len() && !index.live[slot] {
+            slot += 1;
+        }
+        let entry = (slot < index.live.len()).then(|| {
+            let key = elements[slot * width].clone();
+            let value = elements[slot * width + width - 1].clone();
+            (key, value)
+        });
+        index.cursors[handle] = Some(slot + usize::from(entry.is_some()));
+        entry
+    })
+}
+
+/// Gives up the iteration `handle`.
+pub(crate) fn close_cursor(object: &ObjectRef, handle: usize) {
+    heap::with_keyed(object, |_, index| {
+        if let Some(place) = index.cursors.get_mut(handle) {
+            *place = None;
+        }
+        while index.cursors.last() == Some(&None) {
+            index.cursors.pop();
+        }
+    });
+}
+
+/// Gives each value an iteration of a map or a set yields to `f`, live: a
+/// map's entries as `[key, value]` arrays.
+pub(crate) fn iterate_live(
+    object: &ObjectRef,
+    mut f: impl FnMut(JsValue) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let map = heap::internal_kind(object) == Some(Internal::Map);
+    let handle = open_cursor(object)?;
+    let result = (|| {
+        while let Some((key, value)) = cursor_next(object, handle)? {
+            let item = if map {
+                JsValue::Object(heap::new_array(vec![key, value])?)
+            } else {
+                key
+            };
+            f(item)?;
+        }
+        Ok(())
+    })();
+    close_cursor(object, handle);
+    result
+}
+
 /// An iteration of a map or a set under way. Its place is kept in the
 /// index, which moves it when compacting, and given up when the iteration
 /// ends, however it ends.

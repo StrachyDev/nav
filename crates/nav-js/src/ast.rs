@@ -537,6 +537,16 @@ pub(crate) enum Intrinsic {
     /// Calls the first operand with the second as `this` and the elements
     /// of the third as arguments.
     Apply(Arc<str>),
+    /// Starts the iteration of `for...of`: a hidden iterator that reads an
+    /// array by index while its length allows, a string by code points,
+    /// a map or a set through a cursor the map keeps up to date.
+    Iterator { kind: IterKind, text: Arc<str> },
+    /// Moves the iterator to its next value: whether there is one.
+    IterNext,
+    /// The value the iterator is at.
+    IterValue,
+    /// Ends the iteration, at the end or when the loop leaves early.
+    IterClose,
     /// `new` on the first operand with the elements of the second.
     Construct(Arc<str>),
 }

@@ -126,7 +126,10 @@ pub(crate) fn intrinsic_result(op: &Intrinsic) -> TypeSet {
         | Intrinsic::ArrayRest(_)
         | Intrinsic::ForInKeys
         | Intrinsic::Spread(_) => TypeSet::OBJECT,
-        Intrinsic::ForInHas => TypeSet::BOOLEAN,
+        Intrinsic::ForInHas | Intrinsic::IterNext => TypeSet::BOOLEAN,
+        Intrinsic::Iterator { .. } => TypeSet::OBJECT,
+        Intrinsic::IterValue => TypeSet::ANY,
+        Intrinsic::IterClose => TypeSet::UNDEFINED,
         Intrinsic::RequireObject { .. } => TypeSet::ANY,
         Intrinsic::Apply(_) => TypeSet::ANY,
         Intrinsic::Construct(_) => TypeSet::OBJECT.union(TypeSet::FUNCTION),

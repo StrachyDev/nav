@@ -78,6 +78,10 @@ const cases = [
   "async function f() { return 1; } f().then((v) => { console.log(v); return f(); }).then(console.log)", "async function f() {} f().then((v) => console.log(v))",
   "async function f() { await Promise.all([]); console.log('all empty'); } f()", "async function f() { const p = f2(); console.log('got promise'); return p; } async function f2() { return 'f2'; } f().then(console.log)",
   "let order = []; async function f() { order.push(1); await null; order.push(3); } f(); order.push(2); Promise.resolve().then(() => console.log(order.join()))",
+  // for...of over maps and sets.
+  "async function f(s) { let out = []; for (const x of s) { out.push(await x); s.delete(x + 1); } return out; } f(new Set([1, 2, 3, 4])).then((v) => console.log(v))",
+  "async function f(m) { for (const [k, v] of m) { await null; console.log(k, v); } } let m = new Map([[1, 'a'], [2, 'b']]); f(m); m.set(3, 'c')",
+  "async function f(s) { for (const x of s) { await null; if (x === 2) return 'out'; } } let s = new Set([1, 2, 3]); f(s).then((v) => console.log(v, [...s]))",
   // Refusals and syntax.
   "async function f() { await }", "async function f() { await; }", "function f() { await 1; }", "async function f() { return 1 }; f()",
 ];

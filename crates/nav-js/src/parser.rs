@@ -2462,6 +2462,9 @@ impl Parser<'_> {
         }
         self.expect_punct(")")?;
         let body = self.loop_body()?;
+        if of {
+            return self.for_of(binding, pattern, source, body, labels);
+        }
         let list = self.hidden_name("list");
         let index = self.hidden_name("i");
         let declare = |name: &Arc<str>, init: Expr| Stmt::Declare {
@@ -2541,6 +2544,57 @@ impl Parser<'_> {
             per_iteration: Vec::new(),
             labels,
         })
+    }
+
+    /// `for (... of source) body`: a loop on a hidden iterator, which a
+    /// hidden `finally` closes however the loop ends.
+    fn for_of(
+        &mut self,
+        binding: Binding,
+        pattern: Pattern,
+        source: Expr,
+        body: Vec<Stmt>,
+        labels: Vec<Arc<str>>,
+    ) -> Result<Stmt, Error> {
+        let iterator = self.temp();
+        let text = Arc::from(callee_text(&source));
+        let start = Stmt::Var(vec![(
+            Ident::new(Arc::clone(&iterator), 0),
+            Some(Expr::Intrinsic {
+                op: Intrinsic::Iterator {
+                    kind: IterKind::Text,
+                    text,
+                },
+                args: vec![source],
+            }),
+        )]);
+        let call = |op: Intrinsic| Expr::Intrinsic {
+            op,
+            args: vec![name_at(&iterator, 0)],
+        };
+        // V8 names the value `.for` in its errors.
+        let source = Source::unnamed(".for", Some(".for"), IterKind::Text);
+        let mut steps = Vec::new();
+        self.destructure(pattern, call(Intrinsic::IterValue), &source, 0, &mut steps)?;
+        let mut prologue = self.bind_statements(steps, binding);
+        prologue.push(Stmt::Block(body));
+        let loop_ = Stmt::For {
+            init: Vec::new(),
+            condition: Some(call(Intrinsic::IterNext)),
+            update: None,
+            body: prologue,
+            per_iteration: Vec::new(),
+            labels,
+        };
+        Ok(Stmt::Sequence(vec![
+            start,
+            Stmt::Try {
+                body: vec![loop_],
+                param: None,
+                handler: None,
+                finalizer: Some(vec![Stmt::Expr(call(Intrinsic::IterClose))]),
+            },
+        ]))
     }
 
     /// A call or `new` whose arguments spread an iterable becomes an

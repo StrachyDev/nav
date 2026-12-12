@@ -327,9 +327,34 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
                 .collect()
         }
         JsValue::Object(object) if heap::is_array(&items) => heap::array_values(object),
+        JsValue::Object(object)
+            if matches!(
+                heap::internal_kind(object),
+                Some(heap::Internal::Map | heap::Internal::Set)
+            ) =>
+        {
+            // The mapping function runs at each step, as the iterator goes.
+            let source = object.clone();
+            let mut mapped = Vec::new();
+            let mapping = !matches!(map, JsValue::Undefined);
+            super::collection::iterate_live(&source, |item| {
+                let item = if mapping {
+                    cx.call(
+                        &map,
+                        this_arg.clone(),
+                        vec![item, JsValue::Number(mapped.len() as f64)],
+                    )?
+                } else {
+                    item
+                };
+                mapped.push(item);
+                check_length(mapped.len())
+            })?;
+            return array(mapped);
+        }
         _ if super::collection::is_keyed(&items) => {
             return Err(unsupported(
-                "`Array.from` of a Map or a Set needs its iterator, which is not supported yet",
+                "`Array.from` of an object inheriting from a Map or a Set is not supported yet",
             ));
         }
         JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
