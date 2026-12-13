@@ -20,7 +20,7 @@ mod dom;
 
 use std::sync::mpsc;
 
-use nav_dom::Document;
+use nav_dom::{Document, NodeId};
 use nav_js::{Error, Limits, Realm, Value};
 
 /// A document and the realm whose scripts change it.
@@ -77,6 +77,62 @@ impl Page {
             Ok(())
         });
         (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
+    /// Clicks one node of the document, as a user would: a trusted `click`
+    /// event, then the microtasks its listeners queued. Returns whether the
+    /// node is an element, and the lines printed.
+    ///
+    /// A host that hit-tests the engine's layout uses this, since it knows
+    /// the node under the pointer rather than a selector.
+    pub fn click_node(&mut self, node: NodeId) -> (Result<bool, Error>, Vec<String>) {
+        let (sender, receiver) = mpsc::channel();
+        let (result, output) = self.realm.run_host(move |cx| {
+            let found = dom::click_node(cx, node)?;
+            let _ = sender.send(found);
+            Ok(())
+        });
+        (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
+    /// Dispatches a trusted event of `kind` at the document, as the browser
+    /// does for `DOMContentLoaded` and `load`, then the microtasks its
+    /// listeners queued. Returns whether the event was not canceled, and the
+    /// lines printed.
+    pub fn dispatch_document(&mut self, kind: &str) -> (Result<bool, Error>, Vec<String>) {
+        let (sender, receiver) = mpsc::channel();
+        let kind = kind.to_owned();
+        let (result, output) = self.realm.run_host(move |cx| {
+            let not_canceled = dom::dispatch_document(cx, &kind)?;
+            let _ = sender.send(not_canceled);
+            Ok(())
+        });
+        (result.map(|_| receiver.recv().unwrap_or(true)), output)
+    }
+
+    /// Returns how many milliseconds separate the page's clock from its next
+    /// timer, or `None` if no timer waits.
+    pub fn next_timeout(&mut self) -> Option<f64> {
+        self.realm.next_timeout()
+    }
+
+    /// Copies the document out of the realm's thread, leaving the live tree
+    /// in place, so that a host can style and render a snapshot of it.
+    ///
+    /// The copy keeps the node identifiers, so layout results and event
+    /// targets still name the realm's nodes.
+    pub fn copy_document(&mut self) -> Result<Document, Error> {
+        let (sender, receiver) = mpsc::channel();
+        let (result, _) = self.realm.run_host(move |_| {
+            let document = dom::copy_document()
+                .ok_or_else(|| Error::internal("the document is not installed"))?;
+            let _ = sender.send(document);
+            Ok(())
+        });
+        result?;
+        receiver
+            .recv()
+            .map_err(|_| Error::internal("the realm stopped while copying the document"))
     }
 
     /// The HTML of the body's children, as `document.body.innerHTML` reads

@@ -212,6 +212,184 @@ fn scripts_a_browser_would_not_run_are_skipped_or_reported() {
     );
 }
 
+#[test]
+fn a_dom_content_loaded_listener_runs_before_the_first_layout() {
+    let html = r#"<!doctype html><html><body>
+        <p id="message">before</p>
+        <script>
+            document.addEventListener("DOMContentLoaded", function () {
+                document.getElementById("message").textContent = "ready";
+            });
+        </script>
+    </body></html>"#;
+    for reference in [false, true] {
+        let scripted = load(html, reference);
+        assert!(scripted.errors().is_empty(), "{:?}", scripted.errors());
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "ready");
+    }
+}
+
+#[test]
+fn a_timer_changes_the_document_when_the_host_advances_time() {
+    let html = r#"<!doctype html><html><body>
+        <p id="message">before</p>
+        <script>
+            setTimeout(function () {
+                console.log("tick");
+                document.getElementById("message").textContent = "later";
+            }, 10);
+        </script>
+    </body></html>"#;
+    for reference in [false, true] {
+        let mut scripted = load(html, reference);
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "before");
+        assert_eq!(scripted.next_timeout(), Some(10.0));
+
+        assert!(!scripted.advance(5.0));
+        assert_eq!(scripted.next_timeout(), Some(5.0));
+        assert!(scripted.advance(5.0));
+
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "later");
+        assert_eq!(scripted.console(), ["tick"]);
+        assert_eq!(scripted.next_timeout(), None);
+    }
+}
+
+#[test]
+fn a_click_listener_changes_the_document() {
+    let html = r#"<!doctype html><html><body>
+        <p id="message">before</p>
+        <button id="go">Go</button>
+        <script>
+            document.getElementById("go").addEventListener("click", function () {
+                document.getElementById("message").textContent = "clicked";
+            });
+        </script>
+    </body></html>"#;
+    for reference in [false, true] {
+        let mut scripted = load(html, reference);
+        assert!(scripted.errors().is_empty(), "{:?}", scripted.errors());
+        let button = element_by_id(scripted.page().document(), "go").expect("the button");
+
+        assert!(scripted.click_node(button));
+
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "clicked");
+    }
+}
+
+#[test]
+fn a_click_on_text_reaches_its_element() {
+    let html = r#"<!doctype html><html><body>
+        <p id="message">before</p>
+        <button id="go">Go</button>
+        <script>
+            document.getElementById("go").addEventListener("click", function () {
+                document.getElementById("message").textContent = "clicked";
+            });
+        </script>
+    </body></html>"#;
+    for reference in [false, true] {
+        let mut scripted = load(html, reference);
+        let button = element_by_id(scripted.page().document(), "go").expect("the button");
+        let label = scripted
+            .page()
+            .document()
+            .children(button)
+            .next()
+            .expect("the button's text");
+        assert!(
+            scripted
+                .page()
+                .document()
+                .node(label)
+                .is_some_and(|node| matches!(node.data(), NodeData::Text(_)))
+        );
+
+        assert!(scripted.click_node(label));
+
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "clicked");
+    }
+}
+
+#[test]
+fn scripting_can_be_turned_off() {
+    let html = r#"<!doctype html><html><body>
+        <noscript><p id="fallback">no script</p></noscript>
+        <script>document.body.setAttribute("data-ran", "yes");</script>
+    </body></html>"#;
+    let scripted = Browser::offline()
+        .scripting(false)
+        .load_html(page_url(), html)
+        .expect("the page loads");
+    assert_eq!(scripted.script_count(), 0);
+    assert!(!scripted.has_scripts());
+    assert!(scripted.console().is_empty());
+
+    let document = scripted.page().document();
+    // With scripting off, `<noscript>` content is markup, as in a browser.
+    assert!(element_by_id(document, "fallback").is_some());
+    let body = element_by_name(document, "body").expect("the body");
+    let body = document.node(body).expect("the body node");
+    let NodeData::Element(body) = body.data() else {
+        panic!("the body is an element");
+    };
+    assert_eq!(body.attribute("data-ran"), None);
+}
+
+#[test]
+fn a_scripted_page_can_leave_its_loading_thread() {
+    fn is_send<T: Send>() {}
+    is_send::<ScriptedPage>();
+}
+
+#[test]
+fn the_interactive_example_works_end_to_end() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.html");
+    for reference in [false, true] {
+        let mut scripted = Browser::offline()
+            .reference(reference)
+            .load_file(&path)
+            .expect("the example loads");
+        assert!(scripted.errors().is_empty(), "{:?}", scripted.errors());
+        assert_eq!(scripted.next_timeout(), Some(800.0));
+
+        let document = scripted.page().document();
+        let status = element_by_id(document, "status").expect("the status paragraph");
+        assert_eq!(text(document, status), "DOMContentLoaded a été reçu.");
+        let later = element_by_id(document, "later").expect("the delayed paragraph");
+        assert_eq!(text(document, later), "La minuterie n'a pas encore tourné.");
+
+        assert!(scripted.advance(800.0));
+        let document = scripted.page().document();
+        let later = element_by_id(document, "later").expect("the delayed paragraph");
+        assert_eq!(
+            text(document, later),
+            "Cette ligne vient d'une minuterie de 800 ms."
+        );
+
+        let button = element_by_id(scripted.page().document(), "increment").expect("the button");
+        assert!(scripted.click_node(button));
+        let document = scripted.page().document();
+        let count = element_by_id(document, "count").expect("the count paragraph");
+        assert_eq!(text(document, count), "1 clic");
+
+        assert!(scripted.click_node(button));
+        let document = scripted.page().document();
+        let count = element_by_id(document, "count").expect("the count paragraph");
+        assert_eq!(text(document, count), "2 clics");
+    }
+}
+
 fn temp_directory(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("nav-browser-{name}-{}", std::process::id()))

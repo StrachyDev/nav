@@ -28,8 +28,10 @@ pub fn start_page() -> String {
          <li><b>F5</b> ou <b>Ctrl+R</b> : recharger, <b>Échap</b> : arrêter</li>\
          <li><b>Ctrl+plus</b> / <b>Ctrl+moins</b> / <b>Ctrl+0</b> : zoom</li>\
          </ul>\
-         <p class=\"note\">Nav n'exécute pas JavaScript et ne prend en charge qu'un \
-         sous-ensemble de CSS : certaines pages s'afficheront différemment.</p>\
+         <p class=\"note\">Nav n'exécute pas JavaScript par défaut : lancez-le avec \
+         <b>--scripts</b> (ou <b>NAV_SCRIPTS=1</b>) pour l'activer. Il ne prend aussi \
+         en charge qu'un sous-ensemble de CSS : certaines pages s'afficheront \
+         différemment.</p>\
          </main></body></html>"
     )
 }

@@ -3,24 +3,26 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The first slice of the browser integration: a page's scripts run before
-//! its styles and layout.
+//! its styles and layout, and its realm stays alive afterwards.
 //!
 //! [`Browser`] parses a document once with the HTML scripting flag enabled,
 //! runs its classic `<script>` elements in document order in a `nav-js`
-//! realm whose document is that same tree, then hands the mutated tree to
-//! [`nav_engine`] for styling, layout and rendering. Styles are recomputed
-//! from the document as it is after the scripts; there is no incremental
-//! invalidation yet.
+//! realm whose document is that same tree, then hands a snapshot of the
+//! mutated tree to [`nav_engine`] for styling, layout and rendering. The
+//! realm keeps the live tree, so timers and events can still change it: a
+//! host calls [`ScriptedPage::advance`], [`ScriptedPage::click_node`] or
+//! [`ScriptedPage::dispatch_document`] and gets a refreshed page back.
+//! Styles are recomputed from the document wholesale after each change;
+//! there is no incremental invalidation yet.
 //!
 //! The slice is deliberately small and explicit about what it does not do:
 //!
 //! - only classic scripts run; `type="module"` is reported as unsupported;
 //! - every script sees the fully parsed document, since execution starts
 //!   after parsing instead of during it;
-//! - `defer` and `async` are ignored, as are `document.write` and the
-//!   `DOMContentLoaded`/`load` events;
-//! - timers are not advanced after the scripts, and nothing is wired to
-//!   user input yet;
+//! - `defer` and `async` are ignored, as is `document.write`;
+//! - timers only fire when the host advances the realm's clock, and clicks
+//!   carry no coordinates or modifier state;
 //! - a script that fails does not stop the later ones, as in a browser.
 //!
 //! Invariant 7 of `docs/compilation.md` allows this only as an option, off
@@ -31,19 +33,28 @@ mod scripts;
 use std::fmt;
 use std::path::Path;
 
+use nav_dom::NodeId;
 use nav_engine::{LoadError, Page, PageLoader, Source, SourceError};
-use nav_html::{ParseOptions, ParsedDocument, parse_with_options};
+use nav_html::{ParseOptions, ParsedDocument, QuirksMode, parse_with_options};
 use nav_js::Limits;
 use nav_net::Url;
 
 pub use scripts::ScriptError;
 
-/// A page whose scripts ran, ready for styling and rendering.
+/// A page whose scripts ran, with the realm still able to run timers and
+/// events, ready for styling and rendering.
 pub struct ScriptedPage {
+    /// The live realm, `None` when the document had no script.
+    realm: Option<nav_dom_js::Page>,
+    loader: PageLoader,
+    source: Source,
+    parse_errors: Vec<String>,
+    quirks_mode: QuirksMode,
     page: Page,
     script_count: usize,
     console: Vec<String>,
     errors: Vec<ScriptError>,
+    runtime_errors: Vec<String>,
 }
 
 impl ScriptedPage {
@@ -52,7 +63,7 @@ impl ScriptedPage {
         &self.page
     }
 
-    /// Consumes this value and returns the engine page.
+    /// Consumes this value and returns the engine page, ending its realm.
     pub fn into_page(self) -> Page {
         self.page
     }
@@ -60,6 +71,12 @@ impl ScriptedPage {
     /// Returns how many `<script>` elements the document had.
     pub fn script_count(&self) -> usize {
         self.script_count
+    }
+
+    /// Returns whether the document has a live realm, that is, at least one
+    /// script that could run.
+    pub fn has_scripts(&self) -> bool {
+        self.realm.is_some()
     }
 
     /// Returns the lines the scripts printed with `console.log` and friends,
@@ -71,6 +88,106 @@ impl ScriptedPage {
     /// Returns what failed to load or run, in document order.
     pub fn errors(&self) -> &[ScriptError] {
         &self.errors
+    }
+
+    /// Returns what a timer or an event listener threw, in order. They have
+    /// no `<script>` element to point at, unlike [`Self::errors`].
+    pub fn runtime_errors(&self) -> &[String] {
+        &self.runtime_errors
+    }
+
+    /// Returns how many milliseconds separate the page's clock from its next
+    /// timer, or `None` if no timer waits.
+    pub fn next_timeout(&mut self) -> Option<f64> {
+        self.realm.as_mut()?.next_timeout()
+    }
+
+    /// Moves the page's clock on by `ms` milliseconds, running the timers due
+    /// by then. Returns whether the engine page changed and was rebuilt.
+    pub fn advance(&mut self, ms: f64) -> bool {
+        let tasks = match self.realm.as_mut() {
+            Some(realm) => realm.advance(ms),
+            None => return false,
+        };
+        if tasks.is_empty() {
+            return false;
+        }
+        for (result, printed) in tasks {
+            self.console.extend(printed);
+            if let Err(error) = result {
+                self.runtime_errors.push(error.to_string());
+            }
+        }
+        self.refresh_after_mutation()
+    }
+
+    /// Clicks one node of the document, as a user would: a trusted `click`
+    /// event, then the microtasks its listeners queued. Returns whether the
+    /// engine page changed and was rebuilt.
+    pub fn click_node(&mut self, node: NodeId) -> bool {
+        let Some(realm) = self.realm.as_mut() else {
+            return false;
+        };
+        let (result, printed) = realm.click_node(node);
+        self.console.extend(printed);
+        match result {
+            Ok(true) => self.refresh_after_mutation(),
+            Ok(false) => false,
+            Err(error) => {
+                self.runtime_errors.push(error.to_string());
+                false
+            }
+        }
+    }
+
+    /// Dispatches a trusted event of `kind` at the document, as a browser
+    /// does for `DOMContentLoaded` and `load`. Returns whether the engine
+    /// page changed and was rebuilt.
+    pub fn dispatch_document(&mut self, kind: &str) -> bool {
+        let Some(realm) = self.realm.as_mut() else {
+            return false;
+        };
+        let (result, printed) = realm.dispatch_document(kind);
+        self.console.extend(printed);
+        if let Err(error) = result {
+            self.runtime_errors.push(error.to_string());
+        }
+        self.refresh_after_mutation()
+    }
+
+    /// Copies the realm's document again and computes styles and layout data
+    /// for it, as every mutation can change anything.
+    pub fn refresh(&mut self) -> Result<(), BrowserError> {
+        self.refresh_if_changed().map(|_| ())
+    }
+
+    /// Refreshes the page when the realm's tree differs from the one the
+    /// engine holds, so a timer that only prints does not refetch every
+    /// stylesheet and image. Returns whether the page was rebuilt.
+    fn refresh_if_changed(&mut self) -> Result<bool, BrowserError> {
+        let Some(realm) = self.realm.as_mut() else {
+            return Ok(false);
+        };
+        let document = realm.copy_document()?;
+        if document == *self.page.document() {
+            return Ok(false);
+        }
+        let parsed =
+            ParsedDocument::from_parts(document, self.parse_errors.clone(), self.quirks_mode);
+        self.page = self.loader.load_parsed(self.source.clone(), parsed);
+        Ok(true)
+    }
+
+    /// Refreshes the page, reporting a failure that must not escape an event
+    /// handler or a timer callback.
+    fn refresh_after_mutation(&mut self) -> bool {
+        match self.refresh_if_changed() {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.runtime_errors.push(error.to_string());
+                false
+            }
+        }
     }
 }
 
@@ -85,6 +202,7 @@ pub struct Browser {
     loader: PageLoader,
     limits: Limits,
     reference: bool,
+    scripting: bool,
 }
 
 impl Browser {
@@ -104,6 +222,7 @@ impl Browser {
             loader,
             limits: Limits::default(),
             reference: false,
+            scripting: true,
         }
     }
 
@@ -117,6 +236,14 @@ impl Browser {
     /// one, as `nav-js`'s own tests do.
     pub fn reference(mut self, reference: bool) -> Self {
         self.reference = reference;
+        self
+    }
+
+    /// Enables or disables script execution. With `false`, pages are parsed
+    /// as a browser without scripting parses them (`<noscript>` shows its
+    /// content) and [`ScriptedPage::has_scripts`] stays false.
+    pub fn scripting(mut self, scripting: bool) -> Self {
+        self.scripting = scripting;
         self
     }
 
@@ -149,16 +276,34 @@ impl Browser {
 
     /// Parses `source`, runs its scripts, and builds the page.
     pub fn load_source(&self, source: Source) -> Result<ScriptedPage, BrowserError> {
-        // The parser must know that scripts will run: with the flag on, it
+        // The parser must know whether scripts will run: with the flag on, it
         // treats `<noscript>` as text, as a browser with scripting does.
-        let parsed = parse_with_options(
-            source.text(),
-            ParseOptions::default().scripting_enabled(true),
-        );
+        let options = ParseOptions::default().scripting_enabled(self.scripting);
+        let parsed = parse_with_options(source.text(), options);
         let parse_errors = parsed.errors().to_vec();
         let quirks_mode = parsed.quirks_mode();
-        let document = parsed.into_document();
 
+        if !self.scripting {
+            let document = parsed.into_document();
+            let page = self.loader.load_parsed(
+                source.clone(),
+                ParsedDocument::from_parts(document, parse_errors.clone(), quirks_mode),
+            );
+            return Ok(ScriptedPage {
+                realm: None,
+                loader: self.loader.clone(),
+                source,
+                parse_errors,
+                quirks_mode,
+                page,
+                script_count: 0,
+                console: Vec::new(),
+                errors: Vec::new(),
+                runtime_errors: Vec::new(),
+            });
+        }
+
+        let document = parsed.into_document();
         let output = scripts::run(
             document,
             source.url(),
@@ -167,15 +312,29 @@ impl Browser {
             self.reference,
         )?;
 
-        let parsed = ParsedDocument::from_parts(output.document, parse_errors, quirks_mode);
-        let page = self.loader.load_parsed(source, parsed);
-
-        Ok(ScriptedPage {
+        let parsed = ParsedDocument::from_parts(output.document, parse_errors.clone(), quirks_mode);
+        let page = self.loader.load_parsed(source.clone(), parsed);
+        let mut scripted = ScriptedPage {
+            realm: output.realm,
+            loader: self.loader.clone(),
+            source,
+            parse_errors,
+            quirks_mode,
             page,
             script_count: output.count,
             console: output.console,
             errors: output.errors,
-        })
+            runtime_errors: Vec::new(),
+        };
+
+        // Parsing is over as far as the scripts can tell, so a browser fires
+        // these before the first frame. Listeners added by the scripts see
+        // the document they changed.
+        if scripted.has_scripts() {
+            scripted.dispatch_document("DOMContentLoaded");
+            scripted.dispatch_document("load");
+        }
+        Ok(scripted)
     }
 }
 

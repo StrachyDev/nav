@@ -35,7 +35,7 @@ impl NodeId {
 }
 
 /// A node in the document arena.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub(crate) parent: Option<NodeId>,
     pub(crate) first_child: Option<NodeId>,

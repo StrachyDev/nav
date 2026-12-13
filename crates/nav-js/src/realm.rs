@@ -406,6 +406,7 @@ type HostFactory = Box<dyn FnOnce() -> std::rc::Rc<dyn crate::Host> + Send>;
 enum Request {
     Run(String),
     Advance(f64),
+    NextTimeout,
     Host(HostTask),
 }
 
@@ -414,6 +415,8 @@ enum Reply {
     Ready(Result<(), Error>),
     Ran(Result<Value, Error>, Vec<String>),
     Tasks(Vec<(Result<Value, Error>, Vec<String>)>),
+    /// Milliseconds from the realm's clock to its next timer, if any.
+    Timeout(Option<f64>),
 }
 
 /// The scripts of a page, run one after the other on one heap; see the
@@ -490,6 +493,14 @@ impl Realm {
                                 Reply::Ran(result, heap::take_output())
                             }
                             Request::Advance(ms) => Reply::Tasks(engine.advance(ms, limits)),
+                            Request::NextTimeout => Reply::Timeout(CLOCK.with(|clock| {
+                                let clock = clock.borrow();
+                                clock
+                                    .timers
+                                    .iter()
+                                    .map(|timer| (timer.due - clock.now).max(0.0))
+                                    .min_by(f64::total_cmp)
+                            })),
                             Request::Host(task) => {
                                 let result = heap::settle(engine.host_task(task, limits));
                                 crate::builtins::forget_rejections();
@@ -610,7 +621,21 @@ impl Realm {
         match self.replies.recv() {
             Ok(Reply::Tasks(tasks)) => tasks,
             Ok(Reply::Ran(result, output)) => vec![(result, output)],
-            Ok(Reply::Ready(_)) | Err(_) => Vec::new(),
+            Ok(Reply::Ready(_)) | Ok(Reply::Timeout(_)) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// Returns how many milliseconds separate the realm's clock from its
+    /// next timer, or `None` if no timer waits, so an embedder can sleep
+    /// until then instead of polling.
+    pub fn next_timeout(&mut self) -> Option<f64> {
+        let requests = self.requests.as_ref()?;
+        if requests.send(Request::NextTimeout).is_err() {
+            return None;
+        }
+        match self.replies.recv() {
+            Ok(Reply::Timeout(timeout)) => timeout,
+            _ => None,
         }
     }
 

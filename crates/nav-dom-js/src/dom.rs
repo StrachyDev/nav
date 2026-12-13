@@ -103,6 +103,57 @@ pub(crate) fn click(cx: &mut HostContext<'_>, selectors: &str) -> Result<bool, E
     }
 }
 
+/// Clicks one node, as a user would: a trusted `click` event on the nearest
+/// element containing it, as a browser does when the pointer is over text.
+/// Returns whether such an element is in the document.
+pub(crate) fn click_node(cx: &mut HostContext<'_>, node: NodeId) -> Result<bool, Error> {
+    let dom = DOM.with(|dom| dom.borrow().clone());
+    let Some(dom) = dom else {
+        return Ok(false);
+    };
+    let target = {
+        let document = dom.document.borrow();
+        let mut current = Some(node);
+        let mut target = None;
+        while let Some(node) = current {
+            if is_element(&document, node) {
+                target = Some(node);
+                break;
+            }
+            current = parent(&document, node);
+        }
+        target
+    };
+    let Some(target) = target else {
+        return Ok(false);
+    };
+    dom.click(cx, target, true)?;
+    Ok(true)
+}
+
+/// Dispatches a trusted event of `kind` at the document, as the browser
+/// does for `DOMContentLoaded` and `load`. Returns whether it was not
+/// canceled.
+pub(crate) fn dispatch_document(cx: &mut HostContext<'_>, kind: &str) -> Result<bool, Error> {
+    let dom = DOM.with(|dom| dom.borrow().clone());
+    let Some(dom) = dom else {
+        return Ok(true);
+    };
+    let target = dom.document.borrow().root();
+    let (event, handle) = dom.new_event(cx, EVENT, kind, true)?;
+    dom.dispatch(cx, target, event, handle)
+}
+
+/// A copy of the document, for a host that styles and renders it while the
+/// realm keeps the live tree.
+pub(crate) fn copy_document() -> Option<Document> {
+    DOM.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|dom| dom.document.borrow().clone())
+    })
+}
+
 fn truthy(value: &HostValue) -> bool {
     match value {
         HostValue::Undefined | HostValue::Null => false,

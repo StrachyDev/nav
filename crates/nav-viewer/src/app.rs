@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nav_browser::{Browser, ScriptedPage};
 use nav_engine::{
-    Canvas, LayoutTree, NodeId, Page, PageLoader, Rect, ScrollSnapType, ScrollableArea, Scrollbar,
-    TextEngine, Url, file_url, horizontal_scrollbar, parse_address, vertical_scrollbar,
+    Canvas, LayoutTree, NodeId, Page, Rect, ScrollSnapType, ScrollableArea, Scrollbar, TextEngine,
+    Url, file_url, horizontal_scrollbar, parse_address, vertical_scrollbar,
 };
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -48,7 +49,7 @@ pub enum UserEvent {
     Loaded {
         id: u64,
         request: Request,
-        outcome: Result<Page, String>,
+        outcome: Result<ScriptedPage, String>,
     },
 }
 
@@ -117,13 +118,19 @@ struct PaintKey {
 }
 
 pub struct ViewerApp {
-    loader: PageLoader,
+    browser: Browser,
     proxy: EventLoopProxy<UserEvent>,
     initial_size: (u32, u32),
     start_url: Option<Url>,
     focus_address_on_start: bool,
 
-    page: Page,
+    page: ScriptedPage,
+    /// Wall clock the page's realm clock was last advanced to.
+    script_clock: Instant,
+    /// How much of `page.console()` and `page.errors()` was already reported.
+    reported_console: usize,
+    reported_errors: usize,
+    reported_runtime_errors: usize,
     history: History,
     loading: Option<Loading>,
     next_load_id: u64,
@@ -173,19 +180,26 @@ impl ViewerApp {
         width: u32,
         height: u32,
         focus_address: bool,
+        scripting: bool,
     ) -> Self {
-        let loader = PageLoader::new();
+        let browser = Browser::new().scripting(scripting);
         let blank = Url::parse("about:blank").expect("about:blank is a valid URL");
-        let page = loader.load_html(blank, "");
-        let ui_text = Arc::new(page.text_engine().clone());
+        let page = browser
+            .load_html(blank, "")
+            .expect("an in-memory blank page cannot fail to load");
+        let ui_text = Arc::new(page.page().text_engine().clone());
         let chrome = Chrome::new(Arc::clone(&ui_text));
         Self {
-            loader,
+            browser,
             proxy,
             initial_size: (width, height),
             start_url: Some(start_url),
             focus_address_on_start: focus_address,
             page,
+            script_clock: Instant::now(),
+            reported_console: 0,
+            reported_errors: 0,
+            reported_runtime_errors: 0,
             history: History::default(),
             loading: None,
             next_load_id: 0,
@@ -225,6 +239,11 @@ impl ViewerApp {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// The engine page the scripts last left.
+    fn page(&self) -> &Page {
+        self.page.page()
     }
 
     fn scale(&self) -> f32 {
@@ -296,7 +315,7 @@ impl ViewerApp {
         }
 
         // Fragment-only changes scroll within the current document.
-        if same_document(self.page.url(), &url) && self.loading.is_none() {
+        if same_document(self.page().url(), &url) && self.loading.is_none() {
             match kind {
                 NavigationKind::Push if url.fragment().is_some() => {
                     self.history.save_scroll(self.scroll_y);
@@ -320,7 +339,10 @@ impl ViewerApp {
 
         let request = Request { url, kind };
         if request.url.as_str() == START_URL {
-            let page = self.loader.load_html(request.url.clone(), start_page());
+            let page = self
+                .browser
+                .load_html(request.url.clone(), start_page())
+                .expect("the start page cannot fail to load");
             self.finish_load(request, Ok(page));
             return;
         }
@@ -334,10 +356,12 @@ impl ViewerApp {
         if !self.address.is_focused() {
             self.address.set_text(address_text(&request.url));
         }
-        let loader = self.loader.clone();
+        let browser = self.browser.clone();
         let proxy = self.proxy.clone();
         thread::spawn(move || {
-            let outcome = loader.load(&request.url).map_err(|error| error.to_string());
+            let outcome = browser
+                .load(&request.url)
+                .map_err(|error| error.to_string());
             // The window may be gone; nothing to do then.
             let _ = proxy.send_event(UserEvent::Loaded {
                 id,
@@ -348,16 +372,18 @@ impl ViewerApp {
         self.request_redraw();
     }
 
-    fn finish_load(&mut self, request: Request, outcome: Result<Page, String>) {
+    fn finish_load(&mut self, request: Request, outcome: Result<ScriptedPage, String>) {
         self.loading = None;
         let page = outcome.unwrap_or_else(|reason| {
             eprintln!("nav-viewer: {reason}");
-            self.loader.load_html(
-                request.url.clone(),
-                error_page(request.url.as_str(), &reason),
-            )
+            self.browser
+                .load_html(
+                    request.url.clone(),
+                    error_page(request.url.as_str(), &reason),
+                )
+                .expect("an in-memory error page cannot fail to load")
         });
-        let url = page.url().clone();
+        let url = page.page().url().clone();
 
         self.history.save_scroll(self.scroll_y);
         let restore = match request.kind {
@@ -382,6 +408,10 @@ impl ViewerApp {
         };
 
         self.page = page;
+        self.script_clock = Instant::now();
+        self.reported_console = 0;
+        self.reported_errors = 0;
+        self.reported_runtime_errors = 0;
         self.generation += 1;
         self.layout = None;
         self.page_canvas = None;
@@ -400,7 +430,97 @@ impl ViewerApp {
         self.show_url(&url);
         self.update_title();
         self.update_hover();
+        self.report_scripts(true);
         self.request_redraw();
+    }
+
+    /// Prints what the scripts printed or failed to do since the last call,
+    /// to the terminal, and summarizes it in the status bubble when
+    /// `summarize` is set (on load).
+    fn report_scripts(&mut self, summarize: bool) {
+        let console = self.page.console();
+        for line in &console[self.reported_console..] {
+            eprintln!("nav-viewer: console: {line}");
+        }
+        self.reported_console = console.len();
+
+        let errors = self.page.errors();
+        for error in &errors[self.reported_errors..] {
+            match &error.url {
+                Some(url) => eprintln!(
+                    "nav-viewer: script {} ({url}): {}",
+                    error.index, error.message
+                ),
+                None => eprintln!("nav-viewer: script {}: {}", error.index, error.message),
+            }
+        }
+        self.reported_errors = errors.len();
+
+        let runtime = self.page.runtime_errors();
+        for error in &runtime[self.reported_runtime_errors..] {
+            eprintln!("nav-viewer: script: {error}");
+        }
+        self.reported_runtime_errors = runtime.len();
+
+        if summarize && self.page.script_count() > 0 {
+            let failed = errors.len() + runtime.len();
+            let message = if failed == 0 {
+                format!("{} script(s) exécuté(s)", self.page.script_count())
+            } else {
+                format!("{} script(s), {failed} erreur(s)", self.page.script_count())
+            };
+            self.show_status(message);
+        }
+    }
+
+    /// Builds the layout and the page canvas again after a script changed
+    /// the document.
+    fn invalidate_page(&mut self) {
+        self.layout = None;
+        self.page_canvas = None;
+        self.generation += 1;
+        self.request_redraw();
+    }
+
+    /// Moves the page's clock to the wall clock and runs the timers due by
+    /// then. The layout is rebuilt when one fired.
+    fn run_timers(&mut self) {
+        if !self.page.has_scripts() {
+            return;
+        }
+        let elapsed = self.script_clock.elapsed();
+        self.script_clock = Instant::now();
+        if self.page.advance(elapsed.as_secs_f64() * 1000.0) {
+            self.invalidate_page();
+            self.update_hover();
+        }
+        // A timer may print without changing the document; its output still
+        // belongs on the terminal.
+        self.report_scripts(false);
+    }
+
+    /// Dispatches a click at the node under the pointer, if the page has
+    /// scripts, then rebuilds the page if the handler changed it.
+    fn click_page_at_cursor(&mut self) {
+        if !self.page.has_scripts() {
+            return;
+        }
+        let Some((x, y)) = self.document_point() else {
+            return;
+        };
+        let node = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.hit_test(x, y, &self.scroll_x));
+        let Some(node) = node else {
+            return;
+        };
+        if self.page.click_node(node) {
+            self.invalidate_page();
+            self.update_hover();
+        }
+        // A handler may print without changing the document.
+        self.report_scripts(false);
     }
 
     fn show_url(&mut self, url: &Url) {
@@ -414,8 +534,8 @@ impl ViewerApp {
         let Some(window) = &self.window else {
             return;
         };
-        let name = self.page.title().unwrap_or_else(|| {
-            let url = self.page.url();
+        let name = self.page().title().unwrap_or_else(|| {
+            let url = self.page().url();
             match url.scheme() {
                 "file" => url
                     .path_segments()
@@ -444,13 +564,13 @@ impl ViewerApp {
     }
 
     fn reload(&mut self) {
-        let url = self.page.url().clone();
+        let url = self.page().url().clone();
         self.navigate(url, NavigationKind::Reload);
     }
 
     fn stop(&mut self) {
         if self.loading.take().is_some() {
-            let url = self.page.url().clone();
+            let url = self.page().url().clone();
             self.show_url(&url);
             self.request_redraw();
         }
@@ -471,7 +591,7 @@ impl ViewerApp {
         let offset = self
             .layout
             .as_ref()
-            .and_then(|layout| self.page.fragment_offset(layout, fragment));
+            .and_then(|layout| self.page().fragment_offset(layout, fragment));
         match offset {
             Some(offset) => self.set_scroll_y(offset),
             None if self.layout.is_none() => self.pending_fragment = Some(fragment.to_owned()),
@@ -683,7 +803,7 @@ impl ViewerApp {
     fn link_under_cursor(&self) -> Option<Url> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        self.page.link_at(layout, x, y, &self.scroll_x)
+        self.page().link_at(layout, x, y, &self.scroll_x)
     }
 
     /// Recomputes what is under the pointer: toolbar control, link, cursor.
@@ -779,15 +899,18 @@ impl ViewerApp {
             self.request_redraw();
             return;
         }
-        if let Some(pressed) = self.pressed_link.take()
-            && self.link_under_cursor().as_ref() == Some(&pressed)
-        {
-            // A web page may not open local files; typing the path still works.
-            if pressed.scheme() == "file" && self.page.url().scheme() != "file" {
-                self.show_status("Lien vers un fichier local bloqué".to_owned());
-                return;
+        if let Some(pressed) = self.pressed_link.take() {
+            if self.link_under_cursor().as_ref() == Some(&pressed) {
+                self.click_page_at_cursor();
+                // A web page may not open local files; typing the path still works.
+                if pressed.scheme() == "file" && self.page().url().scheme() != "file" {
+                    self.show_status("Lien vers un fichier local bloqué".to_owned());
+                    return;
+                }
+                self.navigate(pressed, NavigationKind::Push);
             }
-            self.navigate(pressed, NavigationKind::Push);
+        } else {
+            self.click_page_at_cursor();
         }
     }
 
@@ -895,7 +1018,7 @@ impl ViewerApp {
                 if self.loading.is_some() {
                     self.stop();
                 }
-                let url = self.page.url().clone();
+                let url = self.page().url().clone();
                 self.address.set_text(address_text(&url));
                 self.address.blur();
             }
@@ -979,7 +1102,7 @@ impl ViewerApp {
             return;
         }
         let layout = self
-            .page
+            .page()
             .layout_with_viewport(viewport.0 as f32 / self.zoom, viewport.1 as f32 / self.zoom);
         self.layout = Some(layout);
         self.layout_key = key;
@@ -992,7 +1115,7 @@ impl ViewerApp {
             let offset = self
                 .layout
                 .as_ref()
-                .and_then(|layout| self.page.fragment_offset(layout, &fragment));
+                .and_then(|layout| self.page().fragment_offset(layout, &fragment));
             if let Some(offset) = offset {
                 self.scroll_y = offset;
             }
@@ -1038,7 +1161,7 @@ impl ViewerApp {
                 .as_ref()
                 .is_none_or(|(cached, _)| *cached != key);
             if stale && let Some(layout) = &self.layout {
-                let canvas = self.page.render_layout_zoomed(
+                let canvas = self.page().render_layout_zoomed(
                     layout,
                     viewport.0,
                     viewport.1,
@@ -1169,6 +1292,7 @@ impl ApplicationHandler<UserEvent> for ViewerApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.run_timers();
         let now = Instant::now();
         if self
             .status
@@ -1178,14 +1302,25 @@ impl ApplicationHandler<UserEvent> for ViewerApp {
             self.status = None;
             self.request_redraw();
         }
+        let script_deadline = self
+            .page
+            .next_timeout()
+            .map(|ms| now + Duration::from_secs_f64((ms / 1000.0).max(0.0)));
         if self.loading.is_some() {
             // Animate the progress bar.
             event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
             self.request_redraw();
-        } else if let Some((_, deadline)) = &self.status {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(*deadline));
         } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            let status_deadline = self.status.as_ref().map(|(_, deadline)| *deadline);
+            match (status_deadline, script_deadline) {
+                (Some(a), Some(b)) => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(a.min(b)));
+                }
+                (Some(deadline), None) | (None, Some(deadline)) => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                }
+                (None, None) => event_loop.set_control_flow(ControlFlow::Wait),
+            }
         }
     }
 

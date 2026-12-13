@@ -26,7 +26,11 @@ d'intégration (`nav-browser`) existent, mais restent **hors du cœur** et
 désactivés par défaut (invariant 7). Quand on les active, les scripts classiques
 de la page s'exécutent une fois le document parsé, puis les styles, la
 disposition et le rendu sont recalculés entièrement sur l'arbre muté : aucune
-invalidation fine n'est encore branchée. Une page à scripts se met mal en cache
+invalidation fine n'est encore branchée. Le royaume reste vivant après le
+chargement, si bien que les minuteries (`setTimeout`, `setInterval`) et les
+clics peuvent encore changer le DOM ; chaque lot de mutations relance un calcul
+complet. `DOMContentLoaded` et `load` sont déclenchés juste après le parsing,
+sans attendre les sous-ressources. Une page à scripts se met mal en cache
 (y garder l'état d'avant les scripts, ou ne pas la mettre en cache). L'objectif
 reste de ne jamais reparser tout le CSS parce qu'une classe a changé.
 
@@ -2140,6 +2144,7 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
 | 2026-12-12 | — | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
 | 2026-12-13 | — | Intégration | Crate `nav-browser` : scripts classiques, inline ou externes, exécutés avant la cascade sur le document du moteur ; option `--scripts` de la CLI | 5 tests de bout en bout (mutation `textContent`, nœud ajouté, script externe, script en échec, types ignorés) dans les deux interprètes ; styles et disposition recalculés après les scripts |
+| 2026-12-13 | — | Intégration (royaume vivant) | `copy_document` et `Document: Clone` (les `NodeId` survivent à la copie), `next_timeout`, `advance`, `click_node`, `dispatch_document` ; `ScriptedPage` garde le royaume et rafraîchit la page après chaque lot de mutations ; viewer sur option `--scripts` / `NAV_SCRIPTS=1` ; `examples/counter.html` | 7 tests de bout en bout supplémentaires (minuterie, clic sur un bouton puis sur son texte, `DOMContentLoaded`, exemple interactif, `Browser::scripting(false)`, `ScriptedPage: Send`), sans régression sur la CLI et les 37 tests du viewer |
 
 ## 8. Questions ouvertes
 

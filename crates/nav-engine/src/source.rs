@@ -16,6 +16,7 @@ use nav_net::{Url, file_url};
 /// the CLI and the tests strict. Documents fetched by [`crate::PageLoader`]
 /// are decoded with the encoding rules of `nav-net` and built with
 /// [`Source::from_text`].
+#[derive(Clone)]
 pub struct Source {
     url: Url,
     path: Option<PathBuf>,

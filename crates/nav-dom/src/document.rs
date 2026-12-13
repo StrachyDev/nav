@@ -12,7 +12,11 @@ use crate::node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
 /// A document owns every node it creates. Mutations preserve the parent,
 /// child and sibling links so that the tree can be traversed in either
 /// direction.
-#[derive(Debug)]
+///
+/// Cloning a document copies every node, so it is meant for snapshots: a
+/// host that runs scripts keeps the live tree in its realm and gives the
+/// rendering engine a copy to lay out.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     nodes: Vec<Node>,
     root: NodeId,

@@ -10,9 +10,10 @@ un rasteriseur logiciel headless les peint. `nav-net` charge les documents et
 leurs ressources par URL (`file`, `data`, `about:blank`, `http`/`https`), et
 `nav-viewer` en fait un navigateur fenêtré (barre d'adresse, liens, historique).
 Un compilateur JavaScript expérimental et ses liaisons DOM existent, et
-`nav-browser` peut exécuter les scripts classiques d'une page avant la cascade
-et la disposition, sur option et désactivés par défaut. Le moteur CSS complet et
-le rendu GPU restent hors périmètre.
+`nav-browser` exécute les scripts classiques d'une page avant la cascade et la
+disposition, puis garde leur royaume vivant pour les minuteries et les clics,
+sur option et désactivé par défaut. Le moteur CSS complet et le rendu GPU
+restent hors périmètre.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -350,10 +351,14 @@ Liaisons DOM (étape M6t de [`compilation.md`](compilation.md)) : `Page`
 analyse un document avec `nav-html` et exécute ses scripts dans un royaume
 `nav-js` dont l'hôte est le document (`Node`, `Document`, `Element`,
 `Text`…), avec `nav-css` pour `querySelector`. `Page::from_document` accepte
-aussi un document déjà parsé, et `take_document` le rend au bout du royaume :
-c'est la couture dont `nav-browser` se sert. L'invariant 7 de
-`compilation.md` permet ce branchement sur option, désactivé par défaut tant
-que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une
+aussi un document déjà parsé. Deux coutures servent `nav-browser` :
+`take_document`, qui termine le royaume et rend l'arbre, et `copy_document`,
+qui copie l'arbre en gardant le royaume vivant ; la copie conserve les
+`NodeId`, donc la disposition et les cibles d'événements nomment toujours
+les nœuds du royaume. `advance`, `next_timeout`, `click_node` et
+`dispatch_document` y ajoutent les minuteries et les événements. L'invariant 7
+de `compilation.md` permet ce branchement sur option, désactivé par défaut
+tant que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une
 `DOMException`, et les membres que les navigateurs ont et qui ne sont pas
 écrits, sont refusés.
 
@@ -362,21 +367,27 @@ que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une
 Première tranche d'intégration : elle analyse une page une seule fois avec le
 drapeau de scripting activé, collecte ses `<script>` classiques dans l'ordre du
 document, les exécute dans un royaume `nav-dom-js` dont le document est l'arbre
-du moteur, récupère l'arbre muté, puis construit la `nav-engine::Page`. Les
-styles, la disposition et le rendu sont donc calculés après les scripts.
+du moteur, copie l'arbre muté pour construire la `nav-engine::Page`, puis
+garde le royaume vivant. Les styles, la disposition et le rendu sont donc
+calculés après les scripts, et recalculés entièrement après chaque changement
+ultérieur : `ScriptedPage::advance` fait avancer l'horloge des minuteries,
+`click_node` distribue un clic et `dispatch_document` déclenche
+`DOMContentLoaded`/`load`. Les lignes de console et les erreurs sont
+accumulées au fil de ces appels.
 
 Ce qui est volontairement absent de cette tranche :
 
 - les modules (`type="module"` est signalé comme non pris en charge) ;
-- `document.write`, `defer`/`async`, `DOMContentLoaded`/`load` et les
-  événements utilisateur ;
-- l'avancement des minuteries après le chargement ;
+- `document.write`, `defer`/`async` : `DOMContentLoaded` et `load` sont
+  déclenchés juste après le parsing, pas selon les règles de chargement des
+  ressources ;
+- les coordonnées et modificateurs des clics ;
 - toute invalidation fine : chaque changement de DOM exige un nouveau calcul
   complet des styles et de la disposition.
 
 `nav-browser` est la seule crate qui connaît à la fois `nav-engine` et
-`nav-dom-js`. La CLI l'active avec `--scripts` ; le viewer ne l'utilise pas
-encore.
+`nav-dom-js`. La CLI l'active avec `--scripts` ; le viewer avec `--scripts` ou
+`NAV_SCRIPTS=1`, désactivé par défaut.
 
 ### `nav-net`
 

@@ -22,6 +22,10 @@ pub struct ScriptError {
 
 /// The document after its scripts ran, and what they printed or failed to do.
 pub(crate) struct ScriptOutput {
+    /// The live realm, kept so timers and events can still run; `None` when
+    /// the document had no script to run.
+    pub realm: Option<nav_dom_js::Page>,
+    /// A snapshot of the document the scripts left, for styling.
     pub document: Document,
     pub count: usize,
     pub console: Vec<String>,
@@ -44,7 +48,7 @@ struct Script {
 }
 
 /// Collects the document's scripts, runs them in document order on one
-/// realm, and gives the mutated document back.
+/// realm, and keeps that realm alive so timers and events can run later.
 pub(crate) fn run(
     document: Document,
     document_url: &Url,
@@ -55,6 +59,7 @@ pub(crate) fn run(
     let (scripts, count) = collect(&document, document_url);
     if scripts.is_empty() {
         return Ok(ScriptOutput {
+            realm: None,
             document,
             count,
             console: Vec::new(),
@@ -99,9 +104,9 @@ pub(crate) fn run(
         }
     }
 
-    let document = page.take_document()?;
-    page.close()?;
+    let document = page.copy_document()?;
     Ok(ScriptOutput {
+        realm: Some(page),
         document,
         count,
         console,
