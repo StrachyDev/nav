@@ -124,6 +124,12 @@ impl Error {
         self.0.thrown
     }
 
+    /// An error of the embedder's side, such as a realm that stopped: a
+    /// script can never catch it.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Internal, message)
+    }
+
     pub(crate) fn at(
         kind: ErrorKind,
         message: impl Into<String>,

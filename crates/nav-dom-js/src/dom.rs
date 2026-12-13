@@ -378,8 +378,14 @@ impl Dom {
             html,
             nav_html::ParseOptions::default().scripting_enabled(true),
         );
+        Self::install_document(parsed.into_document())
+    }
+
+    /// Makes the host of the realm being started around a document that a
+    /// host such as the browser engine already parsed.
+    pub(crate) fn install_document(document: Document) -> Rc<dyn Host> {
         let dom = Rc::new(Dom {
-            document: RefCell::new(parsed.into_document()),
+            document: RefCell::new(document),
             listeners: RefCell::new(HashMap::new()),
             events: RefCell::new(HashMap::new()),
             next_event: Cell::new(0),
@@ -388,6 +394,21 @@ impl Dom {
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
     }
+}
+
+/// Moves the document out of the realm's thread, leaving an empty one.
+///
+/// The host is still installed, so the caller must close the realm before
+/// running another script.
+pub(crate) fn take_document() -> Option<Document> {
+    DOM.with(|slot| {
+        let slot = slot.borrow();
+        let dom = slot.as_ref()?;
+        Some(std::mem::replace(
+            &mut *dom.document.borrow_mut(),
+            Document::new(),
+        ))
+    })
 }
 
 fn node_id(object: HostObject) -> Option<NodeId> {

@@ -20,6 +20,7 @@ mod dom;
 
 use std::sync::mpsc;
 
+use nav_dom::Document;
 use nav_js::{Error, Limits, Realm, Value};
 
 /// A document and the realm whose scripts change it.
@@ -34,6 +35,22 @@ impl Page {
     pub fn new(html: &str, limits: Limits, reference: bool) -> Result<Page, Error> {
         let html = html.to_owned();
         let realm = Realm::with_host(limits, reference, move || dom::Dom::install(&html))?;
+        Ok(Page { realm })
+    }
+
+    /// Makes a realm for the scripts of a document a host already parsed,
+    /// such as the browser engine's tree.
+    ///
+    /// The document must have been parsed with the scripting flag enabled,
+    /// as a browser parses a page whose scripts it will run.
+    pub fn from_document(
+        document: Document,
+        limits: Limits,
+        reference: bool,
+    ) -> Result<Page, Error> {
+        let realm = Realm::with_host(limits, reference, move || {
+            dom::Dom::install_document(document)
+        })?;
         Ok(Page { realm })
     }
 
@@ -71,6 +88,25 @@ impl Page {
             Ok(())
         });
         receiver.recv().unwrap_or_default()
+    }
+
+    /// Moves the page's document out of the realm's thread, so that a host
+    /// can style and render it after the scripts ran.
+    ///
+    /// The realm keeps an empty document afterwards: close it before
+    /// running another script.
+    pub fn take_document(&mut self) -> Result<Document, Error> {
+        let (sender, receiver) = mpsc::channel();
+        let (result, _) = self.realm.run_host(move |_| {
+            let document = dom::take_document()
+                .ok_or_else(|| Error::internal("the document is not installed"))?;
+            let _ = sender.send(document);
+            Ok(())
+        });
+        result?;
+        receiver
+            .recv()
+            .map_err(|_| Error::internal("the realm stopped while taking the document"))
     }
 
     /// Ends the page and frees everything its scripts made.
