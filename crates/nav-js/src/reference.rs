@@ -645,6 +645,9 @@ impl Machine<'_> {
                 };
                 let this = self.read(*var, frame)?;
                 if !*strict && this.as_object().is_none() {
+                    if let Some(global) = crate::realm::loose_this(&this) {
+                        return Ok(global);
+                    }
                     return Err(Error::new(
                         ErrorKind::Unsupported,
                         "`this` outside a method call (the global object or a wrapper) is not supported yet",

@@ -197,6 +197,11 @@ pub(crate) enum Class {
     /// The cell of a captured variable: no element while the variable is in
     /// its temporal dead zone, its value otherwise. Never a JavaScript value.
     Cell,
+    /// The global object of a realm: a plain object whose own properties
+    /// are the realm's global `var` and function declarations, the globals
+    /// of the host, and whatever a script adds, so that `globalThis.x` and
+    /// `var x` name the same value.
+    Global,
     /// `Math`, `JSON` or `console`: a plain object whose built-in members
     /// are found by name, so that only what a script adds is enumerable.
     Namespace(Global),
@@ -552,6 +557,21 @@ pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef,
     })
 }
 
+/// The global object of a realm: no own property is stored, its own
+/// properties are the realm's global bindings, which `realm.rs` gives.
+pub(crate) fn new_global() -> Result<ObjectRef, Error> {
+    let proto = global(Global::ObjectPrototype)?;
+    allocate(JsObject {
+        class: Class::Global,
+        callable: None,
+        properties: Vec::new(),
+        elements: Vec::new(),
+        holey: false,
+        proto,
+        index: None,
+    })
+}
+
 pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
     if elements.len() > MAX_ARRAY_LENGTH {
         return Err(array_too_long());
@@ -849,6 +869,13 @@ fn holes_unsupported() -> Error {
 pub(crate) fn own_keys(object: &ObjectRef) -> Result<Vec<Arc<str>>, Error> {
     let inner = object.0.borrow();
     let mut keys: Vec<Arc<str>> = Vec::new();
+    if inner.class == Class::Global {
+        for name in crate::realm::property_names() {
+            if !keys.contains(&name) {
+                keys.push(name);
+            }
+        }
+    }
     if inner.class == Class::Array {
         if inner.holey {
             return Err(holes_unsupported());
@@ -876,6 +903,13 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
             }
             names.extend((0..inner.elements.len()).map(|index| Arc::from(index.to_string())));
             names.push(Arc::from("length"));
+        }
+        Class::Global => {
+            for name in crate::realm::property_names() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
         }
         Class::Object | Class::Error | Class::Internal(_) => {}
         _ => {
@@ -940,6 +974,13 @@ pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
         };
         {
             let inner = object.0.borrow();
+            if inner.class == Class::Global {
+                for name in crate::realm::property_names() {
+                    if seen.insert(Arc::clone(&name)) {
+                        keys.push(name);
+                    }
+                }
+            }
             if inner.class == Class::Array {
                 if inner.holey {
                     return Err(holes_unsupported());
@@ -998,6 +1039,7 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
             ),
         },
         Class::Namespace(global) => builtins::namespace_member(global, &name).is_some(),
+        Class::Global => crate::realm::is_property(&name),
         Class::Object | Class::Error | Class::Internal(_) | Class::Cell => false,
     })
 }
@@ -1037,9 +1079,12 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
         Class::Namespace(Global::FunctionPrototype) => {
             &[FUNCTION_INHERITED, FUNCTION_METHODS, OBJECT_INHERITED]
         }
-        Class::Object | Class::Error | Class::Internal(_) | Class::Cell | Class::Namespace(_) => {
-            &[OBJECT_INHERITED]
-        }
+        Class::Object
+        | Class::Error
+        | Class::Internal(_)
+        | Class::Cell
+        | Class::Global
+        | Class::Namespace(_) => &[OBJECT_INHERITED],
     };
     Ok(inherited(lists, &key))
 }
@@ -1118,6 +1163,13 @@ pub(crate) fn delete_property(
                             global.name()
                         ),
                     ));
+                }
+                Class::Global
+                    if crate::realm::is_property(&name)
+                        || Global::from_name(&name).is_some()
+                        || matches!(&*name, "undefined" | "NaN" | "Infinity") =>
+                {
+                    return refuse(&describe_target(object));
                 }
                 _ => {}
             }
@@ -1574,7 +1626,7 @@ pub(crate) fn tag(object: &ObjectRef) -> &'static str {
         Class::Namespace(global) => global.tag(),
         Class::Error => "Error",
         Class::Internal(kind) => kind.tag(),
-        Class::Object | Class::Cell => "Object",
+        Class::Object | Class::Cell | Class::Global => "Object",
     }
 }
 
@@ -2182,6 +2234,7 @@ fn own_lookup(
     };
     let name = name.get_or_insert_with(|| key.name());
     match class {
+        Class::Global => global_lookup(key),
         Class::Function => function_own(object, callable.as_ref(), name),
         Class::Namespace(global) => match builtins::namespace_member(global, name) {
             Some(member) => member_value(member).map(Some),
@@ -2190,6 +2243,27 @@ fn own_lookup(
         },
         Class::Object | Class::Error | Class::Internal(_) | Class::Array | Class::Cell => Ok(None),
     }
+}
+
+/// `globalThis[key]`: the realm's global binding, or a global of the
+/// engine, which every realm has. A `let`, `const` or class declaration is
+/// not a property of the global object, as in JavaScript.
+fn global_lookup(key: &PropertyKey) -> Result<Option<Found>, Error> {
+    let PropertyKey::Name(name) = key else {
+        return Ok(None);
+    };
+    if let Some(value) = crate::realm::property(name)? {
+        return Ok(Some(Found::Value(value)));
+    }
+    if let Some(builtin) = Global::from_name(name) {
+        return Ok(Some(Found::Value(global(builtin)?)));
+    }
+    Ok(Some(Found::Value(match &**name {
+        "undefined" => JsValue::Undefined,
+        "NaN" => JsValue::Number(f64::NAN),
+        "Infinity" => JsValue::Number(f64::INFINITY),
+        _ => return Ok(None),
+    })))
 }
 
 /// The own properties every function has without storing them.
@@ -2310,12 +2384,14 @@ fn builtin_inherited(
             };
             inherited_property(key, |_| None, lists, Builtin::ObjectConstructor)
         }
-        Class::Object | Class::Error | Class::Internal(_) | Class::Cell => inherited_property(
-            key,
-            |_| None,
-            &[OBJECT_INHERITED],
-            Builtin::ObjectConstructor,
-        ),
+        Class::Object | Class::Error | Class::Internal(_) | Class::Cell | Class::Global => {
+            inherited_property(
+                key,
+                |_| None,
+                &[OBJECT_INHERITED],
+                Builtin::ObjectConstructor,
+            )
+        }
     }
 }
 
@@ -2424,6 +2500,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
                 | Class::Error
                 | Class::Internal(_)
                 | Class::Cell
+                | Class::Global
                 | Class::Namespace(_) => Global::ObjectPrototype,
             }
         }
@@ -2436,7 +2513,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
 pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
     if !matches!(
         object.class(),
-        Class::Object | Class::Error | Class::Internal(_)
+        Class::Object | Class::Error | Class::Internal(_) | Class::Global
     ) {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -2548,6 +2625,29 @@ pub(crate) fn assign(
             object_assign(object, receiver, key, value, strict)
         }
     }
+}
+
+/// `globalThis.name = value`: a global binding, or a new global.
+fn assign_global(name: &str, value: JsValue, strict: bool) -> Result<Assigned, Error> {
+    if !crate::realm::is_declared(name) {
+        if Global::from_name(name).is_some() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("assigning the built-in global `{name}` is not supported yet"),
+            ));
+        }
+        if matches!(name, "undefined" | "NaN" | "Infinity") {
+            return if strict {
+                Err(type_error(format!(
+                    "Cannot assign to read only property '{name}' of object '#<Object>'"
+                )))
+            } else {
+                Ok(Assigned::Done)
+            };
+        }
+    }
+    crate::realm::set_property(name, value)?;
+    Ok(Assigned::Done)
 }
 
 /// How V8 names an object in the errors of writes.
@@ -2667,6 +2767,11 @@ fn object_assign(
             return Ok(Assigned::Done);
         }
         _ => {}
+    }
+    if class == Class::Global
+        && let PropertyKey::Name(name) = key
+    {
+        return assign_global(name, value, strict);
     }
     if &*name == "__proto__" {
         if matches!(value, JsValue::Null) || value.as_object().is_some() {
@@ -3082,7 +3187,7 @@ fn append_object(
         Conversion::Class => {}
     }
     match object.class() {
-        Class::Object | Class::Error | Class::Function | Class::Cell => {
+        Class::Object | Class::Error | Class::Function | Class::Cell | Class::Global => {
             text.push_str("[object Object]");
             return check_length(text);
         }
@@ -3196,6 +3301,7 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
         | Class::Internal(_)
         | Class::Function
         | Class::Cell
+        | Class::Global
         | Class::Namespace(_) => ('{', '}'),
     };
     text.push(open);

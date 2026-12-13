@@ -390,6 +390,28 @@ fn the_interactive_example_works_end_to_end() {
     }
 }
 
+#[test]
+fn scripts_reach_the_document_through_the_global_object() {
+    let html = r#"<!doctype html><html><body>
+        <p id="message">before</p>
+        <script>
+            window.document.getElementById("message").textContent = "window";
+            this.document.getElementById("message").textContent += " + this";
+            globalThis.seen = "yes";
+            var viaVar = globalThis.seen;
+            document.getElementById("message").textContent += " + " + viaVar;
+        </script>
+    </body></html>"#;
+    for reference in [false, true] {
+        let scripted = load(html, reference);
+        assert!(scripted.errors().is_empty(), "{:?}", scripted.errors());
+        let document = scripted.page().document();
+        let message = element_by_id(document, "message").expect("the paragraph");
+        assert_eq!(text(document, message), "window + this + yes");
+        scripted.into_page();
+    }
+}
+
 fn temp_directory(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("nav-browser-{name}-{}", std::process::id()))

@@ -134,3 +134,43 @@ fn realms_match_javascript() {
     );
     assert!(count >= 60, "only {count} cases");
 }
+
+/// The global object: `globalThis`, its aliases, top-level `this`, `var`
+/// and function declarations as its properties, and sloppy assignments
+/// creating globals. Lexical declarations stay off it.
+#[test]
+fn the_global_object_holds_the_realm_globals() {
+    let scripts = [
+        "globalThis === window && window === self && this === globalThis",
+        "var x = 1; function add(a, b) { return a + b; }",
+        "globalThis.x = 2; window.add(x, 1)",
+        "var n = 3; globalThis.n",
+        "q = 4; globalThis.q",
+        "let secret = 5; globalThis.secret",
+        "globalThis.secret = 6; secret",
+        "globalThis.secret",
+        "let arrow = () => this; arrow() === globalThis",
+        "typeof globalThis",
+        "Object.keys(globalThis).indexOf('x') >= 0",
+        "delete globalThis.x",
+        "'use strict'; undeclared = 1",
+    ]
+    .map(str::to_owned);
+    let expected = [
+        "ok\ttrue",
+        "ok\tundefined",
+        "ok\t3",
+        "ok\t3",
+        "ok\t4",
+        "ok\tundefined",
+        "ok\t5",
+        "ok\t6",
+        "ok\ttrue",
+        "ok\t\"object\"",
+        "ok\ttrue",
+        "ok\tfalse",
+        "error\tUncaught\tReferenceError: undeclared is not defined",
+    ]
+    .join("\n");
+    assert_eq!(both_ways(&scripts), expected);
+}

@@ -1752,6 +1752,8 @@ fn unbound(name: &str) -> Error {
 fn check_this(this: JsValue, strict: bool) -> Result<JsValue, Error> {
     if strict || this.as_object().is_some() {
         Ok(this)
+    } else if let Some(global) = crate::realm::loose_this(&this) {
+        Ok(global)
     } else {
         Err(Error::new(
             ErrorKind::Unsupported,

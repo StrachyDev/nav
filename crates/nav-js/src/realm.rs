@@ -14,9 +14,11 @@
 //! its globals, so they have any type, and its functions are reached
 //! through their cells.
 //!
-//! The global object (`globalThis`, a `var` as its property, `this` at the
-//! top level) is not provided: a name nobody declares is assigned only in
-//! strict code, where it throws.
+//! The global object is provided: `globalThis`, with `window` and `self`
+//! as aliases, is the object whose own properties are the realm's global
+//! `var` and function declarations, the host's globals, and the names a
+//! sloppy assignment creates. `this` at the top level is that object. A
+//! `let`, `const` or `class` declaration stays off it, as in JavaScript.
 //!
 //! Timers run on a virtual clock that [`Realm::advance`] moves: each due
 //! timer is a task, followed by the microtasks it queued, in the order the
@@ -43,6 +45,11 @@ struct Binding {
 thread_local! {
     /// The globals of the realm of this thread, by name.
     static BINDINGS: RefCell<HashMap<Arc<str>, Binding>> = RefCell::new(HashMap::new());
+    /// The order in which the names above were declared, so that the keys
+    /// of the global object enumerate as a browser's do.
+    static ORDER: RefCell<Vec<Arc<str>>> = const { RefCell::new(Vec::new()) };
+    /// The realm's global object, made when the realm starts.
+    static GLOBAL: RefCell<Option<ObjectRef>> = const { RefCell::new(None) };
     /// Its clock and timers.
     static CLOCK: RefCell<Clock> = RefCell::new(Clock::default());
 }
@@ -209,6 +216,98 @@ fn binding(name: &str) -> Option<(ObjectRef, DeclarationKind)> {
     })
 }
 
+/// Gives `name` its cell in the realm, keeping the order names were first
+/// declared in.
+fn insert_binding(name: Arc<str>, cell: ObjectRef, kind: DeclarationKind) {
+    BINDINGS.with(|bindings| {
+        let mut bindings = bindings.borrow_mut();
+        if !bindings.contains_key(&name) {
+            ORDER.with(|order| order.borrow_mut().push(Arc::clone(&name)));
+        }
+        bindings.insert(name, Binding { cell, kind });
+    });
+}
+
+/// Makes the global object, and the names that reach it.
+fn install_global_object() -> Result<(), Error> {
+    let object = heap::new_global()?;
+    GLOBAL.with(|global| *global.borrow_mut() = Some(object.clone()));
+    for name in ["globalThis", "window", "self"] {
+        let cell = heap::new_cell(Some(JsValue::Object(object.clone())))?;
+        insert_binding(Arc::from(name), cell, DeclarationKind::Host);
+    }
+    Ok(())
+}
+
+/// The realm's global object, if it has one.
+pub(crate) fn global_object() -> Option<ObjectRef> {
+    GLOBAL.with(|global| global.borrow().clone())
+}
+
+/// The `this` an outside-strict-mode call gets when it is given `null` or
+/// `undefined`: the global object, in a realm.
+pub(crate) fn loose_this(value: &JsValue) -> Option<JsValue> {
+    if matches!(value, JsValue::Undefined | JsValue::Null) {
+        global_object().map(JsValue::Object)
+    } else {
+        None
+    }
+}
+
+/// Reads the global object's property `name`: a global `var`, function or
+/// host global, but not a lexical declaration, which is no property.
+pub(crate) fn property(name: &str) -> Result<Option<JsValue>, Error> {
+    match binding(name) {
+        Some((cell, kind)) if !kind.is_lexical() => Ok(Some(heap::cell_get(&cell, name)?)),
+        _ => Ok(None),
+    }
+}
+
+/// Whether the global object has an own property `name`.
+pub(crate) fn is_property(name: &str) -> bool {
+    matches!(binding(name), Some((_, kind)) if !kind.is_lexical())
+}
+
+/// The global object's own property names, in the order they were first
+/// declared.
+pub(crate) fn property_names() -> Vec<Arc<str>> {
+    ORDER.with(|order| {
+        order
+            .borrow()
+            .iter()
+            .filter(|name| is_property(name))
+            .cloned()
+            .collect()
+    })
+}
+
+/// `globalThis[name] = value`. A name only a lexical declaration binds gets
+/// an ordinary property, as in JavaScript; a name no declaration binds
+/// becomes a new global.
+pub(crate) fn set_property(name: &str, value: JsValue) -> Result<(), Error> {
+    match binding(name) {
+        Some((_, kind)) if kind.is_lexical() => {
+            let global = global_object()
+                .ok_or_else(|| Error::new(ErrorKind::Internal, "the realm has no global object"))?;
+            heap::define_own(
+                &global,
+                &heap::PropertyKey::from_name(Arc::from(name)),
+                heap::Definition::data(value),
+            )
+        }
+        Some((_, DeclarationKind::Host)) => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("assigning `{name}`, a global of the host, is not supported yet"),
+        )),
+        Some((cell, _)) => heap::cell_set(&cell, value, name),
+        None => {
+            let cell = heap::new_cell(Some(value))?;
+            insert_binding(Arc::from(name), cell, DeclarationKind::Var);
+            Ok(())
+        }
+    }
+}
+
 /// Whether the realm has a global named `name`, the host's included.
 pub(crate) fn is_declared(name: &str) -> bool {
     binding(name).is_some()
@@ -237,7 +336,7 @@ pub(crate) fn type_of(name: &str) -> Result<JsValue, Error> {
 }
 
 /// Assigns global `name`. Outside strict mode, assigning a name nobody
-/// declared would create a property of the global object.
+/// declared creates a property of the global object.
 pub(crate) fn set(name: &str, value: JsValue, strict: bool) -> Result<(), Error> {
     match binding(name) {
         Some((_, DeclarationKind::Const)) => Err(Error::new(
@@ -250,12 +349,11 @@ pub(crate) fn set(name: &str, value: JsValue, strict: bool) -> Result<(), Error>
         )),
         Some((cell, _)) => heap::cell_set(&cell, value, name),
         None if strict => Err(not_defined(name)),
-        None => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "assigning `{name}`, which is not declared, would create a property of the global object, which is not supported yet"
-            ),
-        )),
+        None => {
+            let cell = heap::new_cell(Some(value))?;
+            insert_binding(Arc::from(name), cell, DeclarationKind::Var);
+            Ok(())
+        }
     }
 }
 
@@ -297,15 +395,11 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
                 heap::new_cell(initial)?
             }
         };
-        BINDINGS.with(|bindings| {
-            bindings.borrow_mut().insert(
-                Arc::clone(&declaration.name),
-                Binding {
-                    cell: cell.clone(),
-                    kind: declaration.kind,
-                },
-            );
-        });
+        insert_binding(
+            Arc::clone(&declaration.name),
+            cell.clone(),
+            declaration.kind,
+        );
         cells.push((declaration.local, cell));
     }
     Ok(cells)
@@ -316,15 +410,7 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
 fn install_host(host: std::rc::Rc<dyn crate::Host>) -> Result<(), Error> {
     for (name, value) in crate::host::install(host)? {
         let cell = heap::new_cell(Some(value))?;
-        BINDINGS.with(|bindings| {
-            bindings.borrow_mut().insert(
-                Arc::from(name),
-                Binding {
-                    cell,
-                    kind: DeclarationKind::Host,
-                },
-            );
-        });
+        insert_binding(Arc::from(name), cell, DeclarationKind::Host);
     }
     Ok(())
 }
@@ -460,14 +546,16 @@ impl Realm {
             .stack_size(crate::STACK_SIZE)
             .spawn(move || {
                 heap::begin_run(limits.max_objects);
-                let ready = match host {
+                let ready = install_global_object().and_then(|()| match host {
                     Some(factory) => install_host(factory()),
                     None => Ok(()),
-                };
+                });
                 let failed = ready.is_err();
                 if reply.send(Reply::Ready(ready)).is_err() || failed {
                     crate::host::uninstall();
                     BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+                    ORDER.with(|order| order.borrow_mut().clear());
+                    GLOBAL.with(|global| *global.borrow_mut() = None);
                     let _ = report.send(heap::end_run());
                     return;
                 }
@@ -528,6 +616,8 @@ impl Realm {
                 let timers = CLOCK.with(|clock| std::mem::take(&mut *clock.borrow_mut()));
                 drop(timers);
                 BINDINGS.with(|bindings| bindings.borrow_mut().clear());
+                ORDER.with(|order| order.borrow_mut().clear());
+                GLOBAL.with(|global| *global.borrow_mut() = None);
                 let _ = report.send(heap::end_run());
             })
             .map_err(|error| {

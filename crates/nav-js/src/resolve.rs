@@ -930,8 +930,20 @@ impl Resolver<'_> {
                 strict,
             } => {
                 let (found, owner_strict) = self.this(*offset)?;
-                *var = Some(found);
-                *strict = owner_strict;
+                match found {
+                    Some(found) => {
+                        *var = Some(found);
+                        *strict = owner_strict;
+                    }
+                    // At the top level of a script, `this` is the global
+                    // object, which a realm provides under its name.
+                    None => {
+                        *expr = Expr::Intrinsic {
+                            op: Intrinsic::RealmGet(Arc::from("globalThis")),
+                            args: Vec::new(),
+                        };
+                    }
+                }
                 Ok(())
             }
             Expr::Assign { target, value, op } => {
@@ -1251,7 +1263,7 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn this(&mut self, offset: usize) -> Result<(Var, bool), Error> {
+    fn this(&mut self, offset: usize) -> Result<(Option<Var>, bool), Error> {
         let innermost = self.stack.len() - 1;
         let mut depth = innermost;
         while depth > 0 && self.stack[depth].arrow {
@@ -1259,6 +1271,9 @@ impl Resolver<'_> {
         }
         let func = self.stack[depth].func;
         if func == SCRIPT {
+            if self.open {
+                return Ok((None, false));
+            }
             return Err(self.error(
                 ErrorKind::Unsupported,
                 "`this` outside a function is the global object, which is not supported yet",
@@ -1276,9 +1291,9 @@ impl Resolver<'_> {
             }
         };
         if depth == innermost {
-            return Ok((Var::Local(local), strict));
+            return Ok((Some(Var::Local(local)), strict));
         }
         self.function_mut(func)?.captured[local] = true;
-        Ok((self.thread_capture(depth, local, "this")?, strict))
+        Ok((Some(self.thread_capture(depth, local, "this")?), strict))
     }
 }

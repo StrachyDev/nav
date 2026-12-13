@@ -641,7 +641,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, sur option tant que M2 n'est pas fait (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e, M6v) : royaume de plusieurs scripts, objet global, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, sur option tant que M2 n'est pas fait (invariant 7) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -1035,9 +1035,11 @@ Ajouté :
 - un nom déclaré nulle part lève à l'exécution la `ReferenceError` de
   JavaScript, et `typeof` d'un tel nom donne `"undefined"`. Les globales
   standard ou du navigateur que le moteur n'a pas encore (`Map`, `Promise`,
-  `Date`, `window`, `document`, `setTimeout`…) restent refusées, même sous
+  `Date`, `document`, `setTimeout`…) restent refusées, même sous
   `typeof`, pour qu'une détection de fonctionnalité ne prenne jamais en
-  silence la mauvaise branche.
+  silence la mauvaise branche. Dans un royaume, `globalThis`, `window` et
+  `self` sont fournis (M6v) ; les autres noms de l'hôte ne le sont que si
+  l'intégration les installe (`document` dans `nav-dom-js`).
 
 Les nouvelles constructions s'appuient sur les anciennes quand la sémantique
 est identique : `~x` est `x ^ -1`, un gabarit est une concaténation de
@@ -1929,10 +1931,11 @@ et les lignes affichées ; `close` libère tout ce que les scripts ont fait.
   microtâches restantes et les rejets non traités sont oubliés après son
   résultat, qui rapporte le premier rejet.
 
-Refusé : l'objet global (`globalThis`, `window`, `this` au niveau
-supérieur, un `var` vu comme sa propriété), donc l'affectation hors du mode
-strict d'un nom que personne n'a déclaré, qui créerait une propriété ;
-déclarer au niveau supérieur un nom que le moteur fournit (`Map`, `JSON`…).
+Fourni depuis M6v : l'objet global (`globalThis`, `window`, `self`, `this`
+au niveau supérieur, un `var` ou une fonction vus comme ses propriétés) et
+l'affectation hors du mode strict d'un nom que personne n'a déclaré, qui
+crée une propriété. Reste refusé : déclarer au niveau supérieur un nom que
+le moteur fournit (`Map`, `JSON`…), et affecter une globale de l'hôte.
 
 Vérification : 86 suites de scripts calculées par Node.js, chacune exécutée
 dans un même contexte `vm` (`tests/data/gen-realm.js`), dont les règles de
@@ -2087,6 +2090,48 @@ objet (`handleEvent`), l'option `signal`, les coordonnées et touches de
 Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 (`tests/data/gen-events.js`), clic de l'embarqueur, test de mémoire.
 
+### M6v — objet global
+
+Un royaume a désormais un objet global, `globalThis`, et ses alias `window`
+et `self`. C'est le même objet pour les trois, et `this` au niveau supérieur
+d'un script (y compris dans une flèche qui y remonte) le donne aussi.
+
+- Propriétés : un `var` ou une fonction du niveau supérieur sont des
+  propriétés énumérables de l'objet global, sans copie : `globalThis.x` et
+  `x` lisent et écrivent la même cellule, et une fonction déclarée par un
+  script précédent est `window.add`. Les globaux de l'hôte (`document`…)
+  en sont aussi. Un `let`, `const` ou `class` reste hors de l'objet, comme
+  en JavaScript ; `globalThis.x` d'un nom lexical vaut `undefined` et une
+  affectation y crée une propriété ordinaire distincte.
+- Affectation hors mode strict : un nom que personne n'a déclaré devient
+  une nouvelle globale (`x = 1` puis `globalThis.x`), et un nom affecté par
+  `globalThis.x` est lisible comme `x` par les scripts suivants. En mode
+  strict, l'affectation d'un nom non déclaré lève toujours
+  `ReferenceError`.
+- `this` implicite : un appel de fonction hors mode strict qui reçoit
+  `null` ou `undefined` reçoit l'objet global, dans un royaume.
+- Noms fournis : `globalThis.Object`, `globalThis.Math`, `globalThis.NaN`…
+  lisent les globaux du moteur ; `Object.keys(globalThis)` et `for…in`
+  énumèrent les globales du royaume dans leur ordre de première
+  déclaration.
+
+Restent refusés, avec une erreur explicite : affecter une globale du
+moteur ou de l'hôte par l'objet global (`globalThis.Math = 1`,
+`globalThis.document = x`), les enveloppes de primitives pour `this`
+(`f.call(5)`), et `delete` d'une globale, non configurable dans le moteur.
+En JavaScript, `delete` d'un `var` ou d'une fonction rend `false`, mais
+celui d'une globale créée par une affectation hors mode strict rend `true`
+et la retire ; le moteur les refuse toutes les deux. Les globales standard
+restent refusées hors royaume (`typeof window` dans `Program::run`), où il
+n'y a pas d'objet global.
+
+Vérification : 13 scripts d'un même royaume (alias, `this`, `var` et
+fonctions comme propriétés, affectation créant une globale, lexicales
+hors de l'objet, `Object.keys`, `delete`, mode strict) identiques à
+Chromium pour `window`/`self`/`this` et à Node.js pour le reste, dans les
+deux interprètes ; test de bout en bout dans `nav-browser` où un script
+atteint le DOM par `window.document`, `this.document` et `globalThis`.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2146,6 +2191,7 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-13 | — | Intégration | Crate `nav-browser` : scripts classiques, inline ou externes, exécutés avant la cascade sur le document du moteur ; option `--scripts` de la CLI | 5 tests de bout en bout (mutation `textContent`, nœud ajouté, script externe, script en échec, types ignorés) dans les deux interprètes ; styles et disposition recalculés après les scripts |
 | 2026-12-13 | — | Intégration (royaume vivant) | `copy_document` et `Document: Clone` (les `NodeId` survivent à la copie), `next_timeout`, `advance`, `click_node`, `dispatch_document` ; `ScriptedPage` garde le royaume et rafraîchit la page après chaque lot de mutations ; viewer sur option `--scripts` / `NAV_SCRIPTS=1` ; `examples/counter.html` | 7 tests de bout en bout supplémentaires (minuterie, clic sur un bouton puis sur son texte, `DOMContentLoaded`, exemple interactif, `Browser::scripting(false)`, `ScriptedPage: Send`), sans régression sur la CLI et les 37 tests du viewer |
 | 2026-12-13 | — | Viewer (journal) | Journal des scripts sur option `--script-log` / `NAV_SCRIPT_LOG=1` ; par défaut, seul un résumé suit le chargement, pour qu'une page très scriptée (YouTube : 42 scripts, 40 en erreur) n'inonde plus la sortie d'erreur | tests d'arguments du viewer ; aucun changement du moteur |
+| 2026-12-13 | — | M6v | Objet global d'un royaume : `globalThis`, `window`, `self`, `this` au niveau supérieur, `var`/fonctions comme propriétés, affectation hors mode strict créant une globale | 13 scripts identiques à Chromium/Node.js dans les deux interprètes ; test de bout en bout `window.document` dans `nav-browser` |
 
 ## 8. Questions ouvertes
 
