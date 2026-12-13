@@ -74,6 +74,23 @@ impl ParsedDocument {
         self.document
     }
 
+    /// Rebuilds a parsed document around `document`, with the errors and
+    /// quirks mode the parser reported for it.
+    ///
+    /// A host that runs scripts uses this to keep the document's metadata
+    /// when it hands the mutated tree back to the engine.
+    pub fn from_parts(
+        document: Document,
+        errors: Vec<String>,
+        quirks_mode: QuirksMode,
+    ) -> ParsedDocument {
+        Self {
+            document,
+            errors,
+            quirks_mode,
+        }
+    }
+
     /// Returns the recoverable parse errors reported by `html5ever`.
     pub fn errors(&self) -> &[String] {
         &self.errors

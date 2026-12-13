@@ -5,6 +5,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use nav_html::ParsedDocument;
 use nav_net::{FetchError, Fetcher, Resource, Url, decode_html, decode_text};
 use nav_text::TextEngine;
 
@@ -66,6 +67,22 @@ impl PageLoader {
             &self.fetcher,
             Arc::clone(&self.text),
         )
+    }
+
+    /// Fetches `url` and returns its decoded source, without parsing it.
+    ///
+    /// This lets a host parse the document once and run its scripts before
+    /// handing the same tree to [`Page::from_parsed`].
+    pub fn fetch_source(&self, url: &Url) -> Result<Source, LoadError> {
+        let resource = self.fetcher.fetch(url)?;
+        let html = document_html(&resource)?;
+        Ok(Source::from_text(resource.url().clone(), html))
+    }
+
+    /// Builds a page from a document already parsed, and possibly changed by
+    /// scripts, sharing this loader's fetcher and fonts.
+    pub fn load_parsed(&self, source: Source, parsed: ParsedDocument) -> Page {
+        Page::from_parsed(source, parsed, &self.fetcher, Arc::clone(&self.text))
     }
 }
 

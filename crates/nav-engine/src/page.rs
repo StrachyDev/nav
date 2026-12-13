@@ -11,7 +11,7 @@ use nav_css::{
     style_sources_from_document,
 };
 use nav_dom::{Document, NodeData, NodeId};
-use nav_html::{ParsedDocument, QuirksMode, parse};
+use nav_html::{ParseOptions, ParsedDocument, QuirksMode, parse_with_options};
 use nav_layout::{ImageData, LayoutTree, ScrollableArea};
 use nav_net::{Fetcher, Url};
 use nav_paint::{
@@ -57,7 +57,34 @@ impl Page {
     /// Subresources that fail to load are skipped, as browsers do: a missing
     /// stylesheet or image never fails the page.
     pub fn from_source(source: Source, fetcher: &Fetcher, text: Arc<TextEngine>) -> Self {
-        let parsed = parse(source.text());
+        Self::from_source_with_options(source, fetcher, text, ParseOptions::default())
+    }
+
+    /// Parses `source` with explicit HTML parser options, loads its
+    /// stylesheets and images with `fetcher`, and computes styles.
+    pub fn from_source_with_options(
+        source: Source,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+        options: ParseOptions,
+    ) -> Self {
+        let parsed = parse_with_options(source.text(), options);
+        Self::from_parsed(source, parsed, fetcher, text)
+    }
+
+    /// Builds a page from a document that was already parsed, and possibly
+    /// changed by scripts, rather than parsing the source again.
+    ///
+    /// This is the entry point of a host that runs scripts before the first
+    /// cascade: the document it passes may already contain the nodes the
+    /// scripts added. Stylesheets and images are loaded from the document as
+    /// it is now, so a `<base>` or a `<link>` added by a script counts.
+    pub fn from_parsed(
+        source: Source,
+        parsed: ParsedDocument,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+    ) -> Self {
         let base_url = document_base_url(parsed.document(), source.url());
         let (stylesheets, images) =
             load_subresources(parsed.document(), &base_url, source.url(), fetcher);

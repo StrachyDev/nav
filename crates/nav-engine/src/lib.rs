@@ -24,7 +24,7 @@ pub use nav_css::{
 };
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
-pub use nav_html::QuirksMode;
+pub use nav_html::{ParseOptions, ParsedDocument, QuirksMode};
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
 pub use nav_net::{AddressError, FetchError, Fetcher, Url, file_url, parse_address, search_url};
 pub use nav_paint::{
