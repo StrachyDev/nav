@@ -19,6 +19,7 @@ Fonctionnel :
 - Navigateur (`nav-viewer`) : barre d'adresse, précédent/suivant/recharger/arrêter, liens cliquables, ancres, historique avec défilement restauré, chargement en arrière-plan, pages d'accueil et d'erreur, zoom, presse-papiers.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; barres de défilement superposées, pouce déplaçable et clic sur la piste ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
+- JavaScript expérimental (`nav-js`, `nav-dom-js`, `nav-browser`) : scripts classiques d’une page exécutés dans l’ordre du document avant styles/layout, sur option (`--scripts`, `--scripts-reference`), désactivés par défaut. Modules, `document.write`, `defer`/`async`, `DOMContentLoaded`/`load`, minuteries après chargement et invalidation fine restent absents.
 
 Validation habituelle : `./scripts/check.sh` (fmt, clippy `-D warnings`, tests, build release). La non-régression de layout/paint est verrouillée par des golden tests déterministes, et `cargo bench -p nav-engine` fournit une baseline de performance.
 
@@ -59,7 +60,7 @@ HTML5LIB_TREE_CONSTRUCTION_DIR=/chemin/vers/tree-construction \
 ```
 
 Écarts corrigés pendant la validation :
-- option `ParseOptions::scripting_enabled` (Nav n’exécute pas JavaScript) ;
+- option `ParseOptions::scripting_enabled` (Nav n’exécute les scripts que sur option) ;
 - espaces de noms des attributs (`xlink`, `xml`, `xmlns`) conservés dans le DOM ;
 - points d’intégration MathML/`annotation-xml` signalés à `html5ever` ;
 - contenu de `<selectedcontent>` rempli même quand l’`<option>` est fermée

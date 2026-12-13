@@ -9,7 +9,10 @@ calcule des boîtes et rectangles, une display list les traduit en primitives, e
 un rasteriseur logiciel headless les peint. `nav-net` charge les documents et
 leurs ressources par URL (`file`, `data`, `about:blank`, `http`/`https`), et
 `nav-viewer` en fait un navigateur fenêtré (barre d'adresse, liens, historique).
-JavaScript et le rendu GPU restent volontairement hors périmètre.
+Un compilateur JavaScript expérimental et ses liaisons DOM existent, et
+`nav-browser` peut exécuter les scripts classiques d'une page avant la cascade
+et la disposition, sur option et désactivés par défaut. Le moteur CSS complet et
+le rendu GPU restent hors périmètre.
 
 La règle directrice est de ne créer une abstraction ou une dépendance que
 lorsqu'un besoin concret existe. Les structures décrites comme « futures » dans
@@ -27,7 +30,7 @@ La première base doit être :
 
 Le périmètre effectivement implémenté est le suivant :
 
-1. Workspace Cargo à dix crates.
+1. Workspace Cargo à treize crates.
 2. Chargement d'un fichier local en UTF-8 strict, ou d'un document et de ses
    ressources par URL avec décodage des encodages (`nav-net`).
 3. DOM minimal en arène avec liens parent/enfants/frères et mutations.
@@ -42,7 +45,9 @@ Le périmètre effectivement implémenté est le suivant :
    export PPM).
 8. Orchestration chargement + parsing + styles + layout + rendu dans
    `nav-engine::Page`.
-9. Gestion explicite des erreurs de lecture et d'encodage.
+9. Compilateur JavaScript expérimental (`nav-js`) et liaisons DOM
+   (`nav-dom-js`), branchés en option par `nav-browser` avant la cascade.
+10. Gestion explicite des erreurs de lecture et d'encodage.
 10. CLI de diagnostic/rendu qui affiche DOM/styles/layout et peut exporter un
     PPM.
 11. Tests unitaires, d'intégration et de CLI.
@@ -115,6 +120,10 @@ nav/
 │   ├── nav-dom-js/
 │   │   ├── src/lib.rs
 │   │   └── src/dom.rs
+│   ├── nav-browser/
+│   │   ├── src/lib.rs
+│   │   ├── src/scripts.rs
+│   │   └── tests/scripts.rs
 │   └── nav-js/
 │       ├── src/lib.rs
 │       ├── src/main.rs
@@ -291,9 +300,10 @@ sont écrits sur la sortie d'erreur.
 ### `nav-js`
 
 Compilateur JavaScript expérimental (étapes M6a à M6u de
-[`compilation.md`](compilation.md)), isolé du moteur : seule `nav-dom-js` en
-dépend, et il ne dépend d'aucune autre crate du workspace. Il ne lance pas de
-JavaScript dans les pages que le moteur affiche.
+[`compilation.md`](compilation.md)), hors du cœur du moteur : `nav-dom-js` et
+`nav-browser` en dépendent, `nav-engine` non. Il ne dépend d'aucune autre crate
+de rendu du workspace. Le navigateur ne l'utilise que sur option, par
+`nav-browser`.
 
 C'est la seule crate du workspace où du code `unsafe` est possible : elle
 remplace `unsafe_code = "forbid"` par `deny`, et seul `src/native.rs`
@@ -339,11 +349,34 @@ l'autorise, pour exécuter le code machine généré par Cranelift.
 Liaisons DOM (étape M6t de [`compilation.md`](compilation.md)) : `Page`
 analyse un document avec `nav-html` et exécute ses scripts dans un royaume
 `nav-js` dont l'hôte est le document (`Node`, `Document`, `Element`,
-`Text`…), avec `nav-css` pour `querySelector`. Le moteur n'en dépend pas
-encore : les pages qu'il affiche restent sans JavaScript. L'invariant 7 de
-`compilation.md` permet de l'y brancher, sur option et désactivé par défaut
-tant que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une `DOMException`, et les membres que
-les navigateurs ont et qui ne sont pas écrits, sont refusés.
+`Text`…), avec `nav-css` pour `querySelector`. `Page::from_document` accepte
+aussi un document déjà parsé, et `take_document` le rend au bout du royaume :
+c'est la couture dont `nav-browser` se sert. L'invariant 7 de
+`compilation.md` permet ce branchement sur option, désactivé par défaut tant
+que le cache statique (M2) n'est pas fait. Ce que Chromium ferait d'une
+`DOMException`, et les membres que les navigateurs ont et qui ne sont pas
+écrits, sont refusés.
+
+### `nav-browser`
+
+Première tranche d'intégration : elle analyse une page une seule fois avec le
+drapeau de scripting activé, collecte ses `<script>` classiques dans l'ordre du
+document, les exécute dans un royaume `nav-dom-js` dont le document est l'arbre
+du moteur, récupère l'arbre muté, puis construit la `nav-engine::Page`. Les
+styles, la disposition et le rendu sont donc calculés après les scripts.
+
+Ce qui est volontairement absent de cette tranche :
+
+- les modules (`type="module"` est signalé comme non pris en charge) ;
+- `document.write`, `defer`/`async`, `DOMContentLoaded`/`load` et les
+  événements utilisateur ;
+- l'avancement des minuteries après le chargement ;
+- toute invalidation fine : chaque changement de DOM exige un nouveau calcul
+  complet des styles et de la disposition.
+
+`nav-browser` est la seule crate qui connaît à la fois `nav-engine` et
+`nav-dom-js`. La CLI l'active avec `--scripts` ; le viewer ne l'utilise pas
+encore.
 
 ### `nav-net`
 
@@ -580,14 +613,17 @@ nav-cli ──▶ nav-engine ──▶ nav-html ──▶ nav-dom ──▶ std
 nav-html ──▶ html5ever
 nav-engine ──▶ image
 nav-viewer ──▶ winit, softbuffer, arboard
-nav-js ──▶ cranelift-{codegen,frontend,jit,module,native} (isolé : aucune crate du moteur ne l'utilise)
+nav-browser ──▶ nav-engine, nav-dom-js, nav-html, nav-dom, nav-js, nav-net
+nav-dom-js ──▶ nav-js, nav-dom, nav-html, nav-css
+nav-js ──▶ cranelift-{codegen,frontend,jit,module,native} (hors du cœur : seul nav-browser l'active, sur option)
 ```
 
 `html5ever`, `cssparser`, `image`, `fontdue`, `url`, `encoding_rs`, `ureq`,
 `rustls`, `winit`, `softbuffer` et `arboard` sont les dépendances externes
 directes de production. Les crates `cranelift-*` le sont aussi, mais seulement
-pour `nav-js`, que le moteur n'utilise pas. Le `Cargo.lock` est versionné, car
-le projet produit une application.
+pour `nav-js`, que le cœur du moteur n'utilise pas et que `nav-browser` active
+seulement quand on demande les scripts. Le `Cargo.lock` est versionné, car le
+projet produit une application.
 
 ## Dépendances externes
 
@@ -947,8 +983,8 @@ base sont désormais partagées.
 6. Le moteur est mono-thread au départ. La parallélisation ne sera ajoutée
    qu'après mesure et sans `unsafe`.
 7. `unsafe_code = "forbid"` dans tous les crates du workspace, sauf `nav-js`
-   (compilateur JavaScript expérimental, isolé du moteur) : `deny` dans la
-   crate, et autorisé seulement dans `src/native.rs` pour exécuter le code
+   (compilateur JavaScript expérimental, hors du cœur du moteur) : `deny` dans
+   la crate, et autorisé seulement dans `src/native.rs` pour exécuter le code
    machine généré par Cranelift.
 8. Les chaînes de texte sont possédées par les nœuds dans un premier temps.
    Le partage de chaînes sera une optimisation mesurée, pas un choix par défaut.
@@ -1004,6 +1040,8 @@ Tests présents :
   bitmap pour des snapshots déterministes ;
 - styles calculés exposés par `nav-engine::Page` ;
 - affichage du résumé, de l'arbre DOM et des styles par la CLI ;
+- scripts classiques exécutés avant la cascade, inline ou externes, modifiant
+  le document que le moteur style et dispose (`nav-browser`) ;
 - code de sortie et message en cas d'argument manquant ou excédentaire ;
 - code de sortie et message en cas de fichier absent.
 
@@ -1150,7 +1188,8 @@ celles des dépendances actuelles et futures sont documentées dans
 
 ## Non-objectifs actuels
 
-- JavaScript ;
+- JavaScript complet : le support expérimental est limité aux scripts classiques,
+  sans modules, `document.write`, `defer`/`async`, ni invalidation fine ;
 - moteur CSS complet ;
 - rendu GPU ;
 - formulaires, cookies, cache HTTP et HTTP/2 ;

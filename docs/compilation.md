@@ -16,15 +16,19 @@ Le web est traité comme un programme :
 - une page peut être **compilée une fois**, puis exécutée spécialisée ;
 - les parties statiques sont majoritaires et ne doivent pas être recalculées.
 
-Aujourd'hui le moteur ne lance pas de JavaScript. Ce n'est pas une limite à
-contourner : c'est ce qui rend la première compilation particulièrement
-tractable. Sans JS, une page est déterministe pour un contenu, un viewport et
-une version de moteur donnés. On peut donc compiler, mettre en cache et
-recharger sans craindre qu'un script ait changé l'état entre-temps.
+Aujourd'hui le moteur CSS et la disposition restent déterministes pour un
+contenu, un viewport et une version de moteur donnés. C'est ce qui rend la
+première compilation tractable : on peut compiler, mettre en cache et recharger
+sans craindre qu'un script ait changé l'état entre-temps.
 
-Le JavaScript viendra plus tard, comme une couche dynamique posée sur une base
-statique déjà compilée. L'objectif est de ne jamais reparser tout le CSS parce
-qu'une classe a changé.
+Un compilateur JavaScript expérimental (`nav-js`) et une première tranche
+d'intégration (`nav-browser`) existent, mais restent **hors du cœur** et
+désactivés par défaut (invariant 7). Quand on les active, les scripts classiques
+de la page s'exécutent une fois le document parsé, puis les styles, la
+disposition et le rendu sont recalculés entièrement sur l'arbre muté : aucune
+invalidation fine n'est encore branchée. Une page à scripts se met mal en cache
+(y garder l'état d'avant les scripts, ou ne pas la mettre en cache). L'objectif
+reste de ne jamais reparser tout le CSS parce qu'une classe a changé.
 
 ## 2. Décision centrale : trois représentations
 
@@ -2135,6 +2139,7 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
 | 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
 | 2026-12-12 | — | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
+| 2026-12-13 | — | Intégration | Crate `nav-browser` : scripts classiques, inline ou externes, exécutés avant la cascade sur le document du moteur ; option `--scripts` de la CLI | 5 tests de bout en bout (mutation `textContent`, nœud ajouté, script externe, script en échec, types ignorés) dans les deux interprètes ; styles et disposition recalculés après les scripts |
 
 ## 8. Questions ouvertes
 
