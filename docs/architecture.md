@@ -387,7 +387,8 @@ Ce qui est volontairement absent de cette tranche :
 
 `nav-browser` est la seule crate qui connaît à la fois `nav-engine` et
 `nav-dom-js`. La CLI l'active avec `--scripts` ; le viewer avec `--scripts` ou
-`NAV_SCRIPTS=1`, désactivé par défaut.
+`NAV_SCRIPTS=1`, désactivé par défaut, et n'imprime le journal des scripts
+(console et erreurs) qu'avec `--script-log` ou `NAV_SCRIPT_LOG=1`.
 
 ### `nav-net`
 

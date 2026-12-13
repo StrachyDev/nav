@@ -111,10 +111,12 @@ NAV_SCRIPTS=1 cargo run -p nav-viewer -- chemin/vers/page.html
 
 Le royaume y reste vivant : les minuteries avancent avec l'horloge murale, un
 clic est distribué au nœud sous le pointeur, et la page est entièrement remise
-en forme après chaque changement. Les lignes de console et les erreurs de
-script sont écrites sur la sortie d'erreur. `examples/counter.html` sert de
-démonstration : un compteur, un message posé par `DOMContentLoaded` et une
-ligne révélée par `setTimeout`.
+en forme après chaque changement. Par défaut, un résumé suit le chargement
+(`42 script(s), 40 en erreur (--script-log)`) ; `--script-log` (ou
+`NAV_SCRIPT_LOG=1`) écrit en plus chaque ligne de console et chaque erreur sur
+la sortie d'erreur. `examples/counter.html` sert de démonstration : un
+compteur, un message posé par `DOMContentLoaded` et une ligne révélée par
+`setTimeout`.
 
 Exporter un rendu headless (PPM P6, ou PNG si le nom finit par `.png`, 800x600) :
 

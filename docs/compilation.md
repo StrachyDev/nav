@@ -2145,6 +2145,7 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-12 | — | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
 | 2026-12-13 | — | Intégration | Crate `nav-browser` : scripts classiques, inline ou externes, exécutés avant la cascade sur le document du moteur ; option `--scripts` de la CLI | 5 tests de bout en bout (mutation `textContent`, nœud ajouté, script externe, script en échec, types ignorés) dans les deux interprètes ; styles et disposition recalculés après les scripts |
 | 2026-12-13 | — | Intégration (royaume vivant) | `copy_document` et `Document: Clone` (les `NodeId` survivent à la copie), `next_timeout`, `advance`, `click_node`, `dispatch_document` ; `ScriptedPage` garde le royaume et rafraîchit la page après chaque lot de mutations ; viewer sur option `--scripts` / `NAV_SCRIPTS=1` ; `examples/counter.html` | 7 tests de bout en bout supplémentaires (minuterie, clic sur un bouton puis sur son texte, `DOMContentLoaded`, exemple interactif, `Browser::scripting(false)`, `ScriptedPage: Send`), sans régression sur la CLI et les 37 tests du viewer |
+| 2026-12-13 | — | Viewer (journal) | Journal des scripts sur option `--script-log` / `NAV_SCRIPT_LOG=1` ; par défaut, seul un résumé suit le chargement, pour qu'une page très scriptée (YouTube : 42 scripts, 40 en erreur) n'inonde plus la sortie d'erreur | tests d'arguments du viewer ; aucun changement du moteur |
 
 ## 8. Questions ouvertes
 

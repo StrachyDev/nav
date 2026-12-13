@@ -131,6 +131,9 @@ pub struct ViewerApp {
     reported_console: usize,
     reported_errors: usize,
     reported_runtime_errors: usize,
+    /// Whether to print the page's console lines and every script error, or
+    /// only summarize them.
+    script_log: bool,
     history: History,
     loading: Option<Loading>,
     next_load_id: u64,
@@ -181,6 +184,7 @@ impl ViewerApp {
         height: u32,
         focus_address: bool,
         scripting: bool,
+        script_log: bool,
     ) -> Self {
         let browser = Browser::new().scripting(scripting);
         let blank = Url::parse("about:blank").expect("about:blank is a valid URL");
@@ -200,6 +204,7 @@ impl ViewerApp {
             reported_console: 0,
             reported_errors: 0,
             reported_runtime_errors: 0,
+            script_log,
             history: History::default(),
             loading: None,
             next_load_id: 0,
@@ -435,39 +440,50 @@ impl ViewerApp {
     }
 
     /// Prints what the scripts printed or failed to do since the last call,
-    /// to the terminal, and summarizes it in the status bubble when
-    /// `summarize` is set (on load).
+    /// to the terminal when `script_log` is set, and summarizes it in the
+    /// status bubble when `summarize` is set (on load).
     fn report_scripts(&mut self, summarize: bool) {
         let console = self.page.console();
-        for line in &console[self.reported_console..] {
-            eprintln!("nav-viewer: console: {line}");
+        if self.script_log {
+            for line in &console[self.reported_console..] {
+                eprintln!("nav-viewer: console: {line}");
+            }
         }
         self.reported_console = console.len();
 
         let errors = self.page.errors();
-        for error in &errors[self.reported_errors..] {
-            match &error.url {
-                Some(url) => eprintln!(
-                    "nav-viewer: script {} ({url}): {}",
-                    error.index, error.message
-                ),
-                None => eprintln!("nav-viewer: script {}: {}", error.index, error.message),
+        if self.script_log {
+            for error in &errors[self.reported_errors..] {
+                match &error.url {
+                    Some(url) => eprintln!(
+                        "nav-viewer: script {} ({url}): {}",
+                        error.index, error.message
+                    ),
+                    None => eprintln!("nav-viewer: script {}: {}", error.index, error.message),
+                }
             }
         }
         self.reported_errors = errors.len();
 
         let runtime = self.page.runtime_errors();
-        for error in &runtime[self.reported_runtime_errors..] {
-            eprintln!("nav-viewer: script: {error}");
+        if self.script_log {
+            for error in &runtime[self.reported_runtime_errors..] {
+                eprintln!("nav-viewer: script: {error}");
+            }
         }
         self.reported_runtime_errors = runtime.len();
 
         if summarize && self.page.script_count() > 0 {
             let failed = errors.len() + runtime.len();
-            let message = if failed == 0 {
-                format!("{} script(s) exécuté(s)", self.page.script_count())
-            } else {
-                format!("{} script(s), {failed} erreur(s)", self.page.script_count())
+            let message = match (failed, self.script_log) {
+                (0, _) => format!("{} script(s) exécuté(s)", self.page.script_count()),
+                (failed, false) => format!(
+                    "{} script(s), {failed} en erreur (--script-log)",
+                    self.page.script_count()
+                ),
+                (failed, true) => {
+                    format!("{} script(s), {failed} en erreur", self.page.script_count())
+                }
             };
             self.show_status(message);
         }

@@ -23,7 +23,7 @@ use crate::app::{UserEvent, ViewerApp, start_url};
 
 const DEFAULT_WIDTH: u32 = 1200;
 const DEFAULT_HEIGHT: u32 = 800;
-const USAGE: &str = "usage: nav-viewer [file.html|url] [--width pixels] [--height pixels] [--scripts]\n\nOpens a browser window on a local file, a URL (http, https, file, data, about) or, without argument, the start page. --width and --height set the initial window size in logical pixels. --scripts runs the page's JavaScript (or set NAV_SCRIPTS=1).\n\nType an address, a path or a search in the address bar (Ctrl+L). Click links to follow them; Alt+Left and Alt+Right go back and forward; F5 or Ctrl+R reloads; Escape stops loading; Ctrl+plus, Ctrl+minus and Ctrl+0 zoom.";
+const USAGE: &str = "usage: nav-viewer [file.html|url] [--width pixels] [--height pixels] [--scripts] [--script-log]\n\nOpens a browser window on a local file, a URL (http, https, file, data, about) or, without argument, the start page. --width and --height set the initial window size in logical pixels. --scripts runs the page's JavaScript (or set NAV_SCRIPTS=1). --script-log prints the page's console lines and every script error (or set NAV_SCRIPT_LOG=1); without it, a summary follows the load.\n\nType an address, a path or a search in the address bar (Ctrl+L). Click links to follow them; Alt+Left and Alt+Right go back and forward; F5 or Ctrl+R reloads; Escape stops loading; Ctrl+plus, Ctrl+minus and Ctrl+0 zoom.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -31,6 +31,7 @@ struct Options {
     width: u32,
     height: u32,
     scripts: bool,
+    script_log: bool,
 }
 
 fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
@@ -40,6 +41,7 @@ fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Options, 
         width: DEFAULT_WIDTH,
         height: DEFAULT_HEIGHT,
         scripts: false,
+        script_log: false,
     };
     while let Some(argument) = arguments.next() {
         match argument.to_string_lossy().as_ref() {
@@ -56,6 +58,7 @@ fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Options, 
                 options.height = parse_size(&value, "--height")?;
             }
             "--scripts" => options.scripts = true,
+            "--script-log" => options.script_log = true,
             flag if flag.starts_with("--") => return Err("unexpected argument".to_owned()),
             _ if options.target.is_none() => options.target = Some(argument),
             _ => return Err("unexpected argument".to_owned()),
@@ -71,10 +74,10 @@ fn parse_size(value: &OsStr, option: &str) -> Result<u32, String> {
     }
 }
 
-/// `NAV_SCRIPTS` set to anything but `0` or an empty string opts into
-/// scripts, so a shell alias or a desktop entry can turn them on.
-fn scripts_from_environment() -> bool {
-    match env::var_os("NAV_SCRIPTS") {
+/// `NAV_SCRIPTS` or `NAV_SCRIPT_LOG` set to anything but `0` or an empty
+/// string opts in, so a shell alias or a desktop entry can turn them on.
+fn flag_from_environment(name: &str) -> bool {
+    match env::var_os(name) {
         Some(value) => {
             let value = value.to_string_lossy();
             !value.is_empty() && value != "0"
@@ -121,7 +124,8 @@ fn main() -> ExitCode {
         options.width,
         options.height,
         target.is_none(),
-        options.scripts || scripts_from_environment(),
+        options.scripts || flag_from_environment("NAV_SCRIPTS"),
+        options.script_log || flag_from_environment("NAV_SCRIPT_LOG"),
     );
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("nav-viewer: {error}");
@@ -148,12 +152,23 @@ mod tests {
             (DEFAULT_WIDTH, DEFAULT_HEIGHT)
         );
         assert!(!options.scripts);
+        assert!(!options.script_log);
     }
 
     #[test]
     fn scripts_are_opt_in() {
         assert!(args(&["page.html", "--scripts"]).expect("parsed").scripts);
         assert!(!args(&["page.html"]).expect("parsed").scripts);
+    }
+
+    #[test]
+    fn the_script_log_is_opt_in() {
+        assert!(
+            args(&["page.html", "--script-log"])
+                .expect("parsed")
+                .script_log
+        );
+        assert!(!args(&["page.html"]).expect("parsed").script_log);
     }
 
     #[test]
