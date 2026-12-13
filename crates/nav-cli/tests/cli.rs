@@ -144,6 +144,36 @@ fn prints_phase_timings() {
 }
 
 #[test]
+fn runs_scripts_before_styling() {
+    let directory = test_dir("cli-scripts");
+    let path = directory.join("page.html");
+    fs::write(
+        &path,
+        r#"<!doctype html><body>
+            <p id="message">before</p>
+            <script>
+                console.log("from script");
+                document.getElementById("message").textContent = "after";
+            </script>
+        </body>"#,
+    )
+    .expect("write fixture");
+
+    let output = run(&[path.as_os_str(), std::ffi::OsStr::new("--scripts")]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("scripts: 1 (0 failed)"));
+    assert!(stdout.contains("from script"));
+    assert!(stdout.contains("\"after\""), "{stdout}");
+    assert!(!stdout.contains("\"before\""), "{stdout}");
+}
+
+#[test]
 fn missing_argument_is_a_usage_error() {
     let output = run(&[]);
 

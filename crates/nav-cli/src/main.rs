@@ -18,7 +18,7 @@ mod layout;
 mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases.";
+const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings] [--scripts] [--scripts-reference]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --scripts, runs the page's classic scripts before styling, as a browser does; --scripts-reference runs them in the reference interpreter.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -29,6 +29,8 @@ fn main() -> ExitCode {
 
     let mut out_path: Option<PathBuf> = None;
     let mut timings = false;
+    let mut scripts = false;
+    let mut scripts_reference = false;
     let mut viewport_width = 800.0_f32;
     let mut viewport_height = 600.0_f32;
     let mut scroll_x_selector: Option<String> = None;
@@ -79,15 +81,31 @@ fn main() -> ExitCode {
                 }
             }
             "--timings" => timings = true,
+            "--scripts" => scripts = true,
+            "--scripts-reference" => {
+                scripts = true;
+                scripts_reference = true;
+            }
             _ => return usage_error("unexpected argument"),
         }
     }
 
     let load_start = Instant::now();
-    let loaded = target.load();
+    let loaded = if scripts {
+        target.load_scripted(scripts_reference).map(|scripted| {
+            let info = ScriptInfo {
+                count: scripted.script_count(),
+                console: scripted.console().to_vec(),
+                errors: scripted.errors().to_vec(),
+            };
+            (scripted.into_page(), Some(info))
+        })
+    } else {
+        target.load().map(|page| (page, None))
+    };
     let load_time = load_start.elapsed();
     match loaded {
-        Ok(page) => {
+        Ok((page, script_info)) => {
             let origin = match page.source().path() {
                 Some(path) => path.display().to_string(),
                 None => page.url().to_string(),
@@ -96,6 +114,21 @@ fn main() -> ExitCode {
             println!("quirks: {}", page.quirks_mode());
             println!("parse errors: {}", page.parse_errors().len());
             println!("stylesheets: {}", page.stylesheet_count());
+            if let Some(info) = &script_info {
+                println!("scripts: {} ({} failed)", info.count, info.errors.len());
+                for line in &info.console {
+                    println!("{line}");
+                }
+                for error in &info.errors {
+                    match &error.url {
+                        Some(url) => eprintln!(
+                            "nav: script #{} (`{url}`) failed: {}",
+                            error.index, error.message
+                        ),
+                        None => eprintln!("nav: script #{} failed: {}", error.index, error.message),
+                    }
+                }
+            }
             print!("{}", tree::dump(page.document()));
             print!("{}", styles::dump(page.document(), page.styles()));
 
@@ -260,6 +293,13 @@ fn find_element(document: &nav_engine::Document, selector: &str) -> Option<NodeI
     None
 }
 
+/// What the page's scripts printed or failed to do, for the CLI report.
+struct ScriptInfo {
+    count: usize,
+    console: Vec<String>,
+    errors: Vec<nav_browser::ScriptError>,
+}
+
 /// What to load: a local file (strict UTF-8, local resources only) or a URL
 /// (fetched with the network-enabled loader).
 enum Target {
@@ -282,6 +322,18 @@ impl Target {
         match self {
             Self::Path(path) => Ok(Page::load(path)?),
             Self::Url(url) => Ok(PageLoader::new().load(url)?),
+        }
+    }
+
+    fn load_scripted(
+        &self,
+        reference: bool,
+    ) -> Result<nav_browser::ScriptedPage, Box<dyn std::error::Error>> {
+        match self {
+            Self::Path(path) => Ok(nav_browser::Browser::offline()
+                .reference(reference)
+                .load_file(path)?),
+            Self::Url(url) => Ok(nav_browser::Browser::new().reference(reference).load(url)?),
         }
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "nav-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Scripted browser shell: runs a page's scripts before nav-engine styles and renders it."
+
+[dependencies]
+nav-dom = { path = "../nav-dom" }
+nav-dom-js = { path = "../nav-dom-js" }
+nav-engine = { path = "../nav-engine" }
+nav-html = { path = "../nav-html" }
+nav-js = { path = "../nav-js" }
+nav-net = { path = "../nav-net" }
+
+[lints]
+workspace = true

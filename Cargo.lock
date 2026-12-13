@@ -1386,10 +1386,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nav-browser"
+version = "0.1.0"
+dependencies = [
+ "nav-dom",
+ "nav-dom-js",
+ "nav-engine",
+ "nav-html",
+ "nav-js",
+ "nav-net",
+]
+
+[[package]]
 name = "nav-cli"
 version = "0.1.0"
 dependencies = [
  "image",
+ "nav-browser",
  "nav-engine",
 ]
 
