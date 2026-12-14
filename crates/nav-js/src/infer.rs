@@ -105,6 +105,9 @@ fn initial_locals(script: &Script, key: &SpecKey) -> Vec<TypeSet> {
     if let Some(local) = function.this_local {
         locals[local] = TypeSet::ANY;
     }
+    if let Some(local) = function.arguments_local {
+        locals[local] = TypeSet::OBJECT;
+    }
     if let Some(local) = function.self_local
         && !function.captured[local]
     {

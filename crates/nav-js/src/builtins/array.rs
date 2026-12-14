@@ -119,6 +119,24 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         Builtin::ArrayFrom => return from(&mut cx),
         _ => {}
     }
+    // The methods that read `this` without calling back or changing it may
+    // work on an `arguments` object: on its values, which nothing else can
+    // see before they return.
+    if let JsValue::Object(object) = &cx.this
+        && heap::internal_kind(object) == Some(heap::Internal::Arguments)
+        && matches!(
+            builtin,
+            Builtin::ArraySlice
+                | Builtin::ArrayJoin
+                | Builtin::ArrayIndexOf
+                | Builtin::ArrayLastIndexOf
+                | Builtin::ArrayIncludes
+                | Builtin::ArrayAt
+                | Builtin::ArrayToString
+        )
+    {
+        cx.this = JsValue::Object(heap::new_array(heap::arguments_values(object)?)?);
+    }
     let holes_matter = !matches!(
         builtin,
         Builtin::ArrayPush

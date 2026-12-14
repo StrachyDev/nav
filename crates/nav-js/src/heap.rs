@@ -220,6 +220,8 @@ pub(crate) enum Internal {
     /// The wrapper of an object of the realm's host: its class and its
     /// identity, see `host.rs`.
     Host,
+    /// The `arguments` object of a call.
+    Arguments,
     /// An iterator object, walking what its kind says (see
     /// `builtins::iterator`).
     Iterator(IterSource),
@@ -245,6 +247,7 @@ impl Internal {
             Self::Promise => "Promise",
             Self::RegExp => "RegExp",
             Self::Host => "Object",
+            Self::Arguments => "Arguments",
             Self::Iterator(IterSource::Array) => "Array Iterator",
             Self::Iterator(IterSource::String) => "String Iterator",
             Self::Iterator(IterSource::Map) => "Map Iterator",
@@ -2883,6 +2886,78 @@ fn accessor_write(
         return Ok(Assigned::Done);
     }
     Ok(Assigned::Setter(set))
+}
+
+/// The `arguments` object of a call with `values`: indexed properties,
+/// `length` and, for a sloppy function, `callee`, as ordinary properties;
+/// it is not mapped to the parameters (see `resolve.rs`).
+pub(crate) fn new_arguments(
+    values: Vec<JsValue>,
+    callee: Option<JsValue>,
+) -> Result<ObjectRef, Error> {
+    // `Object.prototype`, the default of its class.
+    let object = allocate(JsObject {
+        class: Class::Internal(Internal::Arguments),
+        callable: None,
+        properties: Vec::new(),
+        elements: Vec::new(),
+        holey: false,
+        proto: JsValue::Undefined,
+        index: None,
+    })?;
+    let length = values.len();
+    for (index, value) in values.into_iter().enumerate() {
+        define_own(
+            &object,
+            &PropertyKey::Index(u32::try_from(index).unwrap_or(u32::MAX)),
+            Definition::Data {
+                value,
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            },
+        )?;
+    }
+    define_own(
+        &object,
+        &PropertyKey::from_name(Arc::from("length")),
+        Definition::Data {
+            value: JsValue::Number(length as f64),
+            enumerable: false,
+            writable: true,
+            configurable: true,
+        },
+    )?;
+    if let Some(callee) = callee {
+        define_own(
+            &object,
+            &PropertyKey::from_name(Arc::from("callee")),
+            Definition::Data {
+                value: callee,
+                enumerable: false,
+                writable: true,
+                configurable: true,
+            },
+        )?;
+    }
+    Ok(object)
+}
+
+/// The values of an `arguments` object, by index up to its `length`.
+pub(crate) fn arguments_values(object: &ObjectRef) -> Result<Vec<JsValue>, Error> {
+    let target = JsValue::Object(object.clone());
+    let length = match get(&target, &PropertyKey::from_name(Arc::from("length")))? {
+        JsValue::Number(number) if number >= 0.0 => number as usize,
+        _ => 0,
+    };
+    let mut values = Vec::with_capacity(length.min(1 << 16));
+    for index in 0..length {
+        values.push(get(
+            &target,
+            &PropertyKey::Index(u32::try_from(index).unwrap_or(u32::MAX)),
+        )?);
+    }
+    Ok(values)
 }
 
 /// The value a cell holds; `undefined` while it is in its dead zone.

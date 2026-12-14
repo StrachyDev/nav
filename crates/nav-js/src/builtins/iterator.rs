@@ -268,6 +268,11 @@ pub(crate) fn classify(value: &JsValue) -> Result<Option<Iterable>, Error> {
             return Ok(Some(Iterable::Keyed(object.clone(), kind)));
         }
         Some(Internal::Iterator(_)) => return Ok(Some(Iterable::Iterator(object.clone()))),
+        // Its values, as they are when the iteration starts.
+        Some(Internal::Arguments) => {
+            let values = heap::arguments_values(object)?;
+            return Ok(Some(Iterable::Array(heap::new_array(values)?)));
+        }
         _ => {}
     }
     // Prototypes whose iterator is found but rejects them.

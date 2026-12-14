@@ -152,6 +152,10 @@ pub(crate) struct Function {
     pub(crate) new_target_local: Option<LocalId>,
     /// `async function`: a call gives a promise, and the body may wait.
     pub(crate) is_async: bool,
+    /// Whether its body, or an arrow function in it, names `arguments`.
+    pub(crate) uses_arguments: bool,
+    /// The slot of its `arguments` object, which a call fills.
+    pub(crate) arguments_local: Option<LocalId>,
     /// `length`, when parameters with defaults or the rest one make it
     /// shorter than the parameters.
     pub(crate) length: Option<usize>,

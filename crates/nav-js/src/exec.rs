@@ -1054,6 +1054,18 @@ impl<'a> Machine<'a> {
         let Some(spec) = specs.get(id) else {
             return Err(internal("a call names a missing specialisation"));
         };
+        // Every argument, before the parameters take theirs.
+        let arguments = match spec.arguments_local {
+            Some((_, sloppy)) => Some(heap::new_arguments(
+                args.clone(),
+                if sloppy {
+                    callee.clone().map(JsValue::Function)
+                } else {
+                    None
+                },
+            )?),
+            None => None,
+        };
         if spec.rest {
             let fixed = spec.params.len().saturating_sub(1);
             let extra = if args.len() > fixed {
@@ -1100,6 +1112,9 @@ impl<'a> Machine<'a> {
         }
         if let (Some(local), Some(callee)) = (spec.self_local, &callee) {
             frame.locals[local] = JsValue::Function(callee.clone());
+        }
+        if let (Some((local, _)), Some(arguments)) = (spec.arguments_local, arguments) {
+            frame.locals[local] = JsValue::Object(arguments);
         }
         for &local in &spec.boxed {
             let value = std::mem::replace(&mut frame.locals[local], JsValue::Undefined);

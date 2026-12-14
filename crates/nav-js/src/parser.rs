@@ -272,6 +272,8 @@ struct Context {
     in_async: bool,
     /// The function is async: its body, once its parameters are parsed.
     async_function: bool,
+    /// The function, or an arrow function in it, names `arguments`.
+    uses_arguments: bool,
 }
 
 impl Context {
@@ -286,6 +288,7 @@ impl Context {
             temps: Vec::new(),
             in_async: false,
             async_function: false,
+            uses_arguments: false,
         }
     }
 }
@@ -732,6 +735,8 @@ fn new_function(
         new_target_local: None,
         length: None,
         is_async: false,
+        uses_arguments: false,
+        arguments_local: None,
     }
 }
 
@@ -882,6 +887,18 @@ impl Parser<'_> {
 
     fn binding_name(&mut self) -> Result<(Arc<str>, usize), Error> {
         let (name, offset) = self.identifier()?;
+        // Outside strict mode, `arguments` may be declared, and then names
+        // that variable.
+        if &*name == "arguments" {
+            if self.context.strict {
+                return Err(self.error_at(
+                    ErrorKind::Syntax,
+                    "Unexpected eval or arguments in strict mode",
+                    offset,
+                ));
+            }
+            return Ok((name, offset));
+        }
         if PROTECTED.contains(&&*name) {
             return Err(self.error_at(
                 ErrorKind::Unsupported,
@@ -947,6 +964,8 @@ impl Parser<'_> {
             new_target_local: None,
             length: None,
             is_async: false,
+            uses_arguments: false,
+            arguments_local: None,
         });
         let functions = self
             .functions
@@ -1036,11 +1055,13 @@ impl Parser<'_> {
                 Ok((parameters, body, strict))
             });
         let temps = std::mem::take(&mut self.context.temps);
+        let uses_arguments = self.context.uses_arguments;
         self.context = outer;
         let (mut parameters, body, strict) = result?;
         let body = self.function_body_with(&mut parameters, body, temps)?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
         let mut function = new_function(name, kind, parameters.names, body, strict, source);
+        function.uses_arguments = uses_arguments;
         function.rest = parameters.rest;
         function.length = parameters.length;
         function.is_async = is_async;
@@ -2826,7 +2847,10 @@ impl Parser<'_> {
             Ok((body, strict))
         });
         temps.append(&mut self.context.temps);
+        // An arrow function's `arguments` is its enclosing function's.
+        let uses_arguments = self.context.uses_arguments;
         self.context = outer;
+        self.context.uses_arguments |= uses_arguments;
         let (body, strict) = result?;
         let body = self.function_body_with(&mut parameters, body, temps)?;
         let source = Arc::from(&self.source[start..self.previous_end()]);
@@ -4791,6 +4815,9 @@ impl Parser<'_> {
                 _ => {
                     if self.punct_at(self.pos + 1) == Some("=>") {
                         return Err(self.syntax("Malformed arrow function parameter list"));
+                    }
+                    if &*word == "arguments" {
+                        self.context.uses_arguments = true;
                     }
                     self.advance();
                     Ok(self.identifier_expression(&word, offset))

@@ -53,6 +53,9 @@ pub(crate) struct Spec {
     pub(crate) boxed: Vec<usize>,
     /// Whether the last parameter receives the extra arguments as an array.
     pub(crate) rest: bool,
+    /// The slot of the `arguments` object a call makes, and whether it has
+    /// `callee` (a sloppy function).
+    pub(crate) arguments_local: Option<(usize, bool)>,
     /// A derived constructor: called with `new.target` as `this`, which it
     /// puts in `new_target_local`, while its `this` waits for `super()`.
     pub(crate) derived: bool,
@@ -1141,6 +1144,7 @@ pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, E
             let boxed = (0..function.params)
                 .chain(function.this_local)
                 .chain(function.self_local)
+                .chain(function.arguments_local)
                 .filter(|local| function.captured[*local])
                 .collect();
             Ok(Spec {
@@ -1152,6 +1156,9 @@ pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, E
                 self_local: function.self_local,
                 boxed,
                 rest: function.rest,
+                arguments_local: function
+                    .arguments_local
+                    .map(|local| (local, !function.strict)),
                 derived: function.kind == FunctionKind::DerivedConstructor,
                 new_target_local: function.new_target_local,
                 is_async: function.is_async,

@@ -41,8 +41,12 @@ pub(crate) fn resolve(script: &mut Script, source: &str) -> Result<(), Error> {
         stack: Vec::new(),
         open: false,
         realm: Vec::new(),
+        mapped: Vec::new(),
+        assigned_params: Vec::new(),
+        assigning: false,
     };
-    resolver.function(SCRIPT)
+    resolver.function(SCRIPT)?;
+    resolver.check_mapped()
 }
 
 /// Resolves a script of a realm, whose other scripts may read and write
@@ -57,8 +61,12 @@ pub(crate) fn resolve_open(script: &mut Script, source: &str) -> Result<(), Erro
         stack: Vec::new(),
         open: true,
         realm: Vec::new(),
+        mapped: Vec::new(),
+        assigned_params: Vec::new(),
+        assigning: false,
     };
     resolver.function(SCRIPT)?;
+    resolver.check_mapped()?;
     let realm = std::mem::take(&mut resolver.realm);
     for declaration in &realm {
         script.functions[SCRIPT].captured[declaration.local] = true;
@@ -184,6 +192,13 @@ struct Resolver<'a> {
     open: bool,
     /// The declarations of the outermost scope, in a realm.
     realm: Vec<RealmDeclaration>,
+    /// The sloppy functions with plain parameters whose `arguments` is
+    /// read, where they read it: see [`Resolver::arguments`].
+    mapped: Vec<(FuncId, usize)>,
+    /// The functions that assign one of their parameters.
+    assigned_params: Vec<FuncId>,
+    /// Whether the name being looked up is being assigned.
+    assigning: bool,
 }
 
 impl Resolver<'_> {
@@ -1039,6 +1054,7 @@ impl Resolver<'_> {
                 // and specialised for its argument types.
                 if let Expr::FunctionRef(func) = **callee
                     && !self.function_mut(func)?.rest
+                    && !self.function_mut(func)?.uses_arguments
                 {
                     *expr = Expr::Call {
                         callee: func,
@@ -1076,13 +1092,19 @@ impl Resolver<'_> {
                 }
                 Ok(())
             }
-            Expr::Member { object, key } | Expr::UpdateMember { object, key, .. } => {
+            Expr::Member { object, key } => {
+                self.expr(object)?;
+                self.key(key)
+            }
+            Expr::UpdateMember { object, key, .. } => {
+                self.note_arguments_write(object)?;
                 self.expr(object)?;
                 self.key(key)
             }
             Expr::AssignMember {
                 object, key, value, ..
             } => {
+                self.note_arguments_write(object)?;
                 self.expr(object)?;
                 self.key(key)?;
                 self.expr(value)
@@ -1099,7 +1121,10 @@ impl Resolver<'_> {
 
     /// Resolves the target of an assignment or of `++` and `--`.
     fn assignable(&mut self, name: &str, offset: usize) -> Result<Assignable, Error> {
-        match self.lookup(name, offset)? {
+        self.assigning = true;
+        let found = self.lookup(name, offset);
+        self.assigning = false;
+        match found? {
             (Found::Var(var), false) => Ok(Assignable::Var(var)),
             (Found::Var(_), true) => Ok(Assignable::Constant),
             (Found::Uninitialized, _) => Ok(Assignable::Uninitialized),
@@ -1148,6 +1173,13 @@ impl Resolver<'_> {
                 continue;
             };
             let owner = frame.func;
+            if self.assigning
+                && let Target::Local(local) = target
+                && local < self.functions[owner].params
+                && !self.assigned_params.contains(&owner)
+            {
+                self.assigned_params.push(owner);
+            }
             let local = match target {
                 Target::TopFunction(func) => return Ok((Found::Function(func), true)),
                 Target::Local(local) => local,
@@ -1164,6 +1196,11 @@ impl Resolver<'_> {
             }
             let var = self.thread_capture(depth, local, name)?;
             return Ok((Found::Var(var), constant));
+        }
+        if name == "arguments"
+            && let Some(found) = self.arguments(offset)?
+        {
+            return Ok(found);
         }
         if let Some(global) = Global::from_name(name)
             && (self.open || !global.realm_only())
@@ -1257,6 +1294,90 @@ impl Resolver<'_> {
         }
         for func in [class.fields, class.static_fields].into_iter().flatten() {
             self.function(func)?;
+        }
+        Ok(())
+    }
+
+    /// `arguments` that nothing declares: the object of the nearest
+    /// function that is not an arrow, made by its call. A sloppy function
+    /// whose parameters are plain names maps them to its `arguments`:
+    /// assigning one changes the other, which the engine does not do, so
+    /// such a function may not assign its parameters or `arguments`.
+    fn arguments(&mut self, offset: usize) -> Result<Option<(Found, bool)>, Error> {
+        let mut depth = self.stack.len() - 1;
+        while depth > 0 && self.stack[depth].arrow {
+            depth -= 1;
+        }
+        let func = self.stack[depth].func;
+        if func == SCRIPT {
+            return Ok(None);
+        }
+        let function = self.function_mut(func)?;
+        if function.kind.is_class()
+            || function.home.is_some() && function.kind == FunctionKind::Arrow
+        {
+            return Ok(None);
+        }
+        let mapped = !function.strict
+            && !function.rest
+            && function.length.is_none()
+            && function.params > 0
+            && function
+                .param_names
+                .iter()
+                .all(|(name, _)| !name.starts_with('%'));
+        if function.arguments_local.is_none() {
+            let local = self.new_local(func, Arc::from("arguments"))?;
+            self.function_mut(func)?.arguments_local = Some(local);
+            let scopes = &mut self.stack[depth].scopes;
+            let scope = scopes.get_mut(1).or(None);
+            let binding = Binding {
+                name: Arc::from("arguments"),
+                target: Target::Local(local),
+                constant: false,
+                initialized: true,
+            };
+            match scope {
+                Some(scope) => scope.bindings.push(binding),
+                None => scopes[0].bindings.push(binding),
+            }
+        }
+        if mapped {
+            self.mapped.push((func, offset));
+        }
+        let found = self.lookup("arguments", offset)?;
+        Ok(Some(found))
+    }
+
+    /// Notes a write into `arguments`, before its name is resolved: it
+    /// belongs to the nearest function that is not an arrow.
+    fn note_arguments_write(&mut self, object: &Expr) -> Result<(), Error> {
+        if let Expr::Name(ident) = object
+            && &*ident.name == "arguments"
+        {
+            let mut depth = self.stack.len() - 1;
+            while depth > 0 && self.stack[depth].arrow {
+                depth -= 1;
+            }
+            let func = self.stack[depth].func;
+            if !self.assigned_params.contains(&func) {
+                self.assigned_params.push(func);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses mapped `arguments` whose mapping would show: a function that
+    /// assigns a parameter, or writes into its `arguments`.
+    fn check_mapped(&self) -> Result<(), Error> {
+        for &(func, offset) in &self.mapped {
+            if self.assigned_params.contains(&func) {
+                return Err(self.error(
+                    ErrorKind::Unsupported,
+                    "`arguments` of a sloppy function that assigns its parameters, or writes into `arguments`, is not supported yet",
+                    offset,
+                ));
+            }
         }
         Ok(())
     }

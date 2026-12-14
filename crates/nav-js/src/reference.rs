@@ -1504,6 +1504,18 @@ impl Machine<'_> {
             return Err(internal("a call to a missing function"));
         };
         let mut args = args;
+        // Every argument, before the parameters take theirs.
+        let arguments = match function.arguments_local {
+            Some(_) => Some(heap::new_arguments(
+                args.clone(),
+                if function.strict {
+                    None
+                } else {
+                    closure.clone().map(JsValue::Function)
+                },
+            )?),
+            None => None,
+        };
         if function.rest {
             let fixed = function.params.saturating_sub(1);
             let extra = if args.len() > fixed {
@@ -1543,9 +1555,13 @@ impl Machine<'_> {
         if let (Some(local), Some(closure)) = (function.self_local, &closure) {
             frame.locals[local] = JsValue::Function(closure.clone());
         }
+        if let (Some(local), Some(arguments)) = (function.arguments_local, arguments) {
+            frame.locals[local] = JsValue::Object(arguments);
+        }
         for local in (0..function.params)
             .chain(function.this_local)
             .chain(function.self_local)
+            .chain(function.arguments_local)
         {
             if function.captured[local] {
                 let value = std::mem::replace(&mut frame.locals[local], JsValue::Undefined);

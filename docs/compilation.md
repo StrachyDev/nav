@@ -2372,6 +2372,27 @@ obstacle différent (`arguments`, `Object.defineProperties`, `Symbol`,
 `Image`, `performance`, `fetch`, `clientWidth`…), qui fixent les étapes
 suivantes.
 
+### M6x — `arguments` (étape 4, reprise pour YouTube)
+
+L'objet `arguments` d'une fonction qui n'est pas fléchée (une fonction
+fléchée voit celui de la fonction qui l'entoure) : propriétés indexées,
+`length` et, hors du mode strict, `callee`, faits à l'appel avec tous les
+arguments reçus ; `[object Arguments]` ; itérable comme un tableau. Une
+fonction qui le nomme n'est plus appelée directement, pour garder les
+arguments en trop. `Array.prototype.slice`, `join`, `indexOf`,
+`lastIndexOf`, `includes`, `at` et `toString` s'appliquent à un objet
+`arguments` (l'idiome `Array.prototype.slice.call(arguments)`) ; déclarer
+`arguments` est permis hors du mode strict.
+
+Refusé : dans une fonction non stricte aux paramètres simples, `arguments`
+est lié aux paramètres (changer l'un change l'autre) ; une telle fonction
+qui affecte un paramètre ou écrit dans `arguments` est refusée. `callee`
+en mode strict (un accesseur qui lève) n'est pas fourni, ni les méthodes de
+tableau qui rappellent du code sur un `arguments`.
+
+Vérification : 37 cas calculés par Node.js (`tests/data/gen-arguments.js`)
+dans les trois exécutions, et les refus du lien aux paramètres.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2430,7 +2451,8 @@ suivantes.
 | 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
 | 2026-12-12 | `a5de4b2` | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
 | 2026-12-14 | `405e36d` | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
-| 2026-12-14 | — | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
+| 2026-12-14 | `646eff0` | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
+| 2026-12-14 | — | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 
