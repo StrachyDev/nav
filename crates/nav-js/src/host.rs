@@ -160,6 +160,13 @@ impl HostContext<'_> {
         self.host_value(result)
     }
 
+    /// The realm's clock: milliseconds since the realm started. It is
+    /// virtual: it moves when the embedder advances it, not while scripts
+    /// run.
+    pub fn now(&self) -> f64 {
+        crate::realm::now()
+    }
+
     /// Whether `handle` is a function.
     pub fn is_function(&self, handle: Handle) -> bool {
         matches!(handle_value(handle), Ok(JsValue::Function(_)))

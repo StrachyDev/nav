@@ -286,6 +286,8 @@ fn the_window_is_the_global_object() {
             "window.addEventListener('click', (e) => console.log('window', e.eventPhase, e.currentTarget === window, e.target.id)); document.getElementById('b').click();",
         );
         assert_eq!(output, ["window 3 true b"]);
+        assert_eq!(run("[typeof performance.now(), performance.now() >= 0, window.performance === performance].join()").0, "\"number,true,true\"");
+        assert!(run("performance.mark('x')").0.starts_with("!! "), "refused");
         assert!(run("window.location").0.starts_with("!! "), "refused");
         assert!(run("fetch").0.starts_with("!! "), "refused");
         page.close().expect("the page closes");

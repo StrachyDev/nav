@@ -111,6 +111,11 @@ fn schedule(
     });
 }
 
+/// The realm's clock: milliseconds since it started.
+pub(crate) fn now() -> f64 {
+    CLOCK.with(|clock| clock.borrow().now)
+}
+
 /// `setTimeout` or `setInterval`: the new timer's id.
 pub(crate) fn add_timer(
     callback: JsValue,

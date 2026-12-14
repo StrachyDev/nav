@@ -30,6 +30,7 @@ const DOCUMENT_TYPE: u32 = 8;
 const EVENT: u32 = 9;
 const MOUSE_EVENT: u32 = 10;
 const WINDOW: u32 = 11;
+const PERFORMANCE: u32 = 12;
 
 /// The window, the realm's global object.
 const THE_WINDOW: HostObject = HostObject {
@@ -1137,6 +1138,7 @@ impl Host for Dom {
                     ("frames", false),
                     ("parent", false),
                     ("top", false),
+                    ("performance", false),
                 ],
                 unprovided: vec![
                     "location",
@@ -1156,7 +1158,6 @@ impl Host for Dom {
                     "screen",
                     "screenX",
                     "screenY",
-                    "performance",
                     "matchMedia",
                     "getComputedStyle",
                     "requestAnimationFrame",
@@ -1210,6 +1211,30 @@ impl Host for Dom {
                 ],
                 transient: false,
             },
+            HostClass {
+                name: "Performance",
+                parent: Some(EVENT_TARGET),
+                methods: vec![("now", 0)],
+                accessors: vec![],
+                unprovided: vec![
+                    "timeOrigin",
+                    "timing",
+                    "navigation",
+                    "memory",
+                    "eventCounts",
+                    "mark",
+                    "measure",
+                    "clearMarks",
+                    "clearMeasures",
+                    "clearResourceTimings",
+                    "getEntries",
+                    "getEntriesByName",
+                    "getEntriesByType",
+                    "setResourceTimingBufferSize",
+                    "toJSON",
+                ],
+                transient: false,
+            },
         ]
     }
 
@@ -1235,6 +1260,15 @@ impl Host for Dom {
         if member.class == EVENT {
             return self.event_member(member, this.id);
         }
+        if member.class == PERFORMANCE {
+            return match member.name {
+                // The realm's clock, which is virtual.
+                "now" => Ok(HostValue::Number(cx.now())),
+                name => Err(unsupported(format!(
+                    "`{name}` of `Performance` is not supported yet"
+                ))),
+            };
+        }
         if this.class == WINDOW {
             return match (member.name, member.access) {
                 ("addEventListener" | "removeEventListener", Access::Call) => {
@@ -1247,6 +1281,10 @@ impl Host for Dom {
                 ("window" | "self" | "frames" | "parent" | "top", Access::Get) => {
                     Ok(HostValue::Object(THE_WINDOW))
                 }
+                ("performance", Access::Get) => Ok(HostValue::Object(HostObject {
+                    class: PERFORMANCE,
+                    id: 0,
+                })),
                 (name, _) => Err(unsupported(format!(
                     "`{name}` of the window is not supported yet"
                 ))),
