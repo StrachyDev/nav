@@ -223,6 +223,122 @@ pub fn workloads() -> Vec<Workload> {
              m.forEach((v, k) => { s.add(v % 100); });\n\
              total + m.size + s.size;",
         ),
+        // The next five look like the code of a large page: records with
+        // many fields, markup built as text, callbacks, array methods and
+        // classes.
+        (
+            "records",
+            "function makeItem(i) {\n\
+               return { id: i, title: \"video \" + i, views: i * 13 % 1000, likes: i % 97, duration: 60 + i % 600,\n\
+                        channel: { name: \"ch\" + (i % 50), subscribers: i * 7 % 10000, verified: i % 3 === 0 },\n\
+                        watched: false, rank: 0, score: 0 };\n\
+             }\n\
+             const items = [];\n\
+             for (let i = 0; i < 3000; i++) items.push(makeItem(i));\n\
+             let total = 0;\n\
+             for (let round = 0; round < 10; round++) {\n\
+               for (let i = 0; i < items.length; i++) {\n\
+                 const it = items[i];\n\
+                 it.score = it.views * 2 + it.likes * 5 - it.duration / 10;\n\
+                 if (it.channel.verified) it.score += it.channel.subscribers / 100;\n\
+                 it.rank = it.rank + 1;\n\
+                 if (it.score > 500) it.watched = true;\n\
+                 total += it.score + it.rank;\n\
+               }\n\
+             }\n\
+             total;",
+        ),
+        (
+            "markup",
+            "let html = \"\";\n\
+             const parts = [];\n\
+             for (let i = 0; i < 4000; i++) {\n\
+               const name = \"item-\" + i;\n\
+               const cls = i % 2 === 0 ? \"even\" : \"odd\";\n\
+               parts.push(`<li class=\"${cls}\" data-id=\"${i}\">${name.toUpperCase()}</li>`);\n\
+               if (i % 100 === 0) html += parts.length;\n\
+             }\n\
+             const out = parts.join(\"\\n\");\n\
+             let count = 0;\n\
+             for (let i = 0; i < 2000; i++) {\n\
+               const s = \"Key\" + i + \"=\" + (i * 3);\n\
+               const k = s.slice(0, s.indexOf(\"=\"));\n\
+               if (k.toLowerCase().startsWith(\"key1\")) count++;\n\
+               count += s.split(\"=\").length;\n\
+             }\n\
+             out.length + count + html.length;",
+        ),
+        (
+            "emitter",
+            "function createEmitter() {\n\
+               const handlers = {};\n\
+               return {\n\
+                 on(name, fn) { (handlers[name] || (handlers[name] = [])).push(fn); },\n\
+                 emit(name, value) {\n\
+                   const list = handlers[name];\n\
+                   if (!list) return 0;\n\
+                   let n = 0;\n\
+                   for (let i = 0; i < list.length; i++) n += list[i](value);\n\
+                   return n;\n\
+                 },\n\
+               };\n\
+             }\n\
+             const emitter = createEmitter();\n\
+             let state = 0;\n\
+             for (let k = 0; k < 5; k++) {\n\
+               emitter.on(\"tick\", (v) => { state += v * k; return 1; });\n\
+               emitter.on(\"tock\", function (v) { return v + k; });\n\
+             }\n\
+             const memo = (fn) => { let last = -1, value; return (x) => (x === last ? value : (last = x, value = fn(x))); };\n\
+             const sq = memo((x) => x * x);\n\
+             let total = 0;\n\
+             for (let i = 0; i < 20000; i++) {\n\
+               total += emitter.emit(\"tick\", i % 10) + emitter.emit(\"tock\", i) + sq(i >> 2);\n\
+             }\n\
+             total + state;",
+        ),
+        (
+            "array-methods",
+            "const rows = [];\n\
+             for (let i = 0; i < 5000; i++) rows.push({ id: i, group: i % 17, value: (i * 7919) % 1000, tags: [\"a\", \"b\"] });\n\
+             let total = 0;\n\
+             for (let round = 0; round < 5; round++) {\n\
+               const big = rows.filter((r) => r.value > 500);\n\
+               const ids = big.map((r) => r.id * 2);\n\
+               total += ids.reduce((a, b) => a + b, 0);\n\
+               const g = rows.find((r) => r.group === 16 && r.value > 900);\n\
+               total += g ? g.id : 0;\n\
+               rows.forEach((r) => { r.value = (r.value + 1) % 1000; });\n\
+               total += rows.some((r) => r.value === 999) ? 1 : 0;\n\
+               total += rows.findIndex((r) => r.id === 4000);\n\
+               const sorted = big.slice(0, 500).sort((a, b) => a.value - b.value);\n\
+               total += sorted[0].value + sorted.length;\n\
+             }\n\
+             total;",
+        ),
+        (
+            "classes",
+            "class Vec {\n\
+               constructor(x, y) { this.x = x; this.y = y; }\n\
+               add(o) { return new Vec(this.x + o.x, this.y + o.y); }\n\
+               dot(o) { return this.x * o.x + this.y * o.y; }\n\
+               get length() { return Math.sqrt(this.dot(this)); }\n\
+             }\n\
+             class Particle {\n\
+               constructor(i) { this.pos = new Vec(i, i * 2); this.vel = new Vec(1, -1); this.alive = true; this.age = 0; }\n\
+               step() { this.pos = this.pos.add(this.vel); this.age++; if (this.age > 50) this.alive = false; }\n\
+             }\n\
+             const ps = [];\n\
+             for (let i = 0; i < 500; i++) ps.push(new Particle(i));\n\
+             let total = 0;\n\
+             for (let t = 0; t < 60; t++) {\n\
+               for (let i = 0; i < ps.length; i++) {\n\
+                 const p = ps[i];\n\
+                 if (p.alive) { p.step(); total += p.pos.length; }\n\
+               }\n\
+             }\n\
+             Math.round(total);",
+        ),
     ]
     .into_iter()
     .map(|(name, source)| Workload {

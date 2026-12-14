@@ -348,7 +348,12 @@ fn builtin_benchmark_workloads_compile() {
         let program =
             compile(&workload.source).unwrap_or_else(|error| panic!("{}: {error}", workload.name));
         // One per function at most, the closures' generic versions included.
-        assert!(program.stats().specializations <= 6, "{}", workload.name);
+        let stats = program.stats();
+        assert!(
+            stats.specializations <= stats.functions.max(6),
+            "{}",
+            workload.name
+        );
     }
 }
 
