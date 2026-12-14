@@ -82,9 +82,13 @@ fn define_checked(
     key: &PropertyKey,
     definition: heap::Definition,
 ) -> Result<(), Error> {
-    if heap::is_array(target) || matches!(target, JsValue::Function(_)) {
+    // A function's `length`, `name` and `prototype` are special; its other
+    // properties are ordinary ones.
+    let special_function_key = matches!(target, JsValue::Function(_))
+        && matches!(key, PropertyKey::Name(name) if matches!(&**name, "length" | "name" | "prototype"));
+    if heap::is_array(target) || special_function_key {
         return Err(unsupported(
-            "`Object.defineProperty` on an array or a function is not supported yet",
+            "`Object.defineProperty` on an array, or on the `length`, `name` or `prototype` of a function, is not supported yet",
         ));
     }
     if heap::has_own(object, key)? {
