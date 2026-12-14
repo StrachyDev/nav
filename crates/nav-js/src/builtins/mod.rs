@@ -324,6 +324,9 @@ builtins! {
     SetInterval => "setInterval", 1, timer;
     ClearTimeout => "clearTimeout", 0, timer;
     ClearInterval => "clearInterval", 0, timer;
+    // Hidden: the accessor of a global the engine does not provide, on the
+    // global object of a realm, with the name as its state.
+    RefusedGlobal => "", 0, timer;
     ArrayIteratorNext => "next", 0, iterator;
     StringIteratorNext => "next", 0, iterator;
     MapIteratorNext => "next", 0, iterator;

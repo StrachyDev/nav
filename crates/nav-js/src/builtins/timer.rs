@@ -20,6 +20,12 @@ fn long(cx: &mut Args<'_>, index: usize) -> Result<i32, Error> {
 
 pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
     match builtin {
+        Builtin::RefusedGlobal => {
+            let name = value::to_js_string(&cx.this)?;
+            Err(unsupported(format!(
+                "the global `{name}` is not supported yet"
+            )))
+        }
         Builtin::SetTimeout | Builtin::SetInterval => {
             let handler = cx.arg(0);
             if !matches!(handler, JsValue::Function(_)) {

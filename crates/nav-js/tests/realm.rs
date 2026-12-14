@@ -134,3 +134,22 @@ fn realms_match_javascript() {
     );
     assert!(count >= 60, "only {count} cases");
 }
+
+/// A global of the standard the engine lacks is refused on the global
+/// object too, rather than read as `undefined`.
+#[test]
+fn missing_globals_are_refused_as_properties() {
+    let mut realm = Realm::new(Limits::default()).expect("a realm");
+    for script in [
+        "globalThis.Date",
+        "globalThis.Symbol = 1",
+        "typeof globalThis.WeakMap",
+    ] {
+        let (result, _) = realm.run_script(script);
+        let error = result.expect_err(script);
+        assert_eq!(error.kind(), nav_js::ErrorKind::Unsupported, "{script}");
+    }
+    let (result, _) = realm.run_script("'Proxy' in globalThis");
+    assert_eq!(result.expect("answers").to_string(), "true");
+    realm.close().expect("the realm closes");
+}

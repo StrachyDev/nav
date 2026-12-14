@@ -242,7 +242,52 @@ fn global_has(name: &str) -> Result<Option<ObjectRef>, Error> {
 /// Globals of Node.js that browsers, and Node.js's `vm` contexts, lack:
 /// in a realm they are simply not defined.
 const NODE_ONLY: &[&str] = &[
-    "global", "process", "require", "module", "exports", "Buffer",
+    "global",
+    "process",
+    "require",
+    "module",
+    "exports",
+    "Buffer",
+    "define",
+    "arguments",
+];
+
+/// The globals of the ECMAScript standard the engine does not provide yet:
+/// every global object has them, Node.js's `vm` contexts included.
+const STANDARD_MISSING: &[&str] = &[
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "DataView",
+    "Date",
+    "FinalizationRegistry",
+    "Float32Array",
+    "Float64Array",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Intl",
+    "Proxy",
+    "Reflect",
+    "SharedArrayBuffer",
+    "Symbol",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
+    "escape",
+    "eval",
+    "unescape",
+    "Iterator",
 ];
 
 /// Whether a missing `name` is refused rather than not defined.
@@ -373,6 +418,7 @@ const ENGINE_GLOBALS: &[&str] = &[
 /// Makes the global object: the host's, or a plain object, with the
 /// engine's globals and `globalThis` as properties, not enumerable.
 fn make_global(host_global: Option<ObjectRef>) -> Result<(), Error> {
+    let browser = host_global.is_some();
     let global = match host_global {
         Some(global) => global,
         None => heap::new_object(Vec::new())?,
@@ -401,6 +447,38 @@ fn make_global(host_global: Option<ObjectRef>) -> Result<(), Error> {
             configurable: true,
         },
     )?;
+    // The globals the engine lacks are accessors that refuse, rather than
+    // properties that read `undefined`: the standard's always, and in a
+    // window those of browsers its class does not declare.
+    let missing: Vec<&str> = if browser {
+        crate::parser::UNSUPPORTED_GLOBALS
+            .iter()
+            .copied()
+            .filter(|name| !NODE_ONLY.contains(name))
+            .collect()
+    } else {
+        STANDARD_MISSING.to_vec()
+    };
+    for name in missing {
+        if heap::has_in(&JsValue::string(name), &JsValue::Object(global.clone()))? {
+            continue;
+        }
+        let refuse = crate::builtins::promise::hidden_function(
+            crate::builtins::Builtin::RefusedGlobal,
+            JsValue::string(name),
+            0,
+        )?;
+        heap::define_own(
+            &global,
+            &global_key(name),
+            heap::Definition::Accessor {
+                get: Some(refuse.clone()),
+                set: Some(refuse),
+                enumerable: false,
+                configurable: true,
+            },
+        )?;
+    }
     GLOBAL.with(|slot| *slot.borrow_mut() = Some(global));
     Ok(())
 }
