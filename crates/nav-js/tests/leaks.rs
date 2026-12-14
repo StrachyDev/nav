@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use nav_js::{Limits, compile, evaluate, live_objects};
+use nav_js::{Limits, compile, evaluate, live_objects, open_cursors};
 
 /// The count of live objects is global: the tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
@@ -322,8 +322,8 @@ fn maps_and_sets_free_their_entries() {
             "let m = new Map([[0, 0]]); m.set('m', m); let i = 0; m.forEach((v, k) => { m.delete(k); m.set(++i, m); });",
             false,
         ),
-        // A cycle, then a refused iterator.
-        ("let s = new Set(); s.add(s); s.values();", false),
+        // A cycle, then a refusal.
+        ("let s = new Set(); s.add(s); console.log('%s', s);", false),
         // Cycles, then the step limit while copying sets.
         (
             "let s = new Set(); s.add(s); let big = new Set([s]); for (let i = 0; i < 20; i++) big.add(i); while (true) { new Set(big).add(s); }",
@@ -552,4 +552,129 @@ fn pending_timers_are_freed_with_their_realm() {
         realm.close().expect("the realm closes");
         assert_eq!(live_objects(), 0, "reference: {reference}");
     }
+}
+
+/// Iterators and their maps are freed, and every iteration of a map or a
+/// set gives its cursor back: at its end, when a loop leaves it, when its
+/// iterator dies unfinished (by reference counting or in a cycle), when an
+/// async function waiting inside a loop is abandoned, and when the run
+/// fails. A map that dies does not give its cursors back to the count, so
+/// a cursor left registered in a map shows here even once the map is gone.
+#[test]
+fn iterators_free_and_give_back_their_cursors() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 2_000_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // An iterator in a cycle with its map.
+        (
+            "let m = new Map([[1, 1]]); let it = m.keys(); m.set('it', it); it.self = it; m.size;",
+            true,
+        ),
+        // Iterators of every kind holding what they walk, in cycles.
+        (
+            "let s = new Set(); let e = s.entries(); s.add(e); s.add(s.values()); let a = [1]; let ai = a.entries(); a.push(ai); let r = 'aaa'.matchAll(new RegExp('a', 'g')); r.r = r; r.next(); s.size + a.length;",
+            true,
+        ),
+        // Iterators abandoned mid-iteration, alone or in cycles.
+        (
+            "let m = new Map(); for (let i = 0; i < 50; i++) m.set(i, i); for (let i = 0; i < 300; i++) { let it = m.keys(); it.next(); if (i % 2) it.self = {it}; } m.size;",
+            true,
+        ),
+        // Abandoned iterators while entries go and the map compacts.
+        (
+            "let s = new Set(); for (let i = 0; i < 100; i++) s.add(i); let keep = []; for (let i = 0; i < 100; i++) { let it = s.values(); it.next(); keep[i % 3] = it; s.delete(i); s.add(i + 100); } s.size;",
+            true,
+        ),
+        // Loops left by `break`, `return` and exceptions.
+        (
+            "let s = new Set([1, 2, 3]); function f() { for (const x of s) return x; } let n = 0; for (let i = 0; i < 100; i++) { for (const x of s) break; n += f(); try { for (const x of s.values()) throw x; } catch (e) { n += e; } } n;",
+            true,
+        ),
+        // A loop over an iterator object, left early: the iterator keeps
+        // its place and its cursor until it dies.
+        (
+            "let m = new Map([[1, 1], [2, 2]]); let it = m.keys(); for (const k of it) break; let after = it.next().value; it = null; after;",
+            true,
+        ),
+        // Destructuring that steps, takes or spreads.
+        (
+            "let s = new Set([1, 2, 3]); let n = 0; for (let i = 0; i < 100; i++) { const [a = 0, b] = s; const [c] = s.values(); const [d, ...e] = s.keys(); n += a + b + c + d + e.length + [...s.entries()].length; } n;",
+            true,
+        ),
+        // Async functions waiting inside a loop over a map, abandoned.
+        (
+            "let m = new Map([[1, 1], [2, 2]]); async function f() { for (const x of m) { await new Promise(() => {}); } } for (let i = 0; i < 100; i++) f(); m.size;",
+            true,
+        ),
+        // The same over iterator objects, in a cycle with their promise.
+        (
+            "let m = new Map([[1, 1]]); async function f(it) { const p = new Promise(() => {}); it.p = p; for (const x of it) { await p; } } for (let i = 0; i < 100; i++) f(m.entries()); m.size;",
+            true,
+        ),
+        // A waiting loop kept until the end of the run.
+        (
+            "let keep = []; let s = new Set([1, 2]); async function f() { const p = new Promise(() => {}); keep.push(p); for (const x of s) { await p; } } f(); keep.self = keep; 1;",
+            true,
+        ),
+        // Failed runs: an exception, the step limit and a refusal, inside
+        // loops and with iterators in cycles.
+        (
+            "let m = new Map([[1, 1]]); let it = m.entries(); it.next(); m.set('it', it); null.x;",
+            false,
+        ),
+        (
+            "let s = new Set([1, 2]); s.add(s.values()); for (const x of s) { while (true) {} }",
+            false,
+        ),
+        (
+            "let m = new Map([[1, 1]]); for (const [k] of m) { let it = m.keys(); it.it = it; it.next = 1; }",
+            false,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        assert_eq!(open_cursors(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(open_cursors(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+        assert_eq!(open_cursors(), 0, "typed interpreter: {source}");
+    }
+    // Patterns that step an iterator of a map or a set, then the step
+    // limit inside the same function.
+    for source in [
+        "let m = new Map([[1, undefined], [2, 2]]); function f() { const [[k, v = 0]] = m; while (true) {} } f();",
+        "let s = new Set([1, 2, 3]); function f() { let a; [a = 0] = s.values(); while (true) {} } f();",
+    ] {
+        let short = Limits {
+            max_steps: 50_000,
+            ..limits
+        };
+        assert!(evaluate(source, short).is_err(), "{source}");
+        assert_eq!(live_objects(), 0, "{source}");
+        assert_eq!(open_cursors(), 0, "{source}");
+    }
+    // Thousands of abandoned waiting loops fit in few objects: each frame,
+    // its hidden iterator and its cursor go with its promise during the
+    // run.
+    let small = Limits {
+        max_objects: 2_000,
+        ..limits
+    };
+    let source = "let m = new Map([[1, 1]]); async function f() { for (const x of m) { await new Promise(() => {}); } } for (let i = 0; i < 20000; i++) f(); 'done';";
+    assert!(evaluate(source, small).is_ok(), "reference interpreter");
+    let program = compile(source).expect("compiles");
+    assert!(program.run(small).is_ok(), "compiled program");
+    assert!(program.interpret(small).is_ok(), "typed interpreter");
+    assert_eq!(live_objects(), 0);
+    assert_eq!(open_cursors(), 0);
 }

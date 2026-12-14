@@ -29,6 +29,7 @@ pub(crate) enum Hint {
 
 /// `ToPrimitive`: an object's `valueOf` then `toString` (`toString` first
 /// for a string), the first that gives a primitive.
+#[inline]
 pub(crate) fn to_primitive(
     invoke: &mut dyn Invoke,
     value: &JsValue,
@@ -60,6 +61,7 @@ pub(crate) fn to_string(invoke: &mut dyn Invoke, value: &JsValue) -> Result<Arc<
 }
 
 /// `ToNumber`.
+#[inline]
 pub(crate) fn to_number(invoke: &mut dyn Invoke, value: &JsValue) -> Result<f64, Error> {
     value::to_number(&to_primitive(invoke, value, Hint::Number)?)
 }
@@ -78,6 +80,7 @@ pub(crate) fn add(invoke: &mut dyn Invoke, a: &JsValue, b: &JsValue) -> Result<J
 
 /// Both operands of an arithmetic or relational operator as primitives,
 /// left to right; `+` converts with no preference.
+#[inline]
 pub(crate) fn operands(
     invoke: &mut dyn Invoke,
     a: &JsValue,
@@ -90,6 +93,7 @@ pub(crate) fn operands(
 }
 
 /// `a < b` and its siblings.
+#[inline]
 pub(crate) fn compare(
     invoke: &mut dyn Invoke,
     op: CompareOp,

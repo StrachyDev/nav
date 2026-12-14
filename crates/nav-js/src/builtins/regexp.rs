@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `RegExp`, `RegExp.prototype`, and the string methods that take a regular
-//! expression: `match`, `replace`, `replaceAll`, `search` and `split`.
+//! expression: `match`, `matchAll`, `replace`, `replaceAll`, `search` and
+//! `split`.
 //!
 //! A `RegExp` object is an internal object whose elements hold its `source`
 //! and its flags, as strings; its compiled form comes from
@@ -261,25 +262,9 @@ fn flag_property_names() -> [&'static str; 9] {
 }
 
 /// How V8 shows a value in the error of a method called on the wrong
-/// receiver: primitives as strings, objects by constructor or class.
+/// receiver (`NoSideEffectsToString`).
 fn describe(value: &JsValue) -> Result<String, Error> {
-    let Some(object) = value.as_object() else {
-        return Ok(value::to_js_string(value)?.to_string());
-    };
-    if let JsValue::Function(function) = value {
-        return Ok(heap::function_source(function).to_string());
-    }
-    if heap::is_error(object) {
-        return Ok(heap::error_to_string(object)?.to_string());
-    }
-    let object_to_string = heap::builtin_function(Builtin::ObjectToString)?;
-    if let Ok(Found::Value(found)) = heap::lookup(value, &key("toString"))
-        && value::strict_equals(&found, &object_to_string)
-        && let Ok(Some(name)) = heap::constructor_name(object)
-    {
-        return Ok(format!("#<{name}>"));
-    }
-    Ok(format!("[object {}]", heap::tag(object)))
+    super::receiver_text(value)
 }
 
 /// The `TypeError` of a method of `RegExp.prototype` called on `value`.
@@ -1105,6 +1090,135 @@ fn symbol_match(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsV
     }
 }
 
+/// Checks that `SpeciesConstructor(rx, %RegExp%)` is `%RegExp%`: no
+/// `constructor`, `RegExp` itself, or an object with no `Symbol.species` on
+/// its chain. A constructor that has one (`Array`, `Map`, a class extending
+/// `RegExp`…) would make the matcher: refused. A `constructor` that is not
+/// an object throws V8's error.
+fn check_species(constructor: &JsValue) -> Result<(), Error> {
+    match constructor {
+        JsValue::Undefined => return Ok(()),
+        JsValue::Object(_) | JsValue::Function(_) => {}
+        _ => return Err(type_error("The .constructor property is not an object")),
+    }
+    let mut current = constructor.clone();
+    let mut first = true;
+    for _ in 0..10_000 {
+        if current.as_object().is_none() {
+            return Ok(());
+        }
+        if let JsValue::Function(function) = &current
+            && let heap::Callable::Builtin(builtin) = heap::callable(function)?
+        {
+            match builtin {
+                Builtin::RegExpConstructor if first => return Ok(()),
+                Builtin::RegExpConstructor
+                | Builtin::ArrayConstructor
+                | Builtin::MapConstructor
+                | Builtin::SetConstructor
+                | Builtin::PromiseConstructor => {
+                    return Err(unsupported(
+                        "`matchAll` with a constructor that has a `Symbol.species` is not supported yet",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        current = heap::prototype_of(&current)?;
+        first = false;
+    }
+    Err(Error::new(
+        ErrorKind::Limit,
+        "a prototype chain is too long",
+    ))
+}
+
+/// `RegExp.prototype[Symbol.matchAll]`: a RegExp String Iterator over a
+/// copy of `rx`, made with its flags and starting at its `lastIndex`.
+fn symbol_match_all(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsValue, Error> {
+    let text = value::to_js_string(string)?;
+    let species = cx.get(rx, &key("constructor"))?;
+    check_species(&species)?;
+    let flags = value::to_js_string(&cx.get(rx, &key("flags"))?)?;
+    let matcher = {
+        let mut copy = Args {
+            invoke: &mut *cx.invoke,
+            this: JsValue::Undefined,
+            args: vec![rx.clone(), JsValue::String(Arc::clone(&flags))],
+            text: "RegExp",
+        };
+        constructor(&mut copy, true)?
+    };
+    let last_index = to_length(&get_last_index(cx, rx)?)?;
+    set_last_index(cx, &matcher, JsValue::Number(last_index as f64))?;
+    let global = flags.contains('g');
+    let unicode = flags.contains('u') || flags.contains('v');
+    Ok(JsValue::Object(super::iterator::regexp_string_iterator(
+        matcher, text, global, unicode,
+    )?))
+}
+
+/// One step of a RegExp String Iterator: the next match of `matcher` in
+/// `text`, its `lastIndex` moved past an empty match. `None` at the end.
+pub(super) fn match_all_step(
+    invoke: &mut dyn Invoke,
+    matcher: &JsValue,
+    text: &Arc<str>,
+    unicode: bool,
+) -> Result<Option<JsValue>, Error> {
+    let mut cx = Args {
+        invoke,
+        this: JsValue::Undefined,
+        args: Vec::new(),
+        text: "",
+    };
+    let input = input_units(text);
+    let result = match regexp_exec(&mut cx, matcher, text, &input)? {
+        None => return Ok(None),
+        Some(result) => result,
+    };
+    let matched = result.matched(&mut cx, &input)?;
+    let found = match result {
+        Exec::Slots(regex, slots) => match_array(&regex, text, &input, &slots)?,
+        Exec::Object(object) => object,
+    };
+    if matched.is_empty() {
+        let this_index = to_length(&get_last_index(&mut cx, matcher)?)?;
+        let next = regexp::advance_index(&input, this_index, unicode);
+        set_last_index(&mut cx, matcher, JsValue::Number(next as f64))?;
+    }
+    Ok(Some(found))
+}
+
+/// `String.prototype.matchAll`: a regular expression must be global; any
+/// other value is made one, with `g`.
+fn string_match_all(cx: &mut Args<'_>) -> Result<JsValue, Error> {
+    coercible(cx, "matchAll")?;
+    let this = cx.this.clone();
+    let regexp = cx.arg(0);
+    if !matches!(regexp, JsValue::Undefined | JsValue::Null) {
+        if is_regexp(&regexp)? {
+            let flags = cx.get(&regexp, &key("flags"))?;
+            if matches!(flags, JsValue::Undefined | JsValue::Null) {
+                return Err(type_error(
+                    "The .flags property of the argument to String.prototype.matchAll cannot be null or undefined",
+                ));
+            }
+            if !value::to_js_string(&flags)?.contains('g') {
+                return Err(type_error(
+                    "String.prototype.matchAll called with a non-global RegExp argument",
+                ));
+            }
+        }
+        if has_protocol(&regexp)? {
+            return symbol_match_all(cx, &regexp, &this);
+        }
+    }
+    let text = value::to_js_string(&this)?;
+    let rx = initialize(cx, &regexp, &JsValue::string("g"))?;
+    symbol_match_all(cx, &rx, &JsValue::String(text))
+}
+
 /// `SameValue`: `NaN` is itself, `-0` is not `0`.
 fn same_value(a: &JsValue, b: &JsValue) -> bool {
     match (a, b) {
@@ -1349,6 +1463,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             JsValue::String(text) => Ok(JsValue::String(Arc::from(escape(&text)))),
             _ => Err(type_error("input argument must be a string")),
         },
+        Builtin::StringMatchAll => string_match_all(&mut cx),
         Builtin::StringMatch | Builtin::StringSearch => {
             let name = builtin.name();
             coercible(&cx, name)?;

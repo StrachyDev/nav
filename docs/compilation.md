@@ -1395,9 +1395,10 @@ Refusé plutôt qu'approché :
   `new queueMicrotask` : Node.js et les navigateurs ne lèvent pas la même
   erreur ; le texte source de `queueMicrotask` est celui d'une fonction
   native, comme dans un navigateur ;
-- itérer autre chose qu'un tableau ou une chaîne (un objet qui hérite d'un
-  tableau, de `String.prototype`, ou d'un futur `Map`) : refusé tant que le
-  moteur n'a pas `Symbol.iterator`. Un objet dont la chaîne ne peut rien
+- itérer un objet qui hérite d'un tableau ou de `String.prototype` : V8 le
+  parcourrait comme un array-like ; refusé tant que le moteur n'a pas
+  `Symbol.iterator`. Depuis M6p, les combinateurs parcourent aussi les maps,
+  les sets et les objets itérateurs. Un objet dont la chaîne ne peut rien
   rendre itérable lève l'erreur exacte de V8.
 
 Vérification :
@@ -1523,15 +1524,14 @@ Ajouté :
 
 Refusé plutôt qu'approché :
 
-- ce qui demande des itérateurs, prévus pour une étape suivante : `keys()`,
-  `values()` et `entries()` (ce sont des fonctions, comme dans V8, mais
-  leur appel est refusé), `for…of` et l'étalement (déjà refusés par le
-  parseur), `Array.from` d'une map ou d'un set (qui, lisant `length`,
-  aurait donné un tableau vide), un objet qui hérite de l'itérateur d'un
-  tableau ou d'une chaîne (`new Set(Object.create([1, 2]))`,
+- ce qui demande des itérateurs du script : un objet qui hérite de
+  l'itérateur d'un tableau ou d'une chaîne (`new Set(Object.create([1, 2]))`,
   `new Set(Array.prototype)`), et les méthodes des ensembles avec un objet
   « set-like » qui n'est ni une map ni un set, ou dont `has` et `keys` ne
-  sont pas les siens : il faudrait appeler son itérateur `keys` ;
+  sont pas les siens : il faudrait appeler son `keys`, puis le `next` de ce
+  qu'il rend. `keys()`, `values()`, `entries()`, `for…of`, l'étalement et
+  `Array.from` d'une map ou d'un set sont venus ensuite (voir plus bas et
+  M6p) ;
 - changer le prototype d'une map ou d'un set, ou faire hériter un autre
   objet de `Map.prototype`, `Set.prototype` ou d'une map
   (`Object.create(Map.prototype)`, `F.prototype = Set.prototype`) : le tag
@@ -1651,11 +1651,13 @@ Itération (après la fusion) : `for…of` parcourt un itérateur caché, qui li
 un tableau par indice tant que sa longueur le permet, une chaîne par points
 de code, une `Map` ou un `Set` par un curseur que la table garde à jour
 quand des entrées partent ou que la table se compacte : les entrées ajoutées
-pendant la boucle sont visitées, comme dans V8. Un `finally` caché rend le
-curseur quelle que soit la sortie de la boucle. L'étalement, la
+pendant la boucle sont visitées, comme dans V8. L'étalement, la
 déstructuration et `Array.from` prennent d'un coup ce que l'itérateur
 donnerait. 55 cas calculés par Node.js (`tests/data/gen-iteration.js`).
-`keys()`, `values()`, `entries()` et les objets itérateurs restent refusés.
+Depuis M6p, `keys()`, `values()` et `entries()` rendent des objets
+itérateurs, et l'itérateur caché de `for…of` en est un : c'est sa mort,
+quelle que soit la sortie de la boucle, abandon d'une fonction `async`
+suspendue compris, qui rend le curseur.
 
 ### M6n — `async` et `await` (étape 5, seconde moitié)
 
@@ -1812,8 +1814,9 @@ Conception :
 Refusé plutôt qu'approché :
 
 - les échappements de propriétés Unicode `\p{…}` (il faudrait les tables de
-  toutes les propriétés), le drapeau `v`, `matchAll` (le moteur n'a pas
-  d'itérateurs), les statiques historiques `RegExp.$1`…, `compile` ;
+  toutes les propriétés), le drapeau `v`, les statiques historiques
+  `RegExp.$1`…, `compile` ; `matchAll`, refusé d'abord faute d'itérateurs,
+  est venu avec M6p ;
 - un résultat qui contiendrait une moitié de paire de substitution (`.` sans
   `u` sur `😀`), que les chaînes du moteur ne peuvent pas porter ; tester ou
   chercher reste possible ;
@@ -1878,6 +1881,230 @@ caractères) prend 17,6 ms, contre 3,4 ms à V8 au premier lancement et
 2,3 ms à chaud : V8 compile ses motifs en code machine. Une boucle `exec` sur
 une même chaîne ne la reconvertit pas en UTF-16 à chaque appel ; sans cela,
 elle était quadratique.
+
+### M6p — objets itérateurs
+
+Écrits par un agent en parallèle de `js-compiler`.
+
+Ajouté :
+
+- `keys()`, `values()` et `entries()` de `Map`, de `Set` et des tableaux,
+  et `String.prototype.matchAll`, qui rendent des objets itérateurs comme
+  ceux de V8. `next()` rend un nouvel objet `{ value, done }` ; un itérateur
+  fini le reste, même si sa collection grandit ensuite. Un itérateur de map
+  ou de set est vivant comme `forEach` : les entrées ajoutées pendant le
+  parcours sont vues, les supprimées sautées, `clear` le ramène au début
+  des entrées à venir, et le compactage ne se voit pas. Un itérateur de
+  tableau relit la longueur à chaque pas et donne `undefined` pour un
+  trou ;
+- les prototypes de V8 : `%MapIteratorPrototype%`, `%SetIteratorPrototype%`,
+  `%ArrayIteratorPrototype%`, `%StringIteratorPrototype%` (que seul
+  `for…of` utilise : sans `Symbol.iterator`, aucun script ne peut obtenir
+  un itérateur de chaîne) et `%RegExpStringIteratorPrototype%` héritent de
+  `%IteratorPrototype%`, qui hérite d'`Object.prototype`. Chacun a son
+  `next` (longueur 0, nom `next`), seul nom propre (`Object.getOwnPropertyNames`
+  rend `['next']`) ; `Object.prototype.toString` donne `[object Map
+  Iterator]`, et `[object Iterator]` pour le prototype commun. Un `next`
+  appelé sur un autre receveur lève l'erreur de V8 (`Method Map
+  Iterator.prototype.next called on incompatible receiver #<Object>`,
+  `%RegExpStringIterator%.prototype.next` pour `matchAll`), le receveur
+  décrit comme V8 le décrit sans exécuter de code (`[object Map Iterator]`,
+  `[object Object]` pour `%IteratorPrototype%`, dont `constructor` et
+  `Symbol.toStringTag` sont des accesseurs) ;
+- les itérateurs sont itérables : `for…of`, l'étalement, la
+  déstructuration, `Array.from`, `Object.fromEntries`, `new Map`,
+  `new Set`, `Map.groupBy`, `Promise.all` et ses voisins et
+  `AggregateError` les acceptent et partagent leur place avec le script :
+  sortir d'une boucle `for (k of it)` laisse `it` à l'entrée suivante, les
+  itérateurs intégrés n'ayant pas de `return`. Une seule classification des
+  itérables (`builtins::iterator::classify`) sert maintenant à tous ces
+  consommateurs, qui acceptent aussi les maps et les sets là où seuls les
+  tableaux et les chaînes l'étaient (`Promise.all(set)`,
+  `Object.fromEntries(map)`) ;
+- `matchAll` suit la norme : une expression non globale lève
+  `String.prototype.matchAll called with a non-global RegExp argument`,
+  des `flags` absents `The .flags property of the argument to
+  String.prototype.matchAll cannot be null or undefined` ; l'itérateur
+  parcourt une copie de l'expression, faite avec ses `flags` relus comme le
+  fait la norme (accesseur du script compris) et partant de son
+  `lastIndex` (l'original n'est jamais modifié, un `exec` redéfini sur lui
+  n'est pas copié), avance `lastIndex` après une correspondance vide (par
+  point de code avec `u`) et rend les tableaux de `exec` (`index`, `input`,
+  `groups`, `indices`). Une chaîne, `null` ou rien deviennent une
+  expression avec `g` ;
+- `console.log` comme Node.js 24 : `[Map Iterator] { 1, 2 }`,
+  `[Map Entries] { [ 1, 'a' ], [ 2, 'b' ] }`, `[Set Iterator] { 1 }`,
+  `[Set Entries] { [ 1, 1 ] }`, avec les seules entrées qui restent,
+  prévisualisées sans avancer l'itérateur (`[Map Iterator] {  }`, deux
+  espaces, une fois fini), cent au plus puis `... 20 more items`, une par
+  ligne au-delà de 80 colonnes, les propriétés propres ensuite,
+  `[Object [Map Iterator]]` au-delà de la profondeur ; `Object [Array
+  Iterator] {}`, `Object [RegExp String Iterator] {}`, et
+  `Object [Iterator] {}` pour le prototype commun.
+
+Conception :
+
+- un itérateur est un objet `Internal::Iterator(IterSource)` (tableau,
+  chaîne, map, set ou `matchAll`) dont les éléments tiennent l'état : ce
+  qu'il parcourt (`undefined` une fois fini, ce qui le lâche), sa place
+  (indice, octet de la chaîne, poignée du curseur de la map), la valeur
+  courante de `for…of`, ce qu'il donne (clés, valeurs ou entrées, les
+  drapeaux de `matchAll`) et la chaîne de `matchAll`. Le comptage de
+  références et la passe de cycles voient tout ;
+- l'itérateur caché de `for…of` est un objet du même genre : un nouvel
+  itérateur pour un tableau, une chaîne, une map ou un set, et pour un objet
+  itérateur un itérateur caché qui le fait avancer, dont la valeur courante
+  ne change donc qu'au pas de la boucle (`for (o[it.next().value] of it)`).
+  Le `finally` caché ne ferme plus rien : il remet `undefined` dans la
+  variable cachée, et l'objet qui meurt rend son curseur ;
+- un itérateur de map ou de set rend son curseur quand il arrive au bout,
+  et quand il meurt avant : dans le `Drop` de `JsObject` (`take_children`,
+  donc aussi par la liste de travail) et dans la passe de cycles, avant de
+  vider l'objet. La map est prise par `try_borrow_mut` : empruntée à ce
+  moment, ce qu'aucun chemin connu ne fait, elle garde le curseur plutôt
+  que de paniquer. La poignée est oubliée en même temps, si bien qu'un
+  curseur n'est jamais rendu deux fois, même quand une autre itération a
+  repris sa poignée. Une fonction `async` suspendue dans
+  `for (const x of map)` puis abandonnée ne laisse donc plus de curseur
+  inscrit dans la map : son cadre meurt avec sa promesse, et l'itérateur
+  caché avec lui. `nav_js::open_cursors()` compte les curseurs ouverts et
+  pas encore rendus dans tout le processus ; une map qui meurt ne rend pas
+  les siens, si bien qu'un curseur oublié se voit même une fois la map
+  libérée ;
+- les scripts ne peuvent pas donner à un itérateur un `next` ou un `return`
+  propres, changer son prototype, ni faire hériter un objet d'un itérateur
+  ou de leurs prototypes, et les prototypes intégrés ne changent pas : le
+  protocole de la norme trouve toujours le `next` intégré et aucun
+  `return`. Le moteur fait donc avancer les itérateurs directement, sans
+  objet `{ value, done }`, et les fermer ne fait rien ;
+- déstructuration d'un tableau, selon ce qui peut se passer entre deux pas.
+  Des noms déclarés, sans valeur par défaut ou avec une valeur littérale, ne
+  font tourner aucun code, et ce que fait le dernier élément (ou le reste)
+  vient après le dernier pas : le motif prend alors d'abord ce qu'il lui
+  faut (un tableau tel quel, sinon autant de valeurs que d'éléments, trous
+  compris, et tout pour un reste), puis lit par indice, comme avant
+  (`const [k, {v}]`, `const [x = 0, y = 0]`). Un tableau littéral neuf, que
+  rien d'autre n'atteint, est toujours lu ainsi. Une affectation à des noms
+  ne fait tourner aucun code mais peut lever (constante, zone morte) : elle
+  fait avancer un itérateur du script élément par élément (`IterAt`), qui
+  ne doit pas avoir avancé au-delà de l'élément qui a levé. Tout autre
+  motif (valeur par défaut calculée, motif imbriqué ou cible de propriété
+  avant le dernier élément) avance élément par élément, même sur un
+  tableau, dont l'itérateur reste fini une fois la longueur atteinte. Une
+  fois le motif fini, la variable cachée lâche l'itérateur, qui rend son
+  curseur sans attendre la fin de la fonction.
+
+Refusé plutôt qu'approché :
+
+- les méthodes d'aide d'ES2025 (`map`, `filter`, `take`, `drop`, `flatMap`,
+  `reduce`, `toArray`, `forEach`, `some`, `every`, `find`), le `constructor`
+  de `%IteratorPrototype%` (un accesseur qui rend `Iterator`, et dont le
+  mutateur crée une propriété propre) et la globale `Iterator` ;
+  `Object.getOwnPropertyNames` de `%IteratorPrototype%` donne leurs noms,
+  dans l'ordre de V8, mais les lire ou demander `'map' in it` est refusé.
+  `hasOwnProperty` refuse aussi, maintenant, les membres non fournis de
+  `Math`, `JSON` et `console`, où il répondait `false` ;
+- un `next` ou un `return` propre sur un itérateur, changer son prototype,
+  un objet qui hérite d'un itérateur ou de leurs prototypes : le protocole
+  appellerait le script ;
+- `Array.prototype.keys`, `values` et `entries` sur autre chose qu'un
+  tableau (`null` et `undefined` lèvent l'erreur de V8), et plus
+  généralement itérer un objet qui hérite de l'itérateur d'un tableau, d'une
+  chaîne ou d'une collection (`[...Object.create([1, 2])]`) : V8 le
+  parcourrait comme un array-like ;
+- itérer `%IteratorPrototype%` lui-même ; `%s`, `%o` et `%j` d'un
+  itérateur, comme d'une map ;
+- `matchAll` quand le `constructor` de l'expression a un `Symbol.species`
+  autre que `RegExp` lui-même (une classe qui étend `RegExp`, `Map`…) : il
+  construirait la copie ; une correspondance qui couperait une paire de
+  substitution, comme ailleurs.
+
+Défauts trouvés en route, présents avant, corrigés :
+
+- `[...Object.create([1, 2])]`, `for (x of Object.create([1]))` et
+  `const [a] = Object.create(['x'])` levaient « is not iterable » là où V8
+  parcourt l'objet : refusés ; `[...Map.prototype]` levait « is not
+  iterable » au lieu de `Method Map.prototype.entries called on
+  incompatible receiver #<Map>` ;
+- `const [a = arr.push(1, 2), b] = arr` sur un tableau vide donnait
+  `b === 2`, où l'itérateur de V8 est fini dès le premier pas ; une valeur
+  par défaut qui change une map pendant sa déstructuration n'était pas
+  vue ; `Array.from(arr, f)` lisait tout le tableau avant d'appeler `f`,
+  qui peut le changer ;
+- `Object.fromEntries(null)` : V8 dit `undefined is not iterable` ;
+- les messages qui décrivent une valeur sans exécuter de code :
+  `class A extends []` disait `#<Array>` (V8 : `[object Array]`), une
+  erreur `#<Error>` (V8 : son texte), une expression régulière `#<RegExp>`,
+  un objet sans prototype `#<Object>` ; `RegExp.prototype.exec.call(o)`
+  nommait le constructeur trouvé par `instanceof` plutôt que le
+  `constructor` de `o`. `heap::shown` et la description des receveurs de
+  `RegExp.prototype` passent maintenant par `receiver_text`, la version du
+  moteur de `NoSideEffectsToString`.
+
+Vérification :
+
+- 298 cas calculés par Node.js (`tests/data/gen-iterators.js`), chacun dans
+  un royaume neuf dont la file de microtâches est vidée (le banc de
+  `gen-async.js`) : `next` de chaque genre ; la collection qui change sous
+  l'itérateur (ajout, suppression devant et derrière, suppression puis
+  remise, `clear`, compactage à 40, 50 et 60 entrées, plusieurs
+  itérateurs, dont un abandonné dont la poignée est reprise) ; état partagé
+  entre `for…of`, `next`, étalement et déstructuration, affectation qui lève
+  à mi-chemin et code du dernier élément compris ; fin définitive ;
+  38 receveurs incompatibles et 14 descriptions de valeurs dans les
+  messages ; étiquettes, prototypes et noms propres ; consommateurs
+  (`Array.from` dont la fonction fait avancer l'itérateur, `new Map`,
+  `Object.fromEntries`, combinateurs de promesses) ; itérateurs de tableaux
+  qui grandissent ou rétrécissent ; `matchAll` (global, collant,
+  correspondances vides avec et sans `u`, groupes nommés, `d`, chaîne,
+  `null`, `flags` et `constructor` du script, `exec` redéfini sur
+  l'original) ; 23 `console.log` ;
+- 300 programmes aléatoires dans les tests
+  (`tests/data/gen-iterator-programs.js`) : itérateurs des trois collections
+  avancés par `next`, parcourus par des boucles qui sortent tôt, étalés,
+  déstructurés et copiés pendant que les collections gagnent et perdent des
+  entrées et se compactent, et `matchAll` sur des chaînes au hasard ;
+  12 000 de plus hors du dépôt avec `nav-js batch`, sur quatre graines :
+  tous identiques à Node.js ;
+- mémoire (`tests/leaks.rs`) : itérateurs de chaque genre en cycle avec ce
+  qu'ils parcourent, abandonnés à mi-parcours seuls ou en cycle, pendant
+  que la map se compacte, boucles quittées par `break`, `return` et une
+  exception, fonctions `async` suspendues dans une boucle sur une map ou
+  sur un itérateur puis abandonnées, exécutions qui échouent (exception,
+  limite de pas, refus) : ni objet vivant ni curseur ouvert après chacune ;
+  20 000 boucles `async` abandonnées tiennent dans 2 000 objets. Ne plus
+  rendre le curseur à la mort de l'itérateur fait échouer ces tests dès le
+  premier cas.
+
+Mesures release, médiane de 7 exécutions, binaires d'avant et d'après
+alternés trois fois : les treize charges ne bougent pas au-delà du bruit
+(`fib` natif 429 à 445 µs avant, 426 à 442 µs après ; `fib` de référence
+48,4 à 49,3 ms contre 49,2 à 50,6 ms ; `collections` 61,1 à 61,6 ms contre
+58,9 à 59,9 ms). Un premier binaire rendait l'interprète de référence 5 à
+11 % plus lent sur des boucles arithmétiques qui ne touchent à rien de ce
+qui a changé, et l'interprète typé 5 % sur `fib` : les tailles des nœuds
+(`Expr` 88 octets, `Class` 2, `JsValue` 24) n'avaient pas bougé, un module
+témoin de même taille ajouté à l'ancien binaire ne décalait
+`numeric-loop` que de 2 %, et compilés en une seule unité de code les deux
+binaires faisaient `numeric-loop` dans le même temps. Le code ajouté avait
+redistribué les modules entre les unités de compilation, et les
+conversions de `value.rs` et `convert.rs` que les interprètes appellent à
+chaque comparaison (`compare`, `to_primitive`, `to_number`, `to_boolean`,
+`strict_equals`) ne s'y mettaient plus en ligne. Elles sont maintenant
+`#[inline]`, ce qui ne dépend plus du découpage.
+
+Cinq charges écrites pour l'occasion, qui ne passent que par ce que les
+deux binaires savent faire, restent dans le bruit : `for…of` sur un
+tableau de 20 000 éléments, une map de 5 000 entrées déstructurées et un
+set, étalements et reste (référence 109,5 à 111,7 ms contre 112,3 à
+114,1 ms, typé 123 à 127 ms des deux côtés) ; 100 000 échanges
+`[x, y] = [y, x]` (71 à 74 ms) ; `for (const [k, {v}] of pairs)` et
+`const [a = 0, b] = pair` sur 20 000 paires (165 à 187 ms) ;
+`const [a = 0, b]` seul (80 à 86 ms) ; `const [{v}, b] = [o, i]` (148 à
+172 ms). Avant que la déstructuration ne prenne d'un coup ce qu'elle peut
+prendre (dernier élément, valeurs par défaut littérales, tableau neuf),
+avancer élément par élément coûtait 60 à 75 % sur ces trois dernières et
+faisait passer les échanges de 72 à 114 ms.
 
 ### M6q — royaume de plusieurs scripts (étape 6a)
 
@@ -2130,6 +2357,7 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-12 | `4078388` | M6m | `for…of`, étalement et `Array.from` sur `Map` et `Set` | 55 cas identiques à Node.js |
 | 2026-12-12 | `09d9149` | M6o (3) | Expressions régulières (travail d'un agent, fusionné) | 753 cas et 60 000 programmes aléatoires identiques à Node.js |
 | 2026-12-12 | `c0d33de` | M6o | Littéraux `/…/` | 111 cas identiques à Node.js |
+| 2026-12-12 | `063f051`…`a4ffffa` | M6p | Objets itérateurs, `matchAll` (travail d'un agent) | 298 cas et 12 300 programmes aléatoires identiques à Node.js ; après fusion, interprète de référence environ 5 % plus lent sur `fib` (50–51 contre 53–54 ms, versions alternées), le reste dans le bruit de la machine |
 | 2026-12-12 | `91dac33` | M6q (6a) | Royaume de plusieurs scripts, monde ouvert | 86 suites de scripts identiques à Node.js ; bancs inchangés |
 | 2026-12-12 | `6a47fac` | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |

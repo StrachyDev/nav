@@ -55,6 +55,7 @@ mod value;
 
 use std::fmt;
 
+pub use builtins::open_cursors;
 pub use heap::{MemoryStats, live_objects};
 pub use host::{
     Access, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,

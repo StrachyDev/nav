@@ -6,14 +6,16 @@
 //! and `for...of` into simpler code.
 //!
 //! Scripts cannot define `Symbol.iterator` yet, so every iterable is one of
-//! the engine's: iterating an array reads its elements by index while its
-//! length allows, which is what an array iterator does, and a string gives
-//! its code points.
+//! the engine's: arrays, strings, maps, sets and iterator objects (see
+//! [`super::iterator`]). Iterating an array reads its elements by index
+//! while its length allows, which is what an array iterator does, and a
+//! string gives its code points.
 
 use std::sync::Arc;
 
+use super::iterator::{self, Iterable};
 use super::{Invoke, type_error};
-use crate::ast::{Intrinsic, IterKind};
+use crate::ast::{EVERY, Intrinsic, IterKind, IterMode};
 use crate::heap::{self, ObjectRef, PropertyKey};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
@@ -26,7 +28,12 @@ pub(crate) fn run(
 ) -> Result<JsValue, Error> {
     let first = args.first().cloned().unwrap_or(JsValue::Undefined);
     match op {
-        Intrinsic::Iterate { live, kind, text } => iterate(&first, *live, *kind, text),
+        Intrinsic::Iterate {
+            mode,
+            kind,
+            count,
+            text,
+        } => iterate(invoke, &first, *mode, *kind, *count, text),
         Intrinsic::RequireObject { key, text, nested } => match first {
             JsValue::Undefined | JsValue::Null => {
                 let what = value::type_name(&first);
@@ -57,13 +64,24 @@ pub(crate) fn run(
             Ok(JsValue::Object(target))
         }
         Intrinsic::ArrayRest(from) => {
-            let elements = match &first {
-                JsValue::Object(array) => heap::array_values(array),
+            let rest = match &first {
+                JsValue::Object(array) if heap::is_array(&first) => {
+                    heap::array_values(array).into_iter().skip(*from).collect()
+                }
+                JsValue::Object(holder) => iterator::drain(invoke, holder, None)?,
                 _ => Vec::new(),
             };
-            let rest = elements.into_iter().skip(*from).collect();
             Ok(JsValue::Object(heap::new_array(rest)?))
         }
+        Intrinsic::IterAt(index) => match &first {
+            JsValue::Object(_) if heap::is_array(&first) => {
+                super::get(invoke, &first, &super::index_key(*index))
+            }
+            JsValue::Object(holder) => {
+                Ok(iterator::step(invoke, holder)?.unwrap_or(JsValue::Undefined))
+            }
+            _ => Err(Error::new(ErrorKind::Internal, "no iterator")),
+        },
         Intrinsic::ForInKeys => {
             let keys = heap::for_in_keys(&first)?;
             invoke.charge(keys.len())?;
@@ -92,7 +110,10 @@ pub(crate) fn run(
             invoke.charge(values.len())?;
             Ok(JsValue::Object(heap::new_array(values)?))
         }
-        Intrinsic::Iterator { kind, text } => iterator(&first, *kind, text),
+        Intrinsic::Iterator { kind, text } => match iterator::classify(&first)? {
+            Some(iterable) => Ok(JsValue::Object(iterator::hidden(iterable)?)),
+            None => Err(not_iterable(&first, *kind, text)),
+        },
         Intrinsic::RegExp { pattern, flags } => super::regexp_literal(pattern, *flags),
         Intrinsic::RealmGet(name) => crate::realm::get(name),
         Intrinsic::RealmTypeof(name) => crate::realm::type_of(name),
@@ -111,21 +132,15 @@ pub(crate) fn run(
             Ok(JsValue::Number(if *prefix { new } else { old }))
         }
         Intrinsic::IterNext => {
-            let JsValue::Object(iterator) = &first else {
+            let JsValue::Object(hidden) = &first else {
                 return Err(Error::new(ErrorKind::Internal, "no iterator"));
             };
-            Ok(JsValue::Boolean(step(iterator)?))
+            Ok(JsValue::Boolean(iterator::advance(invoke, hidden)?))
         }
         Intrinsic::IterValue => match &first {
-            JsValue::Object(iterator) => Ok(heap::internal_slot(iterator, CURRENT)),
+            JsValue::Object(hidden) => Ok(iterator::current(hidden)),
             _ => Err(Error::new(ErrorKind::Internal, "no iterator")),
         },
-        Intrinsic::IterClose => {
-            if let JsValue::Object(iterator) = &first {
-                close(iterator);
-            }
-            Ok(JsValue::Undefined)
-        }
         Intrinsic::Apply(text) => {
             let list = arguments(args.get(2))?;
             let this = args.get(1).cloned().unwrap_or(JsValue::Undefined);
@@ -139,95 +154,6 @@ pub(crate) fn run(
     }
 }
 
-// The slots of a hidden iterator: what it iterates, where it is (an index
-// or a cursor's handle), the value it is at, and what it iterates.
-const SOURCE: usize = 0;
-const PLACE: usize = 1;
-const CURRENT: usize = 2;
-const KIND: usize = 3;
-const ARRAY: f64 = 0.0;
-const MAP: f64 = 1.0;
-const SET: f64 = 2.0;
-const DONE: f64 = 3.0;
-
-/// The hidden iterator `for...of` walks `value` with.
-fn iterator(value: &JsValue, kind: IterKind, text: &str) -> Result<JsValue, Error> {
-    let (source, place, tag) = match value {
-        JsValue::Object(_) if heap::is_array(value) => (value.clone(), 0.0, ARRAY),
-        JsValue::String(_) => (iterate(value, false, kind, text)?, 0.0, ARRAY),
-        JsValue::Object(object) => match heap::internal_kind(object) {
-            Some(found @ (heap::Internal::Map | heap::Internal::Set)) => {
-                let handle = super::collection::open_cursor(object)?;
-                let tag = if found == heap::Internal::Map {
-                    MAP
-                } else {
-                    SET
-                };
-                (value.clone(), handle as f64, tag)
-            }
-            _ => return Err(not_iterable(value, kind, text)),
-        },
-        other => return Err(not_iterable(other, kind, text)),
-    };
-    let slots = vec![
-        source,
-        JsValue::Number(place),
-        JsValue::Undefined,
-        JsValue::Number(tag),
-    ];
-    Ok(JsValue::Object(heap::new_array(slots)?))
-}
-
-fn number_slot(iterator: &ObjectRef, slot: usize) -> f64 {
-    match heap::internal_slot(iterator, slot) {
-        JsValue::Number(number) => number,
-        _ => DONE,
-    }
-}
-
-/// Moves `iterator` on: whether it found a value. Once done, it stays done.
-fn step(iterator: &ObjectRef) -> Result<bool, Error> {
-    let tag = number_slot(iterator, KIND);
-    let JsValue::Object(source) = heap::internal_slot(iterator, SOURCE) else {
-        return Ok(false);
-    };
-    let place = number_slot(iterator, PLACE) as usize;
-    if tag == ARRAY {
-        if place < heap::array_length(&source) {
-            let index = u32::try_from(place).unwrap_or(u32::MAX);
-            let value = heap::get(&JsValue::Object(source), &PropertyKey::Index(index))?;
-            heap::set_internal_slot(iterator, CURRENT, value);
-            heap::set_internal_slot(iterator, PLACE, JsValue::Number((place + 1) as f64));
-            return Ok(true);
-        }
-    } else if tag == MAP || tag == SET {
-        if let Some((key, value)) = super::collection::cursor_next(&source, place)? {
-            let current = if tag == MAP {
-                JsValue::Object(heap::new_array(vec![key, value])?)
-            } else {
-                key
-            };
-            heap::set_internal_slot(iterator, CURRENT, current);
-            return Ok(true);
-        }
-        super::collection::close_cursor(&source, place);
-    }
-    heap::set_internal_slot(iterator, KIND, JsValue::Number(DONE));
-    heap::set_internal_slot(iterator, CURRENT, JsValue::Undefined);
-    Ok(false)
-}
-
-/// Ends `iterator`, giving up a map's cursor.
-fn close(iterator: &ObjectRef) {
-    let tag = number_slot(iterator, KIND);
-    if (tag == MAP || tag == SET)
-        && let JsValue::Object(source) = heap::internal_slot(iterator, SOURCE)
-    {
-        super::collection::close_cursor(&source, number_slot(iterator, PLACE) as usize);
-    }
-    heap::set_internal_slot(iterator, KIND, JsValue::Number(DONE));
-}
-
 /// The elements of an argument list an intrinsic built.
 fn arguments(list: Option<&JsValue>) -> Result<Vec<JsValue>, Error> {
     match list {
@@ -236,41 +162,43 @@ fn arguments(list: Option<&JsValue>) -> Result<Vec<JsValue>, Error> {
     }
 }
 
-/// What iterating `value` gives, or V8's error for a value that is not
-/// iterable.
-fn iterate(value: &JsValue, live: bool, kind: IterKind, text: &str) -> Result<JsValue, Error> {
-    match value {
-        JsValue::Object(array) if heap::is_array(value) => {
-            if live {
-                Ok(value.clone())
-            } else {
-                Ok(JsValue::Object(heap::new_array(heap::array_values(array))?))
-            }
+/// What iterating `value` gives, handed over as `mode` says, or V8's error
+/// for a value that is not iterable.
+fn iterate(
+    invoke: &mut dyn Invoke,
+    value: &JsValue,
+    mode: IterMode,
+    kind: IterKind,
+    count: u32,
+    text: &str,
+) -> Result<JsValue, Error> {
+    let Some(iterable) = iterator::classify(value)? else {
+        return Err(not_iterable(value, kind, text));
+    };
+    let most = (count != EVERY).then_some(count as usize);
+    let values = match (iterable, mode) {
+        // No code runs between the reads of a pattern that takes: the
+        // array itself is read as its iterator would read it.
+        (Iterable::Array(_), IterMode::Take | IterMode::Share) => {
+            return Ok(value.clone());
         }
-        JsValue::String(text) => {
-            let points = text
-                .chars()
-                .map(|point| JsValue::String(Arc::from(point.to_string())))
-                .collect();
-            Ok(JsValue::Object(heap::new_array(points)?))
+        (Iterable::Array(array), IterMode::Copy) => heap::array_values(&array),
+        // Strings do not change: their code points can be read by index.
+        (Iterable::String(text), IterMode::Copy | IterMode::Take | IterMode::Share) => text
+            .chars()
+            .map(|point| JsValue::String(Arc::from(point.to_string())))
+            .collect(),
+        // An iterator object the script holds is stepped as the pattern
+        // reads it.
+        (iterable @ Iterable::Iterator(_), IterMode::Share) | (iterable, IterMode::Step) => {
+            return Ok(JsValue::Object(iterator::open(iterable)?));
         }
-        // A map or a set gives what its iterator would, all at once: no
-        // code of the script runs in between.
-        JsValue::Object(object)
-            if matches!(
-                heap::internal_kind(object),
-                Some(heap::Internal::Map | heap::Internal::Set)
-            ) =>
-        {
-            let mut values = Vec::new();
-            super::collection::iterate_live(object, |item| {
-                values.push(item);
-                Ok(())
-            })?;
-            Ok(JsValue::Object(heap::new_array(values)?))
+        (iterable, IterMode::Copy) => iterator::drain(invoke, &iterator::open(iterable)?, None)?,
+        (iterable, IterMode::Take | IterMode::Share) => {
+            iterator::drain(invoke, &iterator::open(iterable)?, most)?
         }
-        other => Err(not_iterable(other, kind, text)),
-    }
+    };
+    Ok(JsValue::Object(heap::new_array(values)?))
 }
 
 fn not_iterable(value: &JsValue, kind: IterKind, text: &str) -> Error {
@@ -290,6 +218,12 @@ fn not_iterable(value: &JsValue, kind: IterKind, text: &str) -> Error {
             let shown = match value {
                 JsValue::Undefined => "undefined".to_owned(),
                 JsValue::Null => "object null".to_owned(),
+                // A function in V8, a namespace here.
+                JsValue::Object(object)
+                    if heap::namespace_of(object) == Some(super::Global::FunctionPrototype) =>
+                {
+                    "function".to_owned()
+                }
                 JsValue::Object(_) => "object".to_owned(),
                 JsValue::Function(_) => "function".to_owned(),
                 other => format!(

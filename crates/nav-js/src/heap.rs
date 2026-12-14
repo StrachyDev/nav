@@ -220,6 +220,20 @@ pub(crate) enum Internal {
     /// The wrapper of an object of the realm's host: its class and its
     /// identity, see `host.rs`.
     Host,
+    /// An iterator object, walking what its kind says (see
+    /// `builtins::iterator`).
+    Iterator(IterSource),
+}
+
+/// What a built-in iterator object walks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IterSource {
+    Array,
+    String,
+    Map,
+    Set,
+    /// The matches of `String.prototype.matchAll`.
+    RegExpString,
 }
 
 impl Internal {
@@ -231,6 +245,11 @@ impl Internal {
             Self::Promise => "Promise",
             Self::RegExp => "RegExp",
             Self::Host => "Object",
+            Self::Iterator(IterSource::Array) => "Array Iterator",
+            Self::Iterator(IterSource::String) => "String Iterator",
+            Self::Iterator(IterSource::Map) => "Map Iterator",
+            Self::Iterator(IterSource::Set) => "Set Iterator",
+            Self::Iterator(IterSource::RegExpString) => "RegExp String Iterator",
         }
     }
 }
@@ -711,9 +730,11 @@ pub(crate) fn global(global: Global) -> Result<JsValue, Error> {
     if let Some(object) = existing {
         return Ok(JsValue::Object(object));
     }
-    // `TypeError.prototype` and its siblings inherit from `Error.prototype`.
+    // `TypeError.prototype` and its siblings inherit from `Error.prototype`,
+    // the prototypes of the iterators from `%IteratorPrototype%`.
     let proto = match builtins::ErrorType::of_prototype(global) {
         Some(kind) if kind != builtins::ErrorType::Error => self::global(Global::ErrorPrototype)?,
+        _ if global.iterator_source().is_some() => self::global(Global::IteratorPrototype)?,
         _ => JsValue::Undefined,
     };
     let object = allocate(JsObject {
@@ -878,6 +899,15 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
             names.push(Arc::from("length"));
         }
         Class::Object | Class::Error | Class::Internal(_) => {}
+        // The prototypes whose members the engine knows all of.
+        Class::Namespace(global) if builtins::namespace_own_names(global).is_some() => {
+            names.extend(
+                builtins::namespace_own_names(global)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|name| Arc::from(*name)),
+            );
+        }
         _ => {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -997,7 +1027,15 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
                 Some(Callable::Builtin(builtin)) if builtins::static_member(*builtin, &name).is_some()
             ),
         },
-        Class::Namespace(global) => builtins::namespace_member(global, &name).is_some(),
+        Class::Namespace(global) => {
+            if builtins::namespace_member(global, &name).is_some() {
+                true
+            } else if builtins::unprovided_member(None, Some(global), &name) {
+                return Err(unprovided(&name));
+            } else {
+                false
+            }
+        }
         Class::Object | Class::Error | Class::Internal(_) | Class::Cell => false,
     })
 }
@@ -1335,13 +1373,14 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
 }
 
 /// A value as V8 shows it in an error message about it, without running
-/// any of the script's code: an object by its constructor's name.
+/// any of the script's code (`NoSideEffectsToString`): an object by the
+/// `constructor` it has as data, `#<Map>`, or by its tag, `[object Array]`.
 pub(crate) fn shown(value: &JsValue) -> String {
     match value {
-        JsValue::Object(object) => {
+        JsValue::Object(object) => builtins::receiver_text(value).unwrap_or_else(|_| {
             let name = constructor_name(object).ok().flatten();
             format!("#<{}>", name.as_deref().unwrap_or("Object"))
-        }
+        }),
         JsValue::Function(function) => function_source(function).to_string(),
         other => {
             value::to_js_string(other).map_or_else(|_| "?".to_owned(), |text| text.to_string())
@@ -1852,10 +1891,14 @@ impl Drop for JsObject {
 }
 
 /// Moves the object references out of `object` into `pending`: its
-/// properties, accessors, elements and prototype.
+/// properties, accessors, elements and prototype. An iterator of a map or
+/// a set gives back its cursor first.
 fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>) {
     if object.class == Class::Internal(Internal::Host) {
         crate::host::wrapper_freed(&object.elements);
+    }
+    if is_keyed_iterator(object) {
+        release_cursor(object);
     }
     let values = object
         .properties
@@ -1871,6 +1914,37 @@ fn take_children(object: &mut JsObject, pending: &mut Vec<Rc<RefCell<JsObject>>>
             }
         }
     }
+}
+
+/// Gives back the cursor of an iterator of a map or a set that dies before
+/// its end, so that the map stops keeping its place. A map borrowed at
+/// that moment keeps the cursor registered, never a panic; either way the
+/// iterator forgets its handle, which another iteration may get next.
+#[cold]
+#[inline(never)]
+fn release_cursor(object: &mut JsObject) {
+    let (Some(JsValue::Object(source)), Some(JsValue::Number(place))) = (
+        object.elements.get(builtins::ITER_SOURCE),
+        object.elements.get(builtins::ITER_PLACE),
+    ) else {
+        return;
+    };
+    if let Ok(mut map) = source.0.try_borrow_mut()
+        && let Some(index) = map.index.as_mut()
+    {
+        index.release(*place as usize);
+    }
+    if let Some(slot) = object.elements.get_mut(builtins::ITER_PLACE) {
+        *slot = JsValue::Undefined;
+    }
+}
+
+/// Whether `object` is an iterator of a map or a set.
+fn is_keyed_iterator(object: &JsObject) -> bool {
+    matches!(
+        object.class,
+        Class::Internal(Internal::Iterator(IterSource::Map | IterSource::Set))
+    )
 }
 
 fn children(object: &JsObject) -> impl Iterator<Item = usize> + '_ {
@@ -1937,6 +2011,9 @@ fn collect_cycles() {
     for (position, rc) in entries.iter().enumerate() {
         if !alive[position] {
             let mut object = rc.borrow_mut();
+            if is_keyed_iterator(&object) {
+                release_cursor(&mut object);
+            }
             let properties = std::mem::take(&mut object.properties);
             for property in properties {
                 match property.slot {
@@ -2455,6 +2532,14 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
             "changing the prototype of a Map or a Set is not supported yet",
         ));
     }
+    // Nor does an iterator, and no object inherits from one: its tag, its
+    // `next` and its missing `return` stay those of its kind.
+    if matches!(object.class(), Class::Internal(Internal::Iterator(_))) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing the prototype of an iterator is not supported yet",
+        ));
+    }
     let proto = match proto {
         JsValue::Null => JsValue::Null,
         JsValue::Object(target) | JsValue::Function(target) => {
@@ -2474,6 +2559,14 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
                         return Err(Error::new(
                             ErrorKind::Unsupported,
                             "objects inheriting from `Map.prototype` or `Set.prototype` are not supported yet",
+                        ));
+                    }
+                    if matches!(current.class(), Class::Namespace(global) if global.iterator_source().is_some() || global == Global::IteratorPrototype)
+                        || matches!(current.class(), Class::Internal(Internal::Iterator(_)))
+                    {
+                        return Err(Error::new(
+                            ErrorKind::Unsupported,
+                            "objects inheriting from an iterator or its prototypes are not supported yet",
                         ));
                     }
                     let next = current.0.borrow().proto.clone();
@@ -2583,6 +2676,7 @@ fn object_assign(
             format!("changing `{}` is not supported yet", global.name()),
         ));
     }
+    refuse_protocol(class, &name)?;
     let read_only = |what: String| {
         if strict {
             Err(type_error(format!(
@@ -2708,6 +2802,18 @@ fn object_assign(
             }
             Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
             Some((Slot::Data(_), true)) => break,
+            // `constructor` of `%IteratorPrototype%`: its setter defines an
+            // own property, except on the prototype itself.
+            None if matches!(
+                namespace_of(&next).and_then(|global| builtins::namespace_member(global, &name)),
+                Some(Member::Getter(Builtin::IteratorConstructorGetter))
+            ) =>
+            {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "setting `constructor` of an iterator is not supported yet",
+                ));
+            }
             // `size` of `Map.prototype`: a getter without a setter.
             None if matches!(
                 namespace_of(&next).and_then(|global| builtins::namespace_member(global, &name)),
@@ -2724,6 +2830,19 @@ fn object_assign(
     let previous = insert_property(&mut object.0.borrow_mut().properties, name, value);
     drop(previous);
     Ok(Assigned::Done)
+}
+
+/// Refuses an own `next` or `return` on an iterator object: the iteration
+/// protocol would call them, where the engine steps the iterator itself.
+fn refuse_protocol(class: Class, name: &str) -> Result<(), Error> {
+    if matches!(class, Class::Internal(Internal::Iterator(_))) && matches!(name, "next" | "return")
+    {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("an own `{name}` on an iterator is not supported yet"),
+        ));
+    }
+    Ok(())
 }
 
 fn accessor_write(
@@ -2768,6 +2887,7 @@ pub(crate) fn define_own(
         };
     }
     let name = key.name();
+    refuse_protocol(object.class(), &name)?;
     let previous = {
         let mut inner = object.0.borrow_mut();
         let existing = inner

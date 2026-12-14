@@ -533,16 +533,41 @@ pub(crate) enum IterKind {
     Property,
 }
 
+/// How [`Intrinsic::Iterate`] hands over what an iterable gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IterMode {
+    /// Every value, in a new array: what spread takes.
+    Copy,
+    /// An array whose elements a pattern reads by index: an array itself,
+    /// the code points of a string, or the first `count` values of
+    /// anything else. Only for patterns that run no code between two
+    /// steps, which then cannot tell.
+    Take,
+    /// The same, except that an iterator object comes itself, to be
+    /// stepped by [`Intrinsic::IterAt`] as the pattern reads it: for
+    /// assignments to names, which run no code but may throw between two
+    /// steps (a constant, the temporal dead zone), after which the script
+    /// may use the iterator again.
+    Share,
+    /// An iterator a pattern steps with [`Intrinsic::IterAt`], one element
+    /// at a time, for patterns whose defaults, nested patterns or targets
+    /// run code between two steps.
+    Step,
+}
+
+/// The `count` of [`Intrinsic::Iterate`] that takes every value.
+pub(crate) const EVERY: u32 = u32::MAX;
+
 /// An operation the parser writes when it turns destructuring, spread and
 /// `for...of` into simpler code; its operands are the expression's `args`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Intrinsic {
-    /// The values an iterable gives, as an array: an array itself when
-    /// `live` (a loop sees it change), else a copy; the code points of a
-    /// string.
+    /// What an iterable gives, handed over as `mode` says: what a pattern
+    /// takes stops at `count` values, [`EVERY`] for all of them.
     Iterate {
-        live: bool,
+        mode: IterMode,
         kind: IterKind,
+        count: u32,
         text: Arc<str>,
     },
     /// Its operand, unless `null` or `undefined`, which an object pattern
@@ -556,8 +581,13 @@ pub(crate) enum Intrinsic {
     /// A new object with the own enumerable properties of the first
     /// operand, except the keys the others give.
     ObjectRest,
-    /// The elements of an array from this index on.
+    /// The elements of an array from this index on, or every value an
+    /// iterator has left.
     ArrayRest(usize),
+    /// Element `n` of what [`Intrinsic::Iterate`] handed over: of an
+    /// array, by index; of an iterator, its next value, `undefined` once it
+    /// is done. A pattern reads its elements in order, holes included.
+    IterAt(usize),
     /// The keys `for...in` visits.
     ForInKeys,
     /// Whether a key `for...in` is about to visit is still there.
@@ -587,16 +617,16 @@ pub(crate) enum Intrinsic {
         increment: bool,
         prefix: bool,
     },
-    /// Starts the iteration of `for...of`: a hidden iterator that reads an
-    /// array by index while its length allows, a string by code points,
-    /// a map or a set through a cursor the map keeps up to date.
+    /// Starts the iteration of `for...of`: a hidden iterator object that
+    /// reads an array by index while its length allows, a string by code
+    /// points, a map or a set through a cursor the map keeps up to date,
+    /// or steps an iterator object. Dropping it when the loop ends gives
+    /// back its cursor.
     Iterator { kind: IterKind, text: Arc<str> },
     /// Moves the iterator to its next value: whether there is one.
     IterNext,
     /// The value the iterator is at.
     IterValue,
-    /// Ends the iteration, at the end or when the loop leaves early.
-    IterClose,
     /// `new` on the first operand with the elements of the second.
     Construct(Arc<str>),
 }

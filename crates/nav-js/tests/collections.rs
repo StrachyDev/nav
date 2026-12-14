@@ -115,18 +115,11 @@ fn random_collection_programs_match_javascript() {
     check_table(include_str!("data/collection-programs.tsv"), 300);
 }
 
-/// What needs iterators, or an object inheriting from the prototypes of
-/// `Map` and `Set`, is refused rather than approximated.
+/// What needs iterators the script defines, or an object inheriting from
+/// the prototypes of `Map` and `Set`, is refused rather than approximated.
 #[test]
 fn what_needs_iterators_is_unsupported() {
     let scripts = [
-        "new Map().keys()",
-        "new Map([[1, 2]]).values()",
-        "new Map().entries()",
-        "new Set([1]).values()",
-        "new Set().keys()",
-        "new Set().entries()",
-        "Array.from(Set.prototype)",
         "new Set([1]).union({size: 1, has() { return true; }, keys() { return {}; }})",
         "new Set([1]).isSubsetOf({size: 1, has: Set.prototype.has, keys: Set.prototype.keys})",
         "let s = new Set([1]); s.has = () => true; new Set([1]).intersection(s)",

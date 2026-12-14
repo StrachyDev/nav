@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use super::{Args, Builtin, ErrorType, Global, Invoke, WORK_PER_STEP, index_key, type_error};
+use super::{Args, Builtin, ErrorType, Global, Invoke, WORK_PER_STEP, type_error};
 use crate::heap::{self, Callable, Internal, ObjectRef, PropertyKey};
 use crate::number::number_to_string;
 use crate::value::{self, JsValue};
@@ -1124,55 +1124,22 @@ fn element(cx: &mut Args<'_>, builtin: Builtin) -> Result<JsValue, Error> {
 }
 
 /// Iterating one of the iterables the engine has: arrays, element by
-/// element as long as the length allows, and strings, by code point.
-enum Iteration {
-    Array { array: ObjectRef, index: usize },
-    String { chars: Vec<char>, index: usize },
-    Done,
-}
+/// element as long as the length allows, strings by code point, maps,
+/// sets and iterator objects (see [`super::iterator`]).
+struct Iteration(ObjectRef);
 
 impl Iteration {
     /// `GetIterator(value, sync)`.
     fn new(value: &JsValue) -> Result<Self, Error> {
-        match value {
-            JsValue::String(text) => Ok(Self::String {
-                chars: text.chars().collect(),
-                index: 0,
-            }),
-            JsValue::Object(object) if heap::is_array(value) => Ok(Self::Array {
-                array: object.clone(),
-                index: 0,
-            }),
-            other => Err(not_iterable(other)?),
+        match super::iterator::classify(value)? {
+            Some(iterable) => Ok(Self(super::iterator::open(iterable)?)),
+            None => Err(not_iterable(value)?),
         }
     }
 
     /// `IteratorStepValue`.
     fn next(&mut self, invoke: &mut dyn Invoke) -> Result<Option<JsValue>, Error> {
-        let value = match self {
-            Self::Array { array, index } => {
-                if *index >= heap::array_length(array) {
-                    None
-                } else {
-                    let element =
-                        super::get(invoke, &JsValue::Object(array.clone()), &index_key(*index))?;
-                    *index += 1;
-                    Some(element)
-                }
-            }
-            Self::String { chars, index } => {
-                let next = chars
-                    .get(*index)
-                    .map(|ch| JsValue::String(Arc::from(ch.to_string())));
-                *index += 1;
-                next
-            }
-            Self::Done => None,
-        };
-        if value.is_none() {
-            *self = Self::Done;
-        }
-        Ok(value)
+        super::iterator::step(invoke, &self.0)
     }
 }
 
@@ -1190,10 +1157,8 @@ pub(super) fn iterate_to_list(
     Ok(list)
 }
 
-/// V8's error for a value that is not iterable. An object is known not to
-/// be one only when nothing on its chain could define `Symbol.iterator`:
-/// other built-in kinds (a `Map`) and array or string prototypes are
-/// refused.
+/// V8's error for a value that is not iterable: [`super::iterator::classify`]
+/// found no iterator on its chain.
 fn not_iterable(value: &JsValue) -> Result<Error, Error> {
     let described = match value {
         JsValue::Undefined => "undefined".to_owned(),
@@ -1202,44 +1167,13 @@ fn not_iterable(value: &JsValue) -> Result<Error, Error> {
         JsValue::Number(number) => format!("number {}", number_to_string(*number)),
         JsValue::Function(_) => "function".to_owned(),
         JsValue::String(_) => return Err(internal("a string is iterable")),
-        JsValue::Object(_) => {
-            let mut current = value.clone();
-            for _ in 0..MAX_CHAIN {
-                let known = match &current {
-                    JsValue::Function(_) => true,
-                    JsValue::Object(object) => match heap::namespace_of(object) {
-                        Some(global) => {
-                            matches!(
-                                global,
-                                Global::ObjectPrototype
-                                    | Global::FunctionPrototype
-                                    | Global::NumberPrototype
-                                    | Global::BooleanPrototype
-                                    | Global::PromisePrototype
-                                    | Global::Math
-                                    | Global::Json
-                                    | Global::Console
-                            ) || ErrorType::of_prototype(global).is_some()
-                        }
-                        None => {
-                            matches!(heap::internal_kind(object), None | Some(Internal::Promise))
-                                && !heap::is_array(&current)
-                        }
-                    },
-                    _ => break,
-                };
-                if !known {
-                    return Err(super::unsupported(
-                        "iterating an object other than an array or a string is not supported yet",
-                    ));
-                }
-                current = heap::prototype_of(&current)?;
-            }
-            if current.as_object().is_some() {
-                return Err(chain_too_long());
-            }
-            "object".to_owned()
+        // A function in V8, a namespace here.
+        JsValue::Object(object)
+            if heap::namespace_of(object) == Some(Global::FunctionPrototype) =>
+        {
+            "function".to_owned()
         }
+        JsValue::Object(_) => "object".to_owned(),
     };
     Ok(type_error(format!(
         "{described} is not iterable (cannot read property Symbol(Symbol.iterator))"
