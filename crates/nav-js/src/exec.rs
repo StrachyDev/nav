@@ -296,6 +296,10 @@ impl Invoke for Machine<'_> {
         self.nesting -= 1;
     }
 
+    fn arguments(&mut self, capacity: usize) -> Vec<JsValue> {
+        self.spare_vec(capacity)
+    }
+
     fn construct(
         &mut self,
         callee: JsValue,

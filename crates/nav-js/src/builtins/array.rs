@@ -364,7 +364,7 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
         let mut mapped = Vec::new();
         while let Some(item) = super::iterator::step(cx.invoke, &iterator)? {
             let index = JsValue::Number(mapped.len() as f64);
-            mapped.push(cx.call(&map, this_arg.clone(), vec![item, index])?);
+            mapped.push(cx.call_with(&map, this_arg.clone(), [item, index])?);
             check_length(mapped.len())?;
         }
         return array(mapped);
@@ -385,10 +385,10 @@ fn from(cx: &mut Args<'_>) -> Result<JsValue, Error> {
     }
     let mut mapped = Vec::with_capacity(values.len());
     for (index, value) in values.into_iter().enumerate() {
-        mapped.push(cx.call(
+        mapped.push(cx.call_with(
             &map,
             this_arg.clone(),
-            vec![value, JsValue::Number(index as f64)],
+            [value, JsValue::Number(index as f64)],
         )?);
     }
     array(mapped)
@@ -489,8 +489,8 @@ fn iterate(
             continue;
         }
         let value = element(cx, this, index)?;
-        let args = vec![value.clone(), JsValue::Number(index as f64), this.clone()];
-        let result = cx.call(&function, this_arg.clone(), args)?;
+        let args = [value.clone(), JsValue::Number(index as f64), this.clone()];
+        let result = cx.call_with(&function, this_arg.clone(), args)?;
         let truthy = value::to_boolean(&result);
         match builtin {
             Builtin::ArrayForEach => {}
@@ -570,13 +570,13 @@ fn reduce(
             continue;
         }
         let value = element(cx, this, index)?;
-        let args = vec![
+        let args = [
             accumulator,
             value,
             JsValue::Number(index as f64),
             this.clone(),
         ];
-        accumulator = cx.call(function, JsValue::Undefined, args)?;
+        accumulator = cx.call_with(function, JsValue::Undefined, args)?;
     }
     Ok(accumulator)
 }
@@ -659,7 +659,7 @@ fn sort(
             .collect();
     } else {
         super::sort::sort(&mut defined, &mut |a, b| {
-            let result = cx.call(comparator, JsValue::Undefined, vec![a.clone(), b.clone()])?;
+            let result = cx.call_with(comparator, JsValue::Undefined, [a.clone(), b.clone()])?;
             let number = value::to_number(&result)?;
             Ok(if number.is_nan() { 0.0 } else { number })
         })?;
