@@ -244,7 +244,6 @@ fn outside_the_subset_is_unsupported() {
         "let x = 5n;",
         "let x = 1_000;",
         "let x = 017;",
-        "let é = 1;",
         "function f() {} function f() {}",
         "function* g() {}",
         "this;",

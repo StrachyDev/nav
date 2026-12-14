@@ -73,18 +73,43 @@ fn is_line_terminator(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
+/// A character that may start an identifier: ASCII letters, `$`, `_`, and
+/// the letters of Unicode. JavaScript's `ID_Start` differs from Unicode's
+/// letters only in characters scripts do not use in names.
 fn is_identifier_start(ch: char) -> bool {
-    ch.is_ascii_alphabetic() || ch == '$' || ch == '_'
+    ch.is_ascii_alphabetic() || ch == '$' || ch == '_' || (!ch.is_ascii() && ch.is_alphabetic())
 }
 
 fn is_identifier_part(ch: char) -> bool {
-    is_identifier_start(ch) || ch.is_ascii_digit()
+    is_identifier_start(ch)
+        || ch.is_ascii_digit()
+        || (!ch.is_ascii() && ch.is_alphanumeric())
+        || matches!(ch, '\u{200C}' | '\u{200D}')
+        || is_combining_mark(ch)
 }
 
-/// Identifiers are ASCII only: telling Unicode identifier characters apart
-/// exactly needs tables the crate does not carry.
+/// The combining marks scripts write in names, by their main blocks.
+fn is_combining_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0487}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// What the lexer refuses rather than guesses: Unicode escapes in names,
+/// and characters outside ASCII it cannot classify.
 fn is_unsupported_identifier_char(ch: char) -> bool {
-    ch == '\\' || (!ch.is_ascii() && ch.is_alphanumeric())
+    ch == '\\' || (!ch.is_ascii() && !ch.is_whitespace() && !is_identifier_part(ch))
 }
 
 fn radix_of(prefix: u8) -> Option<u32> {
@@ -162,7 +187,7 @@ impl Lexer<'_> {
             } else if is_unsupported_identifier_char(ch) {
                 return Err(self.error(
                     ErrorKind::Unsupported,
-                    "only ASCII identifiers are supported",
+                    "Unicode escapes and this character are not supported in names yet",
                     start,
                 ));
             } else {
@@ -226,13 +251,13 @@ impl Lexer<'_> {
     }
 
     fn identifier(&mut self, start: usize) -> Result<Token, Error> {
-        while self.peek().is_some_and(is_identifier_part) {
-            self.pos += 1;
+        while let Some(ch) = self.peek().filter(|ch| is_identifier_part(*ch)) {
+            self.pos += ch.len_utf8();
         }
         if self.peek().is_some_and(is_unsupported_identifier_char) {
             return Err(self.error(
                 ErrorKind::Unsupported,
-                "only ASCII identifiers are supported",
+                "Unicode escapes and this character are not supported in names yet",
                 start,
             ));
         }
@@ -582,8 +607,8 @@ impl Lexer<'_> {
         }
         let pattern = Box::from(&self.source[body..self.pos - 1]);
         let flags = self.pos;
-        while self.peek().is_some_and(is_identifier_part) {
-            self.pos += 1;
+        while let Some(ch) = self.peek().filter(|ch| is_identifier_part(*ch)) {
+            self.pos += ch.len_utf8();
         }
         if self
             .peek()

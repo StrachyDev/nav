@@ -25,6 +25,7 @@ pub(super) fn static_member(name: &str) -> Option<Member> {
         "getPrototypeOf" => Builtin::ObjectGetPrototypeOf,
         "setPrototypeOf" => Builtin::ObjectSetPrototypeOf,
         "defineProperty" => Builtin::ObjectDefineProperty,
+        "defineProperties" => Builtin::ObjectDefineProperties,
         "getOwnPropertyNames" => Builtin::ObjectGetOwnPropertyNames,
         _ => return None,
     }))
@@ -47,27 +48,64 @@ fn define_property(cx: &mut Args<'_>) -> Result<JsValue, Error> {
         return Err(type_error("Object.defineProperty called on non-object"));
     };
     let key = heap::property_key(&cx.arg(1))?;
-    let descriptor = cx.arg(2);
-    if descriptor.as_object().is_none() {
-        return Err(type_error(format!(
-            "Property description must be an object: {}",
-            value::to_js_string(&descriptor)?
-        )));
+    let definition = to_definition(cx, &cx.arg(2))?;
+    define_checked(&target, &object, &key, definition)?;
+    Ok(target)
+}
+
+/// `Object.defineProperties`: every descriptor is read before any
+/// property is defined, as the standard orders it.
+fn define_properties(cx: &mut Args<'_>) -> Result<JsValue, Error> {
+    let target = cx.arg(0);
+    let Some(object) = target.as_object().cloned() else {
+        return Err(type_error("Object.defineProperties called on non-object"));
+    };
+    let properties = cx.arg(1);
+    let keys = own_keys(&properties)?;
+    let mut definitions = Vec::with_capacity(keys.len());
+    for key in keys {
+        let key = PropertyKey::from_name(key);
+        let descriptor = cx.get(&properties, &key)?;
+        definitions.push((key, to_definition(cx, &descriptor)?));
     }
-    if heap::is_array(&target) || matches!(target, JsValue::Function(_)) {
+    for (key, definition) in definitions {
+        define_checked(&target, &object, &key, definition)?;
+    }
+    Ok(target)
+}
+
+/// Defines what a descriptor says, where the engine can do it exactly.
+fn define_checked(
+    target: &JsValue,
+    object: &heap::ObjectRef,
+    key: &PropertyKey,
+    definition: heap::Definition,
+) -> Result<(), Error> {
+    if heap::is_array(target) || matches!(target, JsValue::Function(_)) {
         return Err(unsupported(
             "`Object.defineProperty` on an array or a function is not supported yet",
         ));
     }
-    if heap::has_own(&object, &key)? {
+    if heap::has_own(object, key)? {
         return Err(unsupported(
             "redefining an existing property with `Object.defineProperty` is not supported yet",
         ));
     }
+    heap::define_own(object, key, definition)
+}
+
+/// `ToPropertyDescriptor`: the fields read in the standard's order.
+fn to_definition(cx: &mut Args<'_>, descriptor: &JsValue) -> Result<heap::Definition, Error> {
+    if descriptor.as_object().is_none() {
+        return Err(type_error(format!(
+            "Property description must be an object: {}",
+            value::to_js_string(descriptor)?
+        )));
+    }
     let mut field = |name: &str| -> Result<Option<JsValue>, Error> {
-        if heap::has_in(&JsValue::String(Arc::from(name)), &descriptor)? {
+        if heap::has_in(&JsValue::String(Arc::from(name)), descriptor)? {
             Ok(Some(
-                cx.get(&descriptor, &PropertyKey::Name(Arc::from(name)))?,
+                cx.get(descriptor, &PropertyKey::Name(Arc::from(name)))?,
             ))
         } else {
             Ok(None)
@@ -82,7 +120,7 @@ fn define_property(cx: &mut Args<'_>) -> Result<JsValue, Error> {
     let flag = |value: Option<JsValue>| value.is_some_and(|value| value::to_boolean(&value));
     let enumerable = flag(enumerable);
     let configurable = flag(configurable);
-    let definition = if get.is_some() || set.is_some() {
+    if get.is_some() || set.is_some() {
         if value.is_some() || writable.is_some() {
             return Err(type_error(
                 "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, #<Object>",
@@ -98,22 +136,19 @@ fn define_property(cx: &mut Args<'_>) -> Result<JsValue, Error> {
                 )));
             }
         }
-        heap::Definition::Accessor {
+        return Ok(heap::Definition::Accessor {
             get: Some(get.unwrap_or(JsValue::Undefined)),
             set: Some(set.unwrap_or(JsValue::Undefined)),
             enumerable,
             configurable,
-        }
-    } else {
-        heap::Definition::Data {
-            value: value.unwrap_or(JsValue::Undefined),
-            enumerable,
-            writable: flag(writable),
-            configurable,
-        }
-    };
-    heap::define_own(&object, &key, definition)?;
-    Ok(target)
+        });
+    }
+    Ok(heap::Definition::Data {
+        value: value.unwrap_or(JsValue::Undefined),
+        enumerable,
+        writable: flag(writable),
+        configurable,
+    })
 }
 
 fn null_error() -> Error {
@@ -255,6 +290,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             target
         }
         Builtin::ObjectDefineProperty => define_property(&mut cx)?,
+        Builtin::ObjectDefineProperties => define_properties(&mut cx)?,
         Builtin::ObjectGetOwnPropertyNames => {
             let target = cx.arg(0);
             let names = match &target {

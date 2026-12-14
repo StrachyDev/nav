@@ -55,6 +55,10 @@ const cases = [
   ["Object.defineProperty(globalThis, 'ro', { value: 1, writable: false }); 0", "ro = 2; ro"], ["function g() { return 1; }", "globalThis.g = () => 2; g()"],
   ["var later;", "function read() { return later; }", "globalThis.later = 'set'; read()"], ["const o = { m() { return this === globalThis; } }; const m = o.m;", "[o.m(), m()]"],
   ["typeof notThere"], ["globalThis.notThere"], ["let r; try { notThere; } catch (e) { r = e.message; } r"],
+  ["typeof global"], ["typeof process"], ["let r; try { require('x'); } catch (e) { r = e.message; } r"],
+  ["const o = Object.defineProperties({}, { a: { value: 1, enumerable: true }, b: { get() { return 2; } } }); [o.a, o.b, Object.keys(o).join()]"],
+  ["let r; try { Object.defineProperties({}, { a: { value: 1 }, b: 5 }); } catch (e) { r = e.message; } r"], ["let r; try { Object.defineProperties(1, {}); } catch (e) { r = e.message; } r"],
+  ["const café = 1; const ñandú = café + 1; const π = 3; [café, ñandú, π]"], ["var żółw = 'ok';", "globalThis.żółw"],
   // Microtasks after each script.
   ["let log = []; Promise.resolve().then(() => log.push('micro1'));", "log.push('script2'); log.join()"],
   ["async function f() { await null; return 'done'; }", "f().then((v) => console.log(v)); 'sync'", "'third'"],

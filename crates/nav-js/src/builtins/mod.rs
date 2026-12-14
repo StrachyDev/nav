@@ -109,6 +109,7 @@ builtins! {
     ObjectGetPrototypeOf => "getPrototypeOf", 1, object;
     ObjectSetPrototypeOf => "setPrototypeOf", 2, object;
     ObjectDefineProperty => "defineProperty", 3, object;
+    ObjectDefineProperties => "defineProperties", 2, object;
     ObjectGetOwnPropertyNames => "getOwnPropertyNames", 1, object;
     ObjectToString => "toString", 0, object;
     ObjectValueOf => "valueOf", 0, object;
@@ -717,7 +718,6 @@ pub(crate) fn unprovided_member(
     name: &str,
 ) -> bool {
     const OBJECT: &[&str] = &[
-        "defineProperties",
         "freeze",
         "getOwnPropertyDescriptor",
         "getOwnPropertyDescriptors",

@@ -234,10 +234,21 @@ fn global_has(name: &str) -> Result<Option<ObjectRef>, Error> {
     Ok(found.then_some(global))
 }
 
+/// Globals of Node.js that browsers, and Node.js's `vm` contexts, lack:
+/// in a realm they are simply not defined.
+const NODE_ONLY: &[&str] = &[
+    "global", "process", "require", "module", "exports", "Buffer",
+];
+
+/// Whether a missing `name` is refused rather than not defined.
+fn refused(name: &str) -> bool {
+    crate::parser::UNSUPPORTED_GLOBALS.contains(&name) && !NODE_ONLY.contains(&name)
+}
+
 /// A name nobody declared: an error, or a refusal for a global browsers
 /// have that the engine does not provide yet.
 fn missing(name: &str) -> Error {
-    if crate::parser::UNSUPPORTED_GLOBALS.contains(&name) {
+    if refused(name) {
         Error::new(
             ErrorKind::Unsupported,
             format!("the global `{name}` is not supported yet"),
@@ -265,7 +276,7 @@ pub(crate) fn type_of(invoke: &mut dyn Invoke, name: &str) -> Result<JsValue, Er
     if binding(name).is_some() || global_has(name)?.is_some() {
         return Ok(JsValue::string(value::type_of(&get(invoke, name)?)));
     }
-    if crate::parser::UNSUPPORTED_GLOBALS.contains(&name) {
+    if refused(name) {
         return Err(missing(name));
     }
     Ok(JsValue::string("undefined"))
