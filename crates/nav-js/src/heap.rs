@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::ast::{FuncId, FunctionKind};
 use crate::builtins::{self, Builtin, Global, KeyIndex, Member};
 use crate::number::number_to_string;
-use crate::value::{self, JsValue};
+use crate::value::{self, JsValue, Symbol};
 use crate::{Error, ErrorKind};
 
 /// Longest array, in elements.
@@ -314,10 +314,47 @@ struct JsObject {
     index: Option<Box<KeyIndex>>,
 }
 
+/// The key a property is stored under: a name, or a symbol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
+    Name(Arc<str>),
+    Symbol(Symbol),
+}
+
+impl Key {
+    /// The name, unless the key is a symbol.
+    pub(crate) fn as_name(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Symbol(_) => None,
+        }
+    }
+
+    /// Whether the key is the name `text`.
+    pub(crate) fn is(&self, text: &str) -> bool {
+        matches!(self, Self::Name(name) if &**name == text)
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name),
+            Self::Symbol(symbol) => f.write_str(&symbol.descriptive()),
+        }
+    }
+}
+
+impl From<Arc<str>> for Key {
+    fn from(name: Arc<str>) -> Self {
+        Self::Name(name)
+    }
+}
+
 /// A named property.
 #[derive(Clone)]
 struct Property {
-    key: Arc<str>,
+    key: Key,
     slot: Slot,
     enumerable: bool,
     /// For a data property, whether it can be assigned.
@@ -359,7 +396,7 @@ impl Slot {
 }
 
 impl Property {
-    fn data(key: Arc<str>, value: JsValue) -> Self {
+    fn data(key: Key, value: JsValue) -> Self {
         Self {
             key,
             slot: Slot::Data(value),
@@ -379,11 +416,17 @@ fn put_property(properties: &mut Vec<Property>, property: Property) -> Option<Pr
     {
         return Some(std::mem::replace(slot, property));
     }
-    match array_index(&property.key) {
+    match property.key.as_name().and_then(|name| array_index(name)) {
         Some(index) => {
             let position = properties
                 .iter()
-                .position(|other| array_index(&other.key).is_none_or(|other| other > index))
+                .position(|other| {
+                    other
+                        .key
+                        .as_name()
+                        .and_then(|name| array_index(name))
+                        .is_none_or(|other| other > index)
+                })
                 .unwrap_or(properties.len());
             properties.insert(position, property);
         }
@@ -395,10 +438,10 @@ fn put_property(properties: &mut Vec<Property>, property: Property) -> Option<Pr
 /// Sets data property `name` in `properties`; returns what it replaces.
 fn insert_property(
     properties: &mut Vec<Property>,
-    name: Arc<str>,
+    name: impl Into<Key>,
     value: JsValue,
 ) -> Option<Property> {
-    put_property(properties, Property::data(name, value))
+    put_property(properties, Property::data(name.into(), value))
 }
 
 /// A reference to an object. Cloning it adds a reference; dropping the last
@@ -766,6 +809,7 @@ fn member_value(member: Member) -> Result<Found, Error> {
         Member::Number(number) => JsValue::Number(number),
         Member::String(text) => JsValue::string(text),
         Member::Getter(builtin) => return Ok(Found::Getter(builtin_function(builtin)?)),
+        Member::Symbol(which) => JsValue::Symbol(builtins::symbol::well_known(which)),
     }))
 }
 
@@ -891,7 +935,7 @@ pub(crate) fn own_keys(object: &ObjectRef) -> Result<Vec<Arc<str>>, Error> {
             .properties
             .iter()
             .filter(|property| property.enumerable)
-            .map(|property| Arc::clone(&property.key)),
+            .filter_map(|property| property.key.as_name().cloned()),
     );
     Ok(keys)
 }
@@ -929,7 +973,7 @@ pub(crate) fn own_property_names(object: &ObjectRef) -> Result<Vec<Arc<str>>, Er
         inner
             .properties
             .iter()
-            .map(|property| Arc::clone(&property.key)),
+            .filter_map(|property| property.key.as_name().cloned()),
     );
     Ok(names)
 }
@@ -946,7 +990,7 @@ pub(crate) fn class_own_names(function: &ObjectRef) -> Option<Vec<Arc<str>>> {
     let stored = inner
         .properties
         .iter()
-        .map(|property| Arc::clone(&property.key));
+        .filter_map(|property| property.key.as_name().cloned());
     let mut names: Vec<Arc<str>> = vec![Arc::from("length"), Arc::from("name")];
     for name in stored {
         if !names.contains(&name) {
@@ -961,7 +1005,11 @@ pub(crate) fn class_own_names(function: &ObjectRef) -> Option<Vec<Arc<str>>> {
 /// prototypes even when it is not enumerable.
 pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
     let mut current = match value {
-        JsValue::Undefined | JsValue::Null | JsValue::Number(_) | JsValue::Boolean(_) => {
+        JsValue::Undefined
+        | JsValue::Null
+        | JsValue::Number(_)
+        | JsValue::Boolean(_)
+        | JsValue::Symbol(_) => {
             return Ok(Vec::new());
         }
         JsValue::String(text) => {
@@ -997,8 +1045,11 @@ pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
                 }
             }
             for property in &inner.properties {
-                if seen.insert(Arc::clone(&property.key)) && property.enumerable {
-                    keys.push(Arc::clone(&property.key));
+                let Some(name) = property.key.as_name() else {
+                    continue;
+                };
+                if seen.insert(Arc::clone(name)) && property.enumerable {
+                    keys.push(Arc::clone(name));
                 }
             }
         }
@@ -1021,8 +1072,15 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
         Class::Array => match key {
             PropertyKey::Index(index) => (*index as usize) < inner.elements.len(),
             PropertyKey::Name(name) => &**name == "length",
+            PropertyKey::Symbol(_) => false,
         },
-        Class::Function => match &*name {
+        Class::Function | Class::Namespace(_) if matches!(name, Key::Symbol(_)) => {
+            if let Key::Symbol(symbol) = &name {
+                builtin_symbol_own(inner.class, inner.callable.as_ref(), symbol)?;
+            }
+            false
+        }
+        Class::Function => match name.as_name().map_or("", |name| &**name) {
             "length" | "name" => true,
             "prototype" => {
                 matches!(
@@ -1030,18 +1088,23 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
                     Some(Callable::Script { meta, .. })
                         if matches!(meta.kind, FunctionKind::Declaration | FunctionKind::Expression)
                             && !meta.is_async
-                ) || matches!(&inner.callable, Some(Callable::Builtin(builtin)) if is_constructor(*builtin))
+                ) || matches!(
+                    &inner.callable,
+                    Some(Callable::Builtin(builtin))
+                        if is_constructor(*builtin) || *builtin == Builtin::SymbolConstructor
+                )
             }
-            _ => matches!(
+            name => matches!(
                 &inner.callable,
-                Some(Callable::Builtin(builtin)) if builtins::static_member(*builtin, &name).is_some()
+                Some(Callable::Builtin(builtin)) if builtins::static_member(*builtin, name).is_some()
             ),
         },
         Class::Namespace(global) => {
-            if builtins::namespace_member(global, &name).is_some() {
+            let name = name.as_name().map_or("", |name| &**name);
+            if builtins::namespace_member(global, name).is_some() {
                 true
-            } else if builtins::unprovided_member(None, Some(global), &name) {
-                return Err(unprovided(&name));
+            } else if builtins::unprovided_member(None, Some(global), name) {
+                return Err(unprovided(name));
             } else {
                 false
             }
@@ -1053,10 +1116,14 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
 /// `key in object`: own or inherited, built-in methods included.
 pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
     let Some(target) = object.as_object() else {
+        let shown = |value: &JsValue| match value {
+            JsValue::Symbol(symbol) => Ok(Arc::from(symbol.descriptive())),
+            other => value::to_js_string(other),
+        };
         return Err(type_error(format!(
             "Cannot use 'in' operator to search for '{}' in {}",
-            value::to_js_string(key)?,
-            value::to_js_string(object)?
+            shown(key)?,
+            shown(object)?
         )));
     };
     let key = property_key(key)?;
@@ -1074,6 +1141,10 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
     }
     if matches!(&key, PropertyKey::Name(name) if &**name == "__proto__") {
         return Ok(true);
+    }
+    if let PropertyKey::Symbol(symbol) = &key {
+        builtin_symbol_inherited(target.class(), symbol)?;
+        return Ok(false);
     }
     let lists: &[&[&str]] = match target.class() {
         Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
@@ -1116,6 +1187,7 @@ pub(crate) fn delete_property(
             let fixed = match key {
                 PropertyKey::Name(name) => &**name == "length",
                 PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
+                PropertyKey::Symbol(_) => false,
             };
             if fixed {
                 refuse("[object String]")
@@ -1123,7 +1195,7 @@ pub(crate) fn delete_property(
                 Ok(true)
             }
         }
-        JsValue::Number(_) | JsValue::Boolean(_) => Ok(true),
+        JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => Ok(true),
         JsValue::Object(object) | JsValue::Function(object) => {
             let class = object.class();
             let name = key.name();
@@ -1140,9 +1212,13 @@ pub(crate) fn delete_property(
                     _ => describe_target(object),
                 });
             }
+            if let Key::Symbol(symbol) = &name {
+                builtin_symbol_own(class, object.0.borrow().callable.as_ref(), symbol)?;
+            }
+            let text = name.as_name().map_or("", |name| &**name);
             match class {
-                Class::Array if &*name == "length" => return refuse("[object Array]"),
-                Class::Function if matches!(&*name, "length" | "name" | "prototype") => {
+                Class::Array if text == "length" => return refuse("[object Array]"),
+                Class::Function if matches!(text, "length" | "name" | "prototype") => {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
                         format!("deleting the `{name}` of a function is not supported"),
@@ -1152,13 +1228,13 @@ pub(crate) fn delete_property(
                 Class::Namespace(global)
                     if !strict
                         && matches!(
-                            builtins::namespace_member(global, &name),
+                            builtins::namespace_member(global, text),
                             Some(Member::Number(_))
                         ) =>
                 {
                     return Ok(false);
                 }
-                Class::Namespace(global) if builtins::namespace_member(global, &name).is_some() => {
+                Class::Namespace(global) if builtins::namespace_member(global, text).is_some() => {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
                         format!(
@@ -1311,7 +1387,7 @@ pub(crate) fn constructor_name(object: &ObjectRef) -> Result<Option<Arc<str>>, E
             .borrow()
             .properties
             .iter()
-            .find(|property| &*property.key == "constructor")
+            .find(|property| property.key.is("constructor"))
             .map(|property| property.slot.clone());
         let candidate = match (stored, holder.class()) {
             (Some(Slot::Data(function @ JsValue::Function(_))), _) => Some(function),
@@ -1514,7 +1590,7 @@ pub(crate) fn define_field(target: &JsValue, key: &str, value: JsValue) -> Resul
         .borrow()
         .properties
         .iter()
-        .any(|property| &*property.key == key && !property.configurable);
+        .any(|property| property.key.is(key) && !property.configurable);
     if fixed {
         return Err(type_error(format!("Cannot redefine property: {key}")));
     }
@@ -2057,6 +2133,7 @@ fn collect_cycles() {
 pub(crate) enum PropertyKey {
     Index(u32),
     Name(Arc<str>),
+    Symbol(Symbol),
 }
 
 impl fmt::Display for PropertyKey {
@@ -2064,6 +2141,7 @@ impl fmt::Display for PropertyKey {
         match self {
             Self::Index(index) => write!(f, "{index}"),
             Self::Name(name) => f.write_str(name),
+            Self::Symbol(symbol) => f.write_str(&symbol.descriptive()),
         }
     }
 }
@@ -2077,10 +2155,12 @@ impl PropertyKey {
         }
     }
 
-    fn name(&self) -> Arc<str> {
+    /// The key a property is stored under.
+    fn name(&self) -> Key {
         match self {
-            Self::Index(index) => Arc::from(index.to_string()),
-            Self::Name(name) => Arc::clone(name),
+            Self::Index(index) => Key::Name(Arc::from(index.to_string())),
+            Self::Name(name) => Key::Name(Arc::clone(name)),
+            Self::Symbol(symbol) => Key::Symbol(symbol.clone()),
         }
     }
 }
@@ -2115,6 +2195,7 @@ pub(crate) fn property_key(value: &JsValue) -> Result<PropertyKey, Error> {
             }
         }
         JsValue::String(text) => PropertyKey::from_name(Arc::clone(text)),
+        JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.clone()),
         other => PropertyKey::from_name(value::to_js_string(other)?),
     })
 }
@@ -2133,7 +2214,7 @@ fn unsupported_inherited(key: &PropertyKey) -> Error {
 fn inherited(lists: &[&[&str]], key: &PropertyKey) -> bool {
     match key {
         PropertyKey::Name(name) => lists.iter().any(|list| list.contains(&&**name)),
-        PropertyKey::Index(_) => false,
+        PropertyKey::Index(_) | PropertyKey::Symbol(_) => false,
     }
 }
 
@@ -2162,6 +2243,55 @@ fn unprovided(name: &str) -> Error {
         ErrorKind::Unsupported,
         format!("the built-in `{name}` is not supported yet"),
     )
+}
+
+/// Refuses a well-known symbol: the engine does not provide the
+/// properties built-in objects have under them yet.
+fn refuse_well_known(symbol: &Symbol) -> Result<(), Error> {
+    if builtins::symbol::is_well_known(symbol) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "the built-in property `[{}]` is not supported yet",
+                symbol.description().map_or("", |text| &**text)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses the own property `symbol` of a built-in object that may have
+/// one under it; a user's symbol is on none of them.
+fn builtin_symbol_own(
+    class: Class,
+    callable: Option<&Callable>,
+    symbol: &Symbol,
+) -> Result<(), Error> {
+    match (class, callable) {
+        (Class::Namespace(global), _) if !builtins::has_no_symbols(global) => {
+            refuse_well_known(symbol)
+        }
+        (Class::Function, Some(Callable::Builtin(_))) => refuse_well_known(symbol),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses the property `symbol` inherited from the built-in prototype of
+/// `class` when that prototype may have one under it.
+fn builtin_symbol_inherited(class: Class, symbol: &Symbol) -> Result<(), Error> {
+    match class {
+        // `Object.prototype` and the prototypes of errors have none.
+        Class::Object | Class::Error | Class::Cell => Ok(()),
+        // `Function.prototype[Symbol.hasInstance]`.
+        Class::Function => {
+            if builtins::symbol::well_known(builtins::symbol::WellKnown::HasInstance) == *symbol {
+                refuse_well_known(symbol)
+            } else {
+                Ok(())
+            }
+        }
+        Class::Array | Class::Namespace(_) | Class::Internal(_) => refuse_well_known(symbol),
+    }
 }
 
 fn chain_too_long() -> Error {
@@ -2195,6 +2325,23 @@ pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Err
             Builtin::NumberConstructor,
         )
         .map(Found::Value),
+        JsValue::Symbol(_) => match key {
+            PropertyKey::Name(name) if &**name == "description" => {
+                Ok(Found::Getter(builtin_function(Builtin::SymbolDescription)?))
+            }
+            // `Symbol.prototype[Symbol.toPrimitive]` and its tag.
+            PropertyKey::Symbol(symbol) => {
+                refuse_well_known(symbol)?;
+                Ok(Found::Value(JsValue::Undefined))
+            }
+            _ => inherited_property(
+                key,
+                builtins::symbol_method,
+                &[OBJECT_INHERITED],
+                Builtin::SymbolConstructor,
+            )
+            .map(Found::Value),
+        },
         JsValue::Boolean(_) => inherited_property(
             key,
             builtins::boolean_method,
@@ -2229,7 +2376,7 @@ fn object_lookup(receiver: &ObjectRef, key: &PropertyKey) -> Result<Found, Error
 fn own_lookup(
     object: &ObjectRef,
     key: &PropertyKey,
-    name: &mut Option<Arc<str>>,
+    name: &mut Option<Key>,
 ) -> Result<Option<Found>, Error> {
     let (class, callable) = {
         let inner = object.0.borrow();
@@ -2268,7 +2415,13 @@ fn own_lookup(
         }
         (inner.class, inner.callable.clone())
     };
-    let name = name.get_or_insert_with(|| key.name());
+    let name = match name.get_or_insert_with(|| key.name()) {
+        Key::Name(name) => &**name,
+        Key::Symbol(symbol) => {
+            builtin_symbol_own(class, callable.as_ref(), symbol)?;
+            return Ok(None);
+        }
+    };
     match class {
         Class::Function => function_own(object, callable.as_ref(), name),
         Class::Namespace(global) => match builtins::namespace_member(global, name) {
@@ -2290,7 +2443,10 @@ fn function_own(
         "length" => JsValue::Number(f64::from(function_length(function))),
         "name" => JsValue::String(function_name(callable)),
         "prototype" => match callable {
-            Some(Callable::Builtin(builtin)) if is_constructor(*builtin) => {
+            // `Symbol` is not a constructor, yet has a prototype.
+            Some(Callable::Builtin(builtin))
+                if is_constructor(*builtin) || *builtin == Builtin::SymbolConstructor =>
+            {
                 match Global::prototype_of(*builtin) {
                     Some(prototype) => global(prototype)?,
                     None => return Ok(None),
@@ -2328,7 +2484,7 @@ pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error>
         .borrow()
         .properties
         .iter()
-        .find(|property| &*property.key == "prototype")
+        .find(|property| property.key.is("prototype"))
         .map(|property| property.slot.clone());
     if let Some(Slot::Data(JsValue::Object(object))) = existing {
         return Ok(object);
@@ -2337,7 +2493,7 @@ pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error>
         class: Class::Object,
         callable: None,
         properties: vec![Property {
-            key: Arc::from("constructor"),
+            key: Key::Name(Arc::from("constructor")),
             slot: Slot::Data(JsValue::Function(function.clone())),
             enumerable: false,
             writable: true,
@@ -2351,7 +2507,7 @@ pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error>
     let previous = put_property(
         &mut function.0.borrow_mut().properties,
         Property {
-            key: Arc::from("prototype"),
+            key: Key::Name(Arc::from("prototype")),
             slot: Slot::Data(JsValue::Object(prototype.clone())),
             enumerable: false,
             writable: true,
@@ -2372,6 +2528,10 @@ fn builtin_inherited(
 ) -> Result<JsValue, Error> {
     if matches!(key, PropertyKey::Name(name) if &**name == "__proto__") {
         return prototype_of(&JsValue::Object(receiver.clone()));
+    }
+    if let PropertyKey::Symbol(symbol) = key {
+        builtin_symbol_inherited(last.class(), symbol)?;
+        return Ok(JsValue::Undefined);
     }
     match last.class() {
         Class::Array => inherited_property(
@@ -2444,6 +2604,11 @@ fn inherited_property(
 
 fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
     match key {
+        // `String.prototype[Symbol.iterator]`.
+        PropertyKey::Symbol(symbol) => {
+            refuse_well_known(symbol)?;
+            Ok(JsValue::Undefined)
+        }
         PropertyKey::Name(name) if &**name == "length" => {
             Ok(JsValue::Number(text.encode_utf16().count() as f64))
         }
@@ -2480,6 +2645,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
         JsValue::String(_) => Global::StringPrototype,
         JsValue::Number(_) => Global::NumberPrototype,
         JsValue::Boolean(_) => Global::BooleanPrototype,
+        JsValue::Symbol(_) => Global::SymbolPrototype,
         JsValue::Object(object) | JsValue::Function(object) => {
             let (class, proto) = {
                 let inner = object.0.borrow();
@@ -2637,12 +2803,15 @@ pub(crate) fn assign(
             "Cannot set properties of {} (setting '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) => {
+        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => {
             if strict {
+                let shown = match receiver {
+                    JsValue::Symbol(symbol) => Arc::from(symbol.descriptive()),
+                    other => value::to_js_string(other)?,
+                };
                 Err(type_error(format!(
-                    "Cannot create property '{key}' on {} '{}'",
+                    "Cannot create property '{key}' on {} '{shown}'",
                     value::type_name(receiver),
-                    value::to_js_string(receiver)?
                 )))
             } else {
                 Ok(Assigned::Done)
@@ -2688,6 +2857,9 @@ fn object_assign(
         ));
     }
     refuse_protocol(class, &name)?;
+    if let Key::Symbol(symbol) = &name {
+        builtin_symbol_own(class, object.0.borrow().callable.as_ref(), symbol)?;
+    }
     let read_only = |what: String| {
         if strict {
             Err(type_error(format!(
@@ -2762,10 +2934,10 @@ fn object_assign(
             drop(previous);
             return Ok(Assigned::Done);
         }
-        (Class::Function, _) if matches!(&*name, "length" | "name") => {
+        (Class::Function, _) if name.is("length") || name.is("name") => {
             return read_only(describe_target(object));
         }
-        (Class::Function, _) if &*name == "prototype" => {
+        (Class::Function, _) if name.is("prototype") => {
             let previous = put_property(
                 &mut object.0.borrow_mut().properties,
                 Property {
@@ -2781,25 +2953,38 @@ fn object_assign(
         }
         _ => {}
     }
-    if &*name == "__proto__" {
+    if name.is("__proto__") {
         if matches!(value, JsValue::Null) || value.as_object().is_some() {
             set_prototype(object, &value)?;
         }
         return Ok(Assigned::Done);
     }
     // A setter or a read-only property up the chain.
+    let text = name.as_name().map_or("", |name| &**name);
+    let mut last = object.clone();
     let mut current = object.0.borrow().proto.clone();
     for _ in 0..MAX_PROTO_CHAIN {
         let next = match &current {
             JsValue::Object(next) | JsValue::Function(next) => next.clone(),
+            JsValue::Undefined => {
+                // The built-in prototype the chain ends at.
+                if let Key::Symbol(symbol) = &name {
+                    builtin_symbol_inherited(last.class(), symbol)?;
+                }
+                break;
+            }
             _ => break,
         };
+        if let Key::Symbol(symbol) = &name {
+            builtin_symbol_own(next.class(), next.0.borrow().callable.as_ref(), symbol)?;
+        }
+        last = next.clone();
         // A getter without setter of a built-in prototype, such as
         // `RegExp.prototype.source`.
         // V8 names the receiver `[object Object]` there, regular expression
         // or not; for `size` of a map, below, it names it as usual.
         if let Class::Namespace(global @ Global::RegExpPrototype) = next.class()
-            && let Some(Member::Getter(_)) = builtins::namespace_member(global, &name)
+            && let Some(Member::Getter(_)) = builtins::namespace_member(global, text)
         {
             if strict {
                 return Err(type_error(format!(
@@ -2826,7 +3011,7 @@ fn object_assign(
             // `constructor` of `%IteratorPrototype%`: its setter defines an
             // own property, except on the prototype itself.
             None if matches!(
-                namespace_of(&next).and_then(|global| builtins::namespace_member(global, &name)),
+                namespace_of(&next).and_then(|global| builtins::namespace_member(global, text)),
                 Some(Member::Getter(Builtin::IteratorConstructorGetter))
             ) =>
             {
@@ -2837,7 +3022,7 @@ fn object_assign(
             }
             // `size` of `Map.prototype`: a getter without a setter.
             None if matches!(
-                namespace_of(&next).and_then(|global| builtins::namespace_member(global, &name)),
+                namespace_of(&next).and_then(|global| builtins::namespace_member(global, text)),
                 Some(Member::Getter(_))
             ) =>
             {
@@ -2855,8 +3040,9 @@ fn object_assign(
 
 /// Refuses an own `next` or `return` on an iterator object: the iteration
 /// protocol would call them, where the engine steps the iterator itself.
-fn refuse_protocol(class: Class, name: &str) -> Result<(), Error> {
-    if matches!(class, Class::Internal(Internal::Iterator(_))) && matches!(name, "next" | "return")
+fn refuse_protocol(class: Class, name: &Key) -> Result<(), Error> {
+    if matches!(class, Class::Internal(Internal::Iterator(_)))
+        && (name.is("next") || name.is("return"))
     {
         return Err(Error::new(
             ErrorKind::Unsupported,
@@ -2868,7 +3054,7 @@ fn refuse_protocol(class: Class, name: &str) -> Result<(), Error> {
 
 fn accessor_write(
     object: &ObjectRef,
-    name: &str,
+    name: &Key,
     set: JsValue,
     strict: bool,
 ) -> Result<Assigned, Error> {
@@ -2981,7 +3167,7 @@ fn cell_value(cell: &JsValue) -> JsValue {
 /// property assigned before the declaration does; an accessor there is
 /// refused.
 pub(crate) fn define_cell(object: &ObjectRef, name: &str, cell: &ObjectRef) -> Result<(), Error> {
-    let key: Arc<str> = Arc::from(name);
+    let key = Key::Name(Arc::from(name));
     let existing = object
         .0
         .borrow()
@@ -3189,14 +3375,62 @@ pub(crate) fn inspect_prefix(object: &ObjectRef) -> Option<String> {
     }
 }
 
-/// The getter and setter of an own accessor property, for rendering.
-pub(crate) fn own_accessor(object: &ObjectRef, name: &str) -> Option<(bool, bool)> {
+/// The own symbol keys of an object, in the order they were added; only
+/// the enumerable ones when `enumerable_only` is set.
+pub(crate) fn own_symbols(object: &ObjectRef, enumerable_only: bool) -> Vec<Symbol> {
     object
         .0
         .borrow()
         .properties
         .iter()
-        .find(|property| &*property.key == name)
+        .filter(|property| property.enumerable || !enumerable_only)
+        .filter_map(|property| match &property.key {
+            Key::Symbol(symbol) => Some(symbol.clone()),
+            Key::Name(_) => None,
+        })
+        .collect()
+}
+
+/// Refuses to list the own symbol keys of a built-in object that has some
+/// the engine does not provide yet: `Array.prototype[Symbol.iterator]`,
+/// `Map[Symbol.species]`, `arguments[Symbol.iterator]`...
+pub(crate) fn refuse_builtin_symbols(object: &ObjectRef) -> Result<(), Error> {
+    let inner = object.0.borrow();
+    let refused = match (inner.class, &inner.callable) {
+        (Class::Namespace(global), _) => !builtins::has_no_symbols(global),
+        (Class::Function, Some(Callable::Builtin(builtin))) => matches!(
+            builtin,
+            Builtin::ArrayConstructor
+                | Builtin::MapConstructor
+                | Builtin::SetConstructor
+                | Builtin::PromiseConstructor
+                | Builtin::RegExpConstructor
+        ),
+        (Class::Internal(Internal::Arguments), _) => true,
+        _ => false,
+    };
+    if refused {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "the symbol keys of a built-in object are not supported yet",
+        ));
+    }
+    Ok(())
+}
+
+/// The getter and setter of an own accessor property, for rendering.
+pub(crate) fn own_accessor(object: &ObjectRef, name: &str) -> Option<(bool, bool)> {
+    own_accessor_of(object, &Key::Name(Arc::from(name)))
+}
+
+/// The getter and setter of an own accessor property under `key`.
+pub(crate) fn own_accessor_of(object: &ObjectRef, key: &Key) -> Option<(bool, bool)> {
+    object
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .find(|property| property.key == *key)
         .and_then(|property| match &property.slot {
             Slot::Accessor { get, set } => Some((
                 !matches!(get, JsValue::Undefined),
@@ -3294,7 +3528,7 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
             let defines = inner
                 .properties
                 .iter()
-                .any(|property| matches!(&*property.key, "toString" | "valueOf"));
+                .any(|property| property.key.is("toString") || property.key.is("valueOf"));
             (defines, inner.proto.clone(), inner.class)
         };
         if defines {
@@ -3508,7 +3742,9 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
         render_value(element, text, active);
     }
     for property in properties.iter().filter(|property| property.enumerable) {
-        let name = &property.key;
+        let Some(name) = property.key.as_name() else {
+            continue;
+        };
         if !first {
             text.push_str(", ");
         }

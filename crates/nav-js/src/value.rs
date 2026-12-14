@@ -37,6 +37,8 @@ pub enum Value {
     Object(Arc<str>),
     /// A function, as a readable rendering such as `[Function: f]`.
     Function(Arc<str>),
+    /// A symbol, as `String` renders it: `Symbol(description)`.
+    Symbol(Arc<str>),
 }
 
 impl Value {
@@ -53,6 +55,7 @@ impl Value {
             Self::String(_) => Kind::String,
             Self::Object(_) => Kind::Object,
             Self::Function(_) => Kind::Function,
+            Self::Symbol(_) => Kind::Symbol,
         }
     }
 
@@ -67,7 +70,8 @@ impl Value {
             (Self::Boolean(a), Self::Boolean(b)) => a == b,
             (Self::String(a), Self::String(b))
             | (Self::Object(a), Self::Object(b))
-            | (Self::Function(a), Self::Function(b)) => a == b,
+            | (Self::Function(a), Self::Function(b))
+            | (Self::Symbol(a), Self::Symbol(b)) => a == b,
             _ => false,
         }
     }
@@ -81,7 +85,9 @@ impl fmt::Display for Value {
             Self::Boolean(value) => write!(f, "{value}"),
             Self::Number(value) => f.write_str(&number_to_string(*value)),
             Self::String(text) => write!(f, "{:?}", &**text),
-            Self::Object(rendering) | Self::Function(rendering) => f.write_str(rendering),
+            Self::Object(rendering) | Self::Function(rendering) | Self::Symbol(rendering) => {
+                f.write_str(rendering)
+            }
         }
     }
 }
@@ -96,6 +102,55 @@ pub(crate) enum JsValue {
     String(Arc<str>),
     Object(ObjectRef),
     Function(ObjectRef),
+    Symbol(Symbol),
+}
+
+/// A symbol: a primitive whose identity is its own, with an optional
+/// description. `Symbol.for` gives the one registered under a key.
+#[derive(Clone, Debug)]
+pub(crate) struct Symbol(std::rc::Rc<SymbolData>);
+
+#[derive(Debug)]
+pub(crate) struct SymbolData {
+    pub(crate) description: Option<Arc<str>>,
+    /// The key `Symbol.for` registered it under.
+    pub(crate) registered: bool,
+}
+
+impl Symbol {
+    pub(crate) fn new(description: Option<Arc<str>>, registered: bool) -> Self {
+        Self(std::rc::Rc::new(SymbolData {
+            description,
+            registered,
+        }))
+    }
+
+    pub(crate) fn description(&self) -> Option<&Arc<str>> {
+        self.0.description.as_ref()
+    }
+
+    pub(crate) fn is_registered(&self) -> bool {
+        self.0.registered
+    }
+
+    /// `SymbolDescriptiveString`: `Symbol(description)`.
+    pub(crate) fn descriptive(&self) -> String {
+        format!("Symbol({})", self.0.description.as_deref().unwrap_or(""))
+    }
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Symbol {}
+
+impl std::hash::Hash for Symbol {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::rc::Rc::as_ptr(&self.0).hash(state);
+    }
 }
 
 impl From<&Value> for JsValue {
@@ -106,9 +161,10 @@ impl From<&Value> for JsValue {
             Value::Null => Self::Null,
             Value::Boolean(boolean) => Self::Boolean(*boolean),
             Value::Number(number) => Self::Number(*number),
-            Value::String(text) | Value::Object(text) | Value::Function(text) => {
-                Self::String(Arc::clone(text))
-            }
+            Value::String(text)
+            | Value::Object(text)
+            | Value::Function(text)
+            | Value::Symbol(text) => Self::String(Arc::clone(text)),
         }
     }
 }
@@ -127,6 +183,7 @@ impl JsValue {
             Self::String(_) => Kind::String,
             Self::Object(_) => Kind::Object,
             Self::Function(_) => Kind::Function,
+            Self::Symbol(_) => Kind::Symbol,
         }
     }
 
@@ -148,6 +205,7 @@ impl JsValue {
             Self::String(text) => Value::String(Arc::clone(text)),
             Self::Object(object) => Value::Object(Arc::from(heap::render(object))),
             Self::Function(function) => Value::Function(Arc::from(heap::render(function))),
+            Self::Symbol(symbol) => Value::Symbol(Arc::from(symbol.descriptive())),
         }
     }
 }
@@ -178,7 +236,24 @@ pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
         JsValue::String(text) => string_to_number(text),
         JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
         JsValue::Function(function) => string_to_number(&heap::function_to_primitive(function)?),
+        JsValue::Symbol(_) => return Err(symbol_to_number()),
     })
+}
+
+/// The error converting a symbol to a number throws.
+pub(crate) fn symbol_to_number() -> Error {
+    Error::new(
+        crate::ErrorKind::Uncaught,
+        "TypeError: Cannot convert a Symbol value to a number",
+    )
+}
+
+/// The error converting a symbol to a string throws.
+pub(crate) fn symbol_to_string() -> Error {
+    Error::new(
+        crate::ErrorKind::Uncaught,
+        "TypeError: Cannot convert a Symbol value to a string",
+    )
 }
 
 pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
@@ -191,6 +266,7 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
         JsValue::String(text) => Arc::clone(text),
         JsValue::Object(object) => heap::object_to_string(object)?,
         JsValue::Function(function) => heap::function_to_primitive(function)?,
+        JsValue::Symbol(_) => return Err(symbol_to_string()),
     })
 }
 
@@ -201,7 +277,7 @@ pub(crate) fn to_boolean(value: &JsValue) -> bool {
         JsValue::Boolean(value) => *value,
         JsValue::Number(value) => !(*value == 0.0 || value.is_nan()),
         JsValue::String(text) => !text.is_empty(),
-        JsValue::Object(_) | JsValue::Function(_) => true,
+        JsValue::Object(_) | JsValue::Function(_) | JsValue::Symbol(_) => true,
     }
 }
 
@@ -220,6 +296,7 @@ pub(crate) fn strict_equals(a: &JsValue, b: &JsValue) -> bool {
         (JsValue::Object(a), JsValue::Object(b)) | (JsValue::Function(a), JsValue::Function(b)) => {
             a.ptr_eq(b)
         }
+        (JsValue::Symbol(a), JsValue::Symbol(b)) => a == b,
         _ => false,
     }
 }
@@ -321,12 +398,14 @@ pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
         (JsValue::String(a), JsValue::Number(b)) => string_to_number(a) == *b,
         (JsValue::Boolean(_), _) => loose_equals(&JsValue::Number(to_number(a)?), b)?,
         (_, JsValue::Boolean(_)) => loose_equals(a, &JsValue::Number(to_number(b)?))?,
-        (JsValue::Number(_) | JsValue::String(_), JsValue::Object(_) | JsValue::Function(_)) => {
-            loose_equals(a, &to_primitive(b)?)?
-        }
-        (JsValue::Object(_) | JsValue::Function(_), JsValue::Number(_) | JsValue::String(_)) => {
-            loose_equals(&to_primitive(a)?, b)?
-        }
+        (
+            JsValue::Number(_) | JsValue::String(_) | JsValue::Symbol(_),
+            JsValue::Object(_) | JsValue::Function(_),
+        ) => loose_equals(a, &to_primitive(b)?)?,
+        (
+            JsValue::Object(_) | JsValue::Function(_),
+            JsValue::Number(_) | JsValue::String(_) | JsValue::Symbol(_),
+        ) => loose_equals(&to_primitive(a)?, b)?,
         _ => false,
     })
 }

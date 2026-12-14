@@ -104,7 +104,7 @@ impl Repr {
             Kind::Number => Some(Self::Number),
             Kind::Boolean => Some(Self::Bool),
             Kind::Undefined | Kind::Null => Some(Self::Unit),
-            Kind::String | Kind::Object | Kind::Function => None,
+            Kind::String | Kind::Object | Kind::Function | Kind::Symbol => None,
         }
     }
 
@@ -373,7 +373,8 @@ fn to_bits(value: &JsValue) -> u64 {
         | JsValue::Null
         | JsValue::String(_)
         | JsValue::Object(_)
-        | JsValue::Function(_) => 0,
+        | JsValue::Function(_)
+        | JsValue::Symbol(_) => 0,
     }
 }
 
@@ -384,7 +385,7 @@ pub(crate) fn from_bits(ty: TypeSet, bits: u64) -> Option<JsValue> {
         Kind::Boolean => JsValue::Boolean(bits & 0xff != 0),
         Kind::Undefined => JsValue::Undefined,
         Kind::Null => JsValue::Null,
-        Kind::String | Kind::Object | Kind::Function => return None,
+        Kind::String | Kind::Object | Kind::Function | Kind::Symbol => return None,
     })
 }
 
@@ -904,7 +905,7 @@ impl Codegen<'_, '_> {
                     self.builder.ins().iconst(types::I8, i64::from(*boolean))
                 }
                 Value::Undefined | Value::Null => self.builder.ins().iconst(types::I8, 0),
-                Value::String(_) | Value::Object(_) | Value::Function(_) => {
+                Value::String(_) | Value::Object(_) | Value::Function(_) | Value::Symbol(_) => {
                     return Err(unsupported());
                 }
             },
@@ -987,7 +988,9 @@ impl Codegen<'_, '_> {
                     self.expr(right)?;
                     self.builder.ins().iconst(types::I8, i64::from(!*negate))
                 }
-                Kind::String | Kind::Object | Kind::Function => return Err(unsupported()),
+                Kind::String | Kind::Object | Kind::Function | Kind::Symbol => {
+                    return Err(unsupported());
+                }
             },
             ExprKind::Negate(operand) => {
                 let operand = self.expr_as(operand, Repr::Number)?;
@@ -1054,7 +1057,9 @@ impl Codegen<'_, '_> {
             }
             Kind::Boolean => value,
             Kind::Undefined | Kind::Null => self.builder.ins().iconst(types::I8, 0),
-            Kind::String | Kind::Object | Kind::Function => return Err(unsupported()),
+            Kind::String | Kind::Object | Kind::Function | Kind::Symbol => {
+                return Err(unsupported());
+            }
         })
     }
 
@@ -1070,7 +1075,7 @@ impl Codegen<'_, '_> {
             (Target::Number, Kind::Null) => self.number(0.0),
             (Target::Boolean, kind) => self.truthy(kind, value)?,
             (Target::String, _)
-            | (Target::Number, Kind::String | Kind::Object | Kind::Function) => {
+            | (Target::Number, Kind::String | Kind::Object | Kind::Function | Kind::Symbol) => {
                 return Err(unsupported());
             }
         })

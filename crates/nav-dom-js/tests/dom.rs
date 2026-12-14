@@ -292,12 +292,13 @@ fn the_window_is_the_global_object() {
         assert!(run("fetch").0.starts_with("!! "), "refused");
         // A global the engine lacks is refused on the window too, rather
         // than read as `undefined`.
-        assert!(run("window.Symbol").0.starts_with("!! "), "refused");
+        assert!(run("window.Proxy").0.starts_with("!! "), "refused");
         assert!(
             run("window.IntersectionObserver").0.starts_with("!! "),
             "refused"
         );
-        assert_eq!(run("'Symbol' in window").0, "true");
+        assert_eq!(run("'Proxy' in window").0, "true");
+        assert_eq!(run("typeof window.Symbol").0, "\"function\"");
         page.close().expect("the page closes");
     }
 }

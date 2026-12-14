@@ -34,6 +34,7 @@ pub(crate) mod promise;
 mod regexp;
 mod sort;
 mod string;
+pub(crate) mod symbol;
 mod timer;
 
 use std::sync::Arc;
@@ -111,6 +112,7 @@ builtins! {
     ObjectDefineProperty => "defineProperty", 3, object;
     ObjectDefineProperties => "defineProperties", 2, object;
     ObjectGetOwnPropertyNames => "getOwnPropertyNames", 1, object;
+    ObjectGetOwnPropertySymbols => "getOwnPropertySymbols", 1, object;
     ObjectToString => "toString", 0, object;
     ObjectValueOf => "valueOf", 0, object;
 
@@ -320,6 +322,12 @@ builtins! {
     StringMatch => "match", 1, regexp;
     StringSearch => "search", 1, regexp;
     RegExpEscape => "escape", 1, regexp;
+    SymbolConstructor => "Symbol", 0, symbol;
+    SymbolFor => "for", 1, symbol;
+    SymbolKeyFor => "keyFor", 1, symbol;
+    SymbolToString => "toString", 0, symbol;
+    SymbolValueOf => "valueOf", 0, symbol;
+    SymbolDescription => "get description", 0, symbol;
     SetTimeout => "setTimeout", 1, timer;
     SetInterval => "setInterval", 1, timer;
     ClearTimeout => "clearTimeout", 0, timer;
@@ -391,6 +399,8 @@ pub(crate) enum Global {
     SetPrototype,
     RegExp,
     RegExpPrototype,
+    Symbol,
+    SymbolPrototype,
     /// The prototypes of the iterator objects, and `%IteratorPrototype%`,
     /// from which they inherit: reachable by `Object.getPrototypeOf`.
     ArrayIteratorPrototype,
@@ -434,6 +444,7 @@ impl Global {
             "Map" => Self::Map,
             "Set" => Self::Set,
             "RegExp" => Self::RegExp,
+            "Symbol" => Self::Symbol,
             _ => return None,
         })
     }
@@ -488,6 +499,8 @@ impl Global {
             Self::SetPrototype => "Set.prototype",
             Self::RegExp => "RegExp",
             Self::RegExpPrototype => "RegExp.prototype",
+            Self::Symbol => "Symbol",
+            Self::SymbolPrototype => "Symbol.prototype",
             Self::ArrayIteratorPrototype => "%ArrayIteratorPrototype%",
             Self::StringIteratorPrototype => "%StringIteratorPrototype%",
             Self::MapIteratorPrototype => "%MapIteratorPrototype%",
@@ -520,6 +533,7 @@ impl Global {
             Self::MapPrototype => Builtin::MapConstructor,
             Self::SetPrototype => Builtin::SetConstructor,
             Self::RegExpPrototype => Builtin::RegExpConstructor,
+            Self::SymbolPrototype => Builtin::SymbolConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -537,6 +551,7 @@ impl Global {
             Builtin::MapConstructor => Self::MapPrototype,
             Builtin::SetConstructor => Self::SetPrototype,
             Builtin::RegExpConstructor => Self::RegExpPrototype,
+            Builtin::SymbolConstructor => Self::SymbolPrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -556,6 +571,7 @@ impl Global {
                 | Self::MapPrototype
                 | Self::SetPrototype
                 | Self::RegExpPrototype
+                | Self::SymbolPrototype
                 | Self::IteratorPrototype
         ) || ErrorType::of_prototype(self).is_some()
             || self.iterator_source().is_some()
@@ -620,6 +636,7 @@ impl Global {
             Self::Map => Builtin::MapConstructor,
             Self::Set => Builtin::SetConstructor,
             Self::RegExp => Builtin::RegExpConstructor,
+            Self::Symbol => Builtin::SymbolConstructor,
             _ => return None,
         })
     }
@@ -641,6 +658,8 @@ impl Global {
             Self::SetPrototype => "Set",
             other if ErrorType::of_prototype(other).is_some() => "Object",
             Self::RegExpPrototype => "Object",
+            // `Symbol.prototype[Symbol.toStringTag]`.
+            Self::SymbolPrototype => "Symbol",
             // Their `Symbol.toStringTag`.
             Self::ArrayIteratorPrototype => "Array Iterator",
             Self::StringIteratorPrototype => "String Iterator",
@@ -661,6 +680,8 @@ pub(crate) enum Member {
     /// An accessor with this getter and no setter, such as `size` of
     /// `Map.prototype`.
     Getter(Builtin),
+    /// A well-known symbol, such as `Symbol.iterator`.
+    Symbol(symbol::WellKnown),
 }
 
 /// The members of `Math`, `JSON` and `console`.
@@ -701,6 +722,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
         Global::MapPrototype => collection::prototype_member(Internal::Map, name),
         Global::SetPrototype => collection::prototype_member(Internal::Set, name),
         Global::RegExpPrototype => regexp::prototype_member(name),
+        Global::SymbolPrototype => symbol::prototype_member(name),
         Global::IteratorPrototype => iterator::prototype_member(None, name),
         other if other.iterator_source().is_some() => {
             iterator::prototype_member(other.iterator_source(), name)
@@ -724,7 +746,6 @@ pub(crate) fn unprovided_member(
         "freeze",
         "getOwnPropertyDescriptor",
         "getOwnPropertyDescriptors",
-        "getOwnPropertySymbols",
         "groupBy",
         "hasOwn",
         "is",
@@ -788,6 +809,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::PromiseConstructor => promise::static_member(name).map(Member::Function),
         Builtin::MapConstructor => collection::static_member(builtin, name),
         Builtin::RegExpConstructor => regexp::static_member(name),
+        Builtin::SymbolConstructor => symbol::static_member(name),
         _ => None,
     }
 }
@@ -795,6 +817,20 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
 /// The method a string inherits under `name`.
 pub(crate) fn string_method(name: &str) -> Option<Builtin> {
     string::method(name)
+}
+
+/// Whether the built-in object `global` has no property under a
+/// well-known symbol, such as `Object.prototype`.
+pub(crate) fn has_no_symbols(global: Global) -> bool {
+    matches!(
+        global,
+        Global::ObjectPrototype | Global::NumberPrototype | Global::BooleanPrototype
+    ) || ErrorType::of_prototype(global).is_some()
+}
+
+/// The method a symbol inherits under `name`.
+pub(crate) fn symbol_method(name: &str) -> Option<Builtin> {
+    symbol::method(name)
 }
 
 /// The method an array inherits under `name`.

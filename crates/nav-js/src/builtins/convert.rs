@@ -114,7 +114,7 @@ pub(crate) fn loose_equals(
     let primitive = |value: &JsValue| {
         matches!(
             value,
-            JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_)
+            JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_)
         )
     };
     let a = if a.as_object().is_some() && primitive(b) {

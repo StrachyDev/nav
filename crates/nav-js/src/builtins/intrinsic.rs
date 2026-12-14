@@ -93,7 +93,7 @@ pub(crate) fn run(
             Ok(JsValue::Boolean(match &first {
                 JsValue::String(text) => match heap::property_key(&key)? {
                     PropertyKey::Index(index) => (index as usize) < text.encode_utf16().count(),
-                    PropertyKey::Name(_) => false,
+                    PropertyKey::Name(_) | PropertyKey::Symbol(_) => false,
                 },
                 JsValue::Object(_) | JsValue::Function(_) => heap::has_in(&key, &first)?,
                 _ => false,
@@ -261,18 +261,30 @@ pub(crate) fn copy_properties(
     source: &JsValue,
     excluded: &[PropertyKey],
 ) -> Result<(), Error> {
-    let keys: Vec<Arc<str>> = match source {
-        JsValue::Undefined | JsValue::Null | JsValue::Number(_) | JsValue::Boolean(_) => {
+    let (keys, symbols): (Vec<Arc<str>>, _) = match source {
+        JsValue::Undefined
+        | JsValue::Null
+        | JsValue::Number(_)
+        | JsValue::Boolean(_)
+        | JsValue::Symbol(_) => {
             return Ok(());
         }
-        JsValue::String(text) => (0..text.encode_utf16().count())
-            .map(|index| Arc::from(index.to_string()))
-            .collect(),
-        JsValue::Object(object) | JsValue::Function(object) => heap::own_keys(object)?,
+        JsValue::String(text) => (
+            (0..text.encode_utf16().count())
+                .map(|index| Arc::from(index.to_string()))
+                .collect(),
+            Vec::new(),
+        ),
+        JsValue::Object(object) | JsValue::Function(object) => {
+            (heap::own_keys(object)?, heap::own_symbols(object, true))
+        }
     };
-    invoke.charge(keys.len())?;
+    invoke.charge(keys.len() + symbols.len())?;
+    let keys = keys
+        .into_iter()
+        .map(PropertyKey::from_name)
+        .chain(symbols.into_iter().map(PropertyKey::Symbol));
     for key in keys {
-        let key = PropertyKey::from_name(key);
         if excluded.contains(&key) {
             continue;
         }

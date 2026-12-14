@@ -540,7 +540,7 @@ impl Stringifier<'_, '_> {
                 self.cx.unnest();
                 result?;
             }
-            JsValue::Undefined | JsValue::Function(_) => return Ok(false),
+            JsValue::Undefined | JsValue::Function(_) | JsValue::Symbol(_) => return Ok(false),
         }
         self.check()?;
         Ok(true)
@@ -623,6 +623,8 @@ impl Stringifier<'_, '_> {
         let describe = |key: &PropertyKey| match key {
             PropertyKey::Index(index) => format!("index {index}"),
             PropertyKey::Name(name) => format!("property '{name}'"),
+            // JSON never follows a symbol key.
+            PropertyKey::Symbol(symbol) => format!("property '{}'", symbol.descriptive()),
         };
         let mut message = format!(
             "Converting circular structure to JSON\n    --> starting at object with constructor '{}'",

@@ -27,6 +27,7 @@ pub(super) fn static_member(name: &str) -> Option<Member> {
         "defineProperty" => Builtin::ObjectDefineProperty,
         "defineProperties" => Builtin::ObjectDefineProperties,
         "getOwnPropertyNames" => Builtin::ObjectGetOwnPropertyNames,
+        "getOwnPropertySymbols" => Builtin::ObjectGetOwnPropertySymbols,
         _ => return None,
     }))
 }
@@ -173,7 +174,7 @@ fn own_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
                 .map(|index| Arc::from(index.to_string()))
                 .collect())
         }
-        JsValue::Number(_) | JsValue::Boolean(_) => Ok(Vec::new()),
+        JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => Ok(Vec::new()),
         JsValue::Object(object) | JsValue::Function(object) => heap::own_keys(object),
     }
 }
@@ -225,8 +226,15 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 if matches!(source, JsValue::Undefined | JsValue::Null) {
                     continue;
                 }
-                for key in own_keys(source)? {
-                    let key = PropertyKey::from_name(key);
+                let symbols = match source.as_object() {
+                    Some(object) => heap::own_symbols(object, true),
+                    None => Vec::new(),
+                };
+                let keys = own_keys(source)?
+                    .into_iter()
+                    .map(PropertyKey::from_name)
+                    .chain(symbols.into_iter().map(PropertyKey::Symbol));
+                for key in keys {
                     let value = cx.get(source, &key)?;
                     cx.set(&target, &key, value)?;
                 }
@@ -297,6 +305,20 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::ObjectDefineProperty => define_property(&mut cx)?,
         Builtin::ObjectDefineProperties => define_properties(&mut cx)?,
+        Builtin::ObjectGetOwnPropertySymbols => {
+            let target = cx.arg(0);
+            let symbols = match &target {
+                JsValue::Undefined | JsValue::Null => return Err(null_error()),
+                JsValue::Object(object) | JsValue::Function(object) => {
+                    heap::refuse_builtin_symbols(object)?;
+                    heap::own_symbols(object, false)
+                }
+                _ => Vec::new(),
+            };
+            JsValue::Object(heap::new_array(
+                symbols.into_iter().map(JsValue::Symbol).collect(),
+            )?)
+        }
         Builtin::ObjectGetOwnPropertyNames => {
             let target = cx.arg(0);
             let names = match &target {
@@ -309,7 +331,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                     names.push(Arc::from("length"));
                     names
                 }
-                JsValue::Number(_) | JsValue::Boolean(_) => Vec::new(),
+                JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => Vec::new(),
                 JsValue::Function(function) => match heap::class_own_names(function) {
                     Some(names) => names,
                     None => {
@@ -331,8 +353,9 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 JsValue::String(text) => match &key {
                     PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
                     PropertyKey::Name(name) => &**name == "length",
+                    PropertyKey::Symbol(_) => false,
                 },
-                JsValue::Number(_) | JsValue::Boolean(_) => false,
+                JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => false,
                 JsValue::Object(object) | JsValue::Function(object) => heap::has_own(object, &key)?,
             })
         }
@@ -343,6 +366,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 JsValue::String(_) => "String".to_owned(),
                 JsValue::Number(_) => "Number".to_owned(),
                 JsValue::Boolean(_) => "Boolean".to_owned(),
+                JsValue::Symbol(_) => "Symbol".to_owned(),
                 JsValue::Function(_) => "Function".to_owned(),
                 JsValue::Object(object) => heap::tag(object).to_owned(),
             };

@@ -66,6 +66,7 @@ enum Key {
     Number(u64),
     String(Arc<str>),
     Object(usize),
+    Symbol(crate::value::Symbol),
 }
 
 impl Key {
@@ -81,6 +82,7 @@ impl Key {
             JsValue::Object(object) | JsValue::Function(object) => {
                 Self::Object(heap::address(object))
             }
+            JsValue::Symbol(symbol) => Self::Symbol(symbol.clone()),
         }
     }
 }

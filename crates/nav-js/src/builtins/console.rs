@@ -166,6 +166,7 @@ fn primitive(value: &JsValue, quoted: bool) -> String {
         JsValue::Number(number) => number_text(*number),
         JsValue::String(text) if quoted => quote(text),
         JsValue::String(text) => text.to_string(),
+        JsValue::Symbol(symbol) => symbol.descriptive(),
         JsValue::Object(_) | JsValue::Function(_) => String::new(),
     }
 }
@@ -185,6 +186,14 @@ fn quote(text: &str) -> String {
     };
     let mut out = String::new();
     out.push(quote);
+    escape_into(&mut out, text, quote);
+    out.push(quote);
+    out
+}
+
+/// `text` with the escapes of `util.inspect`'s `meta` table, and `quote`
+/// escaped.
+fn escape_into(out: &mut String, text: &str, quote: char) {
     for ch in text.chars() {
         match ch {
             '\n' => out.push_str("\\n"),
@@ -192,19 +201,24 @@ fn quote(text: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            '\u{b}' => out.push_str("\\v"),
             '\\' => out.push_str("\\\\"),
             ch if ch == quote => {
                 out.push('\\');
                 out.push(ch);
             }
-            ch if (ch as u32) < 0x20 || ch as u32 == 0x7f => {
+            ch if (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)) => {
                 let _ = write!(out, "\\x{:02X}", ch as u32);
             }
             ch => out.push(ch),
         }
     }
-    out.push(quote);
+}
+
+/// A symbol key as `util.inspect` writes it: its description escaped, as
+/// in a single-quoted string, without quotes.
+fn symbol_key_text(symbol: &crate::value::Symbol) -> String {
+    let mut out = String::new();
+    escape_into(&mut out, &symbol.descriptive(), '\'');
     out
 }
 
@@ -288,6 +302,16 @@ impl Inspector {
             };
             return Ok(format!("[Circular *{number}]"));
         }
+        let symbols = heap::own_symbols(object, true);
+        if !symbols.is_empty()
+            && (heap::internal_kind(object).is_some()
+                || heap::is_error(object)
+                || heap::namespace_of(object).is_some())
+        {
+            return Err(unsupported(
+                "showing the symbol keys of this object is not supported yet",
+            ));
+        }
         if let Some(text) = self.keyed(value, object, depth, id)? {
             return Ok(text);
         }
@@ -343,7 +367,7 @@ impl Inspector {
         } else {
             heap::inspect_prefix(object).unwrap_or_default()
         };
-        if function && named_keys.is_empty() {
+        if function && named_keys.is_empty() && symbols.is_empty() {
             return Ok(base);
         }
         let length = if is_array {
@@ -352,7 +376,7 @@ impl Inspector {
             0
         };
         // Empty, it shows whole at any depth.
-        if !function && named_keys.is_empty() && length == 0 {
+        if !function && named_keys.is_empty() && symbols.is_empty() && length == 0 {
             let empty = if is_array { "[]" } else { "{}" };
             return Ok(if base.is_empty() {
                 empty.to_owned()
@@ -399,6 +423,19 @@ impl Inspector {
                     key_text(key)
                 };
                 output.push(format!("{label}: {shown}"));
+            }
+            for symbol in &symbols {
+                let key = heap::Key::Symbol(symbol.clone());
+                let shown = match heap::own_accessor_of(object, &key) {
+                    Some((true, true)) => "[Getter/Setter]".to_owned(),
+                    Some((true, false)) => "[Getter]".to_owned(),
+                    Some(_) => "[Setter]".to_owned(),
+                    None => {
+                        let element = heap::get(value, &PropertyKey::Symbol(symbol.clone()))?;
+                        self.value(&element, depth + 1)?
+                    }
+                };
+                output.push(format!("{}: {shown}", symbol_key_text(symbol)));
             }
             Ok(())
         })();

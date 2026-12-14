@@ -106,7 +106,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "ReferenceError",
     "Reflect",
     "SharedArrayBuffer",
-    "Symbol",
     "SyntaxError",
     "TypeError",
     "URIError",

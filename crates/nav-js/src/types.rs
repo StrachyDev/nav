@@ -24,10 +24,11 @@ pub(crate) enum Kind {
     Object,
     /// A function: an object that can be called, whose `typeof` differs.
     Function,
+    Symbol,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 7] = [
+    pub(crate) const ALL: [Kind; 8] = [
         Kind::Undefined,
         Kind::Null,
         Kind::Boolean,
@@ -35,6 +36,7 @@ impl Kind {
         Kind::String,
         Kind::Object,
         Kind::Function,
+        Kind::Symbol,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -46,6 +48,7 @@ impl Kind {
             Kind::String => "string",
             Kind::Object => "object",
             Kind::Function => "function",
+            Kind::Symbol => "symbol",
         }
     }
 
@@ -86,7 +89,7 @@ impl TypeSet {
     pub(crate) const STRING: Self = Self(1 << 4);
     pub(crate) const OBJECT: Self = Self(1 << 5);
     pub(crate) const FUNCTION: Self = Self(1 << 6);
-    pub(crate) const ANY: Self = Self(0b111_1111);
+    pub(crate) const ANY: Self = Self(0b1111_1111);
 
     pub(crate) fn of(kind: Kind) -> Self {
         Self(kind.bit())

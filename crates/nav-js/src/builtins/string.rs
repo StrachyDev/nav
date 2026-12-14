@@ -150,6 +150,10 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 return Ok(JsValue::string(""));
             }
             let value = cx.arg(0);
+            // The one conversion of a symbol to a string that is allowed.
+            if let JsValue::Symbol(symbol) = &value {
+                return Ok(JsValue::String(Arc::from(symbol.descriptive())));
+            }
             return Ok(JsValue::String(super::convert::to_string(
                 cx.invoke, &value,
             )?));
