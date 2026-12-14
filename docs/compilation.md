@@ -2633,20 +2633,21 @@ spécialisation par fonction, plus une pour `dream-add` et deux pour
 `typeof-dispatch`, qui appellent une fonction avec plusieurs sortes de
 valeurs exprès.
 
-Vérification : 116 cas calculés par Node.js (`tests/data/gen-fast-paths.js`,
+Vérification : 118 cas calculés par Node.js (`tests/data/gen-fast-paths.js`,
 avec `TZ=UTC`) dans les trois exécutions : symboles sur les chemins des
 propriétés (y compris un symbole à la place qu'indique l'indice du site),
 accesseurs et propriétés en lecture seule en mode strict et non strict,
 `delete` puis écriture, propriétés qui changent de place, même nom lu sur
 des objets de formes différentes, tableaux à propriétés nommées, trous et
 lectures hors du tableau, `prototype` des fonctions, `arguments`, objets
-intégrés, `+`, `<`, `<=` et `==` dynamiques sur toutes les sortes de
-valeurs, `%` de 576 couples en code natif (fonction et boucle), entiers
+intégrés, `+`, `<`, `<=` et `==` dynamiques, et `-`, sur toutes les sortes
+de valeurs, `%` de 576 couples en code natif (fonction et boucle), entiers
 écrits de trois façons et sommes de contrôle sur 6 000 et 2 000 entiers,
 récursion, rappels imbriqués, exceptions au milieu d'un appel puis nouvel
 appel, rappels qui lèvent dans `forEach`, `sort` et `reduce`. Un test
 vérifie que les cas de `%` ont bien du code natif et que ceux de `+` et des
-comparaisons sont bien des opérations dynamiques ; une liste de refus
+comparaisons sont bien des opérations dynamiques (`dyn.add`, `dyn.lt`,
+`dyn.le`) ; une liste de refus
 (`tests/fast_paths.rs`) garde les cas voisins que le moteur refuse
 (`Object.defineProperty` qui redéfinit, `in` sur un tableau à trous,
 `globalThis`, `Object.is`). Les fonctions `async` sont couvertes par les
@@ -2664,9 +2665,11 @@ second tour) : IR typé `fib` 44,5/44,0 → 32,3/32,3 ms, `dream-add`
 2,9 → 2,5 ms, `collatz` 2,2 → 1,6 ms, `fib` inchangé (0,45 ms). Les
 charges « page », absentes de l'ancien binaire : IR typé `records` 50,5/50,3,
 `markup` 16,4/16,4, `emitter` 131,1/134,9, `array-methods` 37,2/36,9,
-`classes` 100,7/101,3 ms. L'interprète de référence, que ces commits ne
-touchent pas directement, est plus lent de façon reproductible sur les
-charges numériques : `fib` 51,0/50,8 → 53,3/53,1 ms, `numeric-loop`
+`classes` 100,7/101,3 ms. L'interprète de référence, qui ne partage avec ces
+commits que l'écriture des nombres, le hachage de la passe des cycles et
+les rappels des méthodes intégrées, gagne sur `string-build` (2,5 → 2,0 ms),
+`dream-add`, `union-loop` et `collections`, mais est plus lent de façon
+reproductible sur les charges numériques : `fib` 51,0/50,8 → 53,3/53,1 ms, `numeric-loop`
 82,4/82,1 → 89,8/89,4 ms (environ 9 %), `collatz` 66,2/65,6 → 69,4/69,0 ms ;
 cause non isolée, du même genre que les écarts notés après M6p et M6y.
 
@@ -2810,7 +2813,7 @@ Vérification : 16 cas calculés par Chromium ajoutés à
 | 2026-12-14 | — | M6ab | Gestionnaires d'événements `on…`, symboles que le moteur ne lit pas | 37 cas identiques à Chromium ; YouTube : 14 scripts en échec, autres causes |
 | 2026-12-14 | — | M6ab | `Object.getOwnPropertyDescriptor`, prototype des fonctions du script (`setPrototypeOf`, `__proto__`), `bind` qui garde le prototype de sa cible | 31 cas identiques à Node.js |
 | 2026-12-14 | — | M6y | Fusion de `Date` avec les symboles : conversions des symboles, `Symbol.prototype[Symbol.toPrimitive]` des objets qui en héritent, receveurs symboles, `Date.prototype[Symbol.toPrimitive]` refusé | 948 cas de dates et 235 de symboles identiques à Node.js |
-| 2026-12-14 | `31d666a`…`d226a4b`, fusion | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 116 cas identiques à Node.js dans les trois exécutions ; IR typé `fib` 44 → 32 ms, `library` 27 → 15 ms, `closures` 34–35 → 24 ms, `union-loop` 75 → 52 ms ; natif `collatz` 2,2 → 1,6 ms ; interprète de référence 4 à 9 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée (versions alternées) |
+| 2026-12-14 | `31d666a`…`d226a4b`, `1eb7f93` | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 118 cas identiques à Node.js dans les trois exécutions ; IR typé `fib` 44 → 32 ms, `library` 27 → 15 ms, `closures` 34–35 → 24 ms, `union-loop` 75 → 52 ms ; natif `collatz` 2,2 → 1,6 ms ; interprète de référence 4 à 9 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée (versions alternées) |
 
 ## 8. Questions ouvertes
 

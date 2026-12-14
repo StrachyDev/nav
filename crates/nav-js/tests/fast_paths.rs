@@ -109,7 +109,8 @@ fn fast_paths_match_javascript() {
 }
 
 /// The programs of the table reach the paths they are there for: `%` of
-/// two numbers in machine code, `+` and comparisons as dynamic operations.
+/// two numbers in machine code, `+` and comparisons as dynamic operations
+/// (`dyn.add`, `dyn.lt`, `dyn.le` in the dump), not typed ones.
 #[test]
 fn the_table_reaches_the_fast_paths() {
     let table = include_str!("data/fast-paths.tsv");
@@ -141,11 +142,12 @@ fn the_table_reaches_the_fast_paths() {
         "const xs = [1, Symbol('s')]; xs[0] + xs[1]",
         "const xs = [1, null, undefined, true];",
     ] {
-        let program = compile(&source(prefix)).expect("compiles");
+        let dump = compile(&source(prefix)).expect("compiles").dump();
         assert!(
-            program.stats().dynamic_operations >= 1,
-            "{prefix}\n{}",
-            program.dump()
+            ["dyn.add(", "dyn.lt(", "dyn.le("]
+                .iter()
+                .any(|op| dump.contains(op)),
+            "{prefix}\n{dump}"
         );
     }
 }

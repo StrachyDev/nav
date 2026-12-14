@@ -129,7 +129,9 @@ const cases = [
   "function add(a, b) { return a + b; } [add(1, 2), add('a', 1), add(-0, -0), add(1, '2'), add(null, 1)].map(String)",
   "function lt(a, b) { return a < b; } function le(a, b) { return a <= b; } [lt(NaN, 1), lt(1, NaN), le(NaN, NaN), lt(1, 2), le(2, 2), lt('10', '9'), lt(10, '9'), le(null, 0), lt(undefined, 1), lt(-0, 0), le(-0, 0)]",
   "function eq(a, b) { return a == b; } [eq(1, 1), eq(NaN, NaN), eq(-0, 0), eq(1, '1'), eq(null, undefined), eq(0, null), eq({valueOf() { return 3; }}, 3)]",
-  "const xs = [2, 'x']; let s = 0; for (let i = 0; i < 100; i++) s = s + xs[0]; [s, xs[0] + xs[0] + xs[1]]",
+  "const xs = [5, '2', null, undefined, true, new Date(5), {valueOf() { return 2; }}, -0, 0]; [xs[0] - xs[1], xs[0] - xs[2], xs[0] - xs[3], xs[0] - xs[4], xs[0] - xs[5], xs[0] - xs[6], xs[5] - xs[6], 1 / (xs[7] - xs[8]), 1 / (xs[8] - xs[8])]",
+  "const xs = [1, Symbol('s')]; xs[0] - xs[1]",
+    "const xs = [2, 'x']; let s = 0; for (let i = 0; i < 100; i++) s = s + xs[0]; [s, xs[0] + xs[0] + xs[1]]",
 ];
 
 // `%` of every pair of these, in machine code: a function of two numbers,
