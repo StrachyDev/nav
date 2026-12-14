@@ -763,3 +763,131 @@ fn paints_per_side_borders_with_their_own_color() {
     assert_eq!(pixel(5, 11), [255, 255, 255, 255], "no bottom border");
     assert_eq!(pixel(10, 5), [255, 255, 255, 255], "no right border");
 }
+
+#[test]
+fn block_background_is_painted_once_behind_its_text() {
+    // Backgrounds are not inherited (CSS 2.1 §14.2.1): the anonymous inline
+    // box of the text has a transparent background, so a translucent color
+    // or a gradient is not painted a second time over the text.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let translucent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "background-color:rgba(0,0,255,0.5)")],
+    );
+    text(&mut document, translucent, "Hi");
+    let gradient = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "height:30px;background-image:linear-gradient(to right,#ff0000,#0000ff)",
+        )],
+    );
+    text(&mut document, gradient, "Hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let background = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(translucent))
+        .expect("translucent box")
+        .background_color();
+    assert!(background.alpha > 0 && background.alpha < 255);
+
+    let fills = list
+        .items()
+        .iter()
+        .filter(|item| matches!(item, DisplayItem::FillRect { color, .. } if *color == background))
+        .count();
+    let gradients = list
+        .items()
+        .iter()
+        .filter(|item| matches!(item, DisplayItem::LinearGradient { .. }))
+        .count();
+    assert_eq!(fills, 1);
+    assert_eq!(gradients, 1);
+}
+
+#[test]
+fn flex_container_border_is_painted_once() {
+    // The text item of a flex container has no border of its own (borders
+    // are not inherited), so only the container's four edges are painted.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;border:2px solid #00ff00;padding:3px")],
+    );
+    text(&mut document, flex, "Hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    let edges = list
+        .items()
+        .iter()
+        .filter(|item| {
+            matches!(item, DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 255, 0))
+        })
+        .count();
+    assert_eq!(edges, 4);
+}
+
+#[test]
+fn wrapped_inline_background_covers_each_text_fragment() {
+    // The background of an inline box is painted behind each of its line
+    // fragments (CSS 2.1 §14.2). The inline box's own rectangle starts where
+    // its first line starts, so the fragment that wraps to the next line,
+    // left of that point, paints the inline box's background itself.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:80px")]);
+    text(&mut document, container, "aaaa ");
+    let span = element(
+        &mut document,
+        container,
+        "span",
+        &[("style", "background-color:#ffcc00")],
+    );
+    let words = text(&mut document, span, "bbbb cccc dddd");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    let fragments: Vec<_> = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.node() == Some(words) && b.text().is_some_and(|t| !t.trim().is_empty()))
+        .collect();
+    let wrapped = fragments
+        .iter()
+        .find(|fragment| fragment.content().x == 0.0 && fragment.content().y > 0.0)
+        .expect("a fragment wrapped to the start of a later line");
+    let span_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(span))
+        .expect("span box");
+    assert!(span_box.content().x > 0.0);
+    assert!(list.items().iter().any(|item| matches!(
+        item,
+        DisplayItem::FillRect { rect, color, .. }
+            if *color == Color::rgb(255, 204, 0) && *rect == wrapped.border_box()
+    )));
+}

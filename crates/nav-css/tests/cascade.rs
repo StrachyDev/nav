@@ -923,6 +923,75 @@ fn sibling_combinators_ignore_non_element_nodes() {
 }
 
 #[test]
+fn text_inherits_only_inherited_properties() {
+    // CSS 2.1 §9.2.2.1: a text run is an anonymous inline box. It inherits
+    // the inherited properties of its parent; every other property takes its
+    // initial value, so the parent's box is not applied to it a second time.
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:relative; left:15px; top:10px; display:flex; float:left; clear:both; \
+             margin:7px; padding:3px; border:2px solid red; background:#00ff00; \
+             width:200px; height:50px; min-width:10px; max-width:300px; overflow:hidden; \
+             text-decoration:underline; order:2; flex-grow:1; outline:1px solid blue; \
+             color:#0000ff; font-size:20px; font-weight:bold; font-style:italic; \
+             line-height:30px; letter-spacing:1px; text-transform:uppercase; \
+             text-align:center; white-space:nowrap; vertical-align:middle",
+        )],
+    );
+    let words = text(&mut document, parent, "words");
+
+    let tree = StyleTree::compute(&document, &[]);
+    let parent_style = style(&tree, parent);
+    let text_style = style(&tree, words);
+
+    // Inherited properties follow the parent.
+    assert_eq!(text_style.color, Color::BLUE);
+    assert_eq!(text_style.font_size, 20.0);
+    assert_eq!(text_style.font_weight, FontWeight::Bold);
+    assert_eq!(text_style.font_style, FontStyle::Italic);
+    assert_eq!(text_style.line_height, parent_style.line_height);
+    assert_eq!(text_style.letter_spacing, 1.0);
+    assert_eq!(text_style.text_transform, TextTransform::Uppercase);
+    assert_eq!(text_style.text_align, TextAlign::Center);
+    assert_eq!(text_style.white_space, WhiteSpace::Nowrap);
+
+    // Non-inherited properties take their initial values.
+    let initial = ComputedStyle::initial();
+    assert_eq!(text_style.display, Display::Inline);
+    assert_eq!(text_style.position, Position::Static);
+    assert_eq!(text_style.left, Dimension::Auto);
+    assert_eq!(text_style.top, Dimension::Auto);
+    assert_eq!(text_style.float, FloatSide::None);
+    assert_eq!(text_style.clear, Clear::None);
+    assert_eq!(text_style.margin, Margins::ZERO);
+    assert_eq!(text_style.padding, Padding::ZERO);
+    assert_eq!(text_style.border_edges(), Edges::ZERO);
+    assert_eq!(text_style.background_color, Color::TRANSPARENT);
+    assert_eq!(text_style.width, Dimension::Auto);
+    assert_eq!(text_style.height, Dimension::Auto);
+    assert_eq!(text_style.min_width, Dimension::Auto);
+    assert_eq!(text_style.max_width, Dimension::Auto);
+    assert_eq!(text_style.overflow, Overflow::Visible);
+    assert_eq!(text_style.text_decoration, TextDecoration::NONE);
+    assert_eq!(text_style.order, 0);
+    assert_eq!(text_style.flex_grow, 0.0);
+    assert_eq!(text_style.outline_style, BorderStyle::None);
+    assert_eq!(text_style.vertical_align, VerticalAlign::Baseline);
+    assert_eq!(text_style.box_sizing, initial.box_sizing);
+
+    // The parent itself keeps what it declared.
+    assert_eq!(parent_style.position, Position::Relative);
+    assert_eq!(parent_style.background_color, Color::rgb(0, 255, 0));
+}
+
+#[test]
 fn applies_matching_media_queries() {
     let mut document = Document::new();
     let root = document.root();

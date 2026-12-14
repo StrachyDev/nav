@@ -132,6 +132,11 @@ impl LayoutBox {
         matches!(self.kind, BoxKind::Grid)
     }
 
+    /// Returns whether the box is a non-atomic inline box, such as a `<span>`.
+    pub fn is_inline_box(&self) -> bool {
+        matches!(self.kind, BoxKind::Inline)
+    }
+
     /// Returns whether the box is an atomic inline-level block container.
     pub fn is_inline_block(&self) -> bool {
         matches!(self.kind, BoxKind::InlineBlock)

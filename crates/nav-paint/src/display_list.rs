@@ -226,6 +226,7 @@ pub fn build_display_list_with_scroll(
                 scroll_x,
                 decoration: TextDecoration::NONE,
                 decoration_color: Color::BLACK,
+                inline_parent: None,
             },
         );
     }
@@ -240,6 +241,9 @@ struct PaintContext<'a> {
     /// Decoration propagated from the nearest ancestor that declares one.
     decoration: TextDecoration,
     decoration_color: Color,
+    /// The parent box when it is an inline box, whose background each of its
+    /// text fragments paints behind itself.
+    inline_parent: Option<&'a LayoutBox>,
 }
 
 fn paint_box(
@@ -253,6 +257,19 @@ fn paint_box(
     };
 
     paint_background(layout_box, list, context.clip, context.x_offset);
+    // An inline box's own rectangle spans all of its lines, so it does not
+    // cover a text fragment that wraps to the left of where the box starts.
+    // Each fragment of its text paints the box's background behind itself.
+    if layout_box.is_text()
+        && let Some(parent) = context.inline_parent
+    {
+        paint_background_layers(
+            parent,
+            translate_x(layout_box.border_box(), context.x_offset),
+            list,
+            context.clip,
+        );
+    }
     paint_border(layout_box, list, context.clip, context.x_offset);
     paint_outline(layout_box, list, context.clip, context.x_offset);
 
@@ -310,6 +327,7 @@ fn paint_box(
         scroll_x: context.scroll_x,
         decoration,
         decoration_color,
+        inline_parent: layout_box.is_inline_box().then_some(layout_box),
     };
     for &child in layout_box.children() {
         paint_box(layout, child, list, child_context);
@@ -364,6 +382,16 @@ fn paint_background(
 ) {
     // Paint background over the border box (content + padding + borders).
     let rect = translate_x(layout_box.border_box(), x_offset);
+    paint_background_layers(layout_box, rect, list, clip);
+}
+
+/// Paints the background color and image of `layout_box` over `rect`.
+fn paint_background_layers(
+    layout_box: &LayoutBox,
+    rect: Rect,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+) {
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }

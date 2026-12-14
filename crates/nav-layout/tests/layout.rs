@@ -3046,22 +3046,264 @@ fn relative_offsets_move_wrapped_text_with_its_box() {
     assert_eq!(relative_box.content().height, 3.0 * line_height);
     // The following box is laid out as if the offset box were not moved.
     assert_eq!(next_box.content().y, relative_box.content().height);
-    // The lines move together: they stay left-aligned and stacked one line
-    // height apart. Their absolute position is not asserted because text
-    // copies its parent's `position` and offsets, so the engine currently
-    // shifts the text a second time (a separate defect).
+    // The lines move with the box, once: the text is an anonymous inline box
+    // (§9.2.2.1) whose `position` is the initial `static`, so it is not
+    // offset again. Each line starts at the box's content edge and the lines
+    // stack one line height apart from its top.
     for (line, fragment) in fragments.iter().enumerate() {
-        assert_eq!(
-            fragment.content().x,
-            fragments[0].content().x,
-            "line {line}"
-        );
+        assert_eq!(fragment.content().x, 15.0, "line {line}");
         assert_eq!(
             fragment.content().y,
-            fragments[0].content().y + line as f32 * line_height,
+            10.0 + line as f32 * line_height,
             "line {line}"
         );
     }
+}
+
+#[test]
+fn relative_inline_box_moves_its_text_once() {
+    // CSS 2.1 §9.4.3: a relatively positioned inline box is shifted with its
+    // content; the text inside it is not offset a second time.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[]);
+    let span = element(
+        &mut document,
+        container,
+        "span",
+        &[("style", "position:relative;left:10px;top:4px")],
+    );
+    let inner = text(&mut document, span, "hi");
+    let after = text(&mut document, container, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let span_box = find_box_for_node(&layout, span).expect("span box");
+    let inner_box = find_box_for_node(&layout, inner).expect("inner text box");
+    let after_box = find_box_for_node(&layout, after).expect("following text box");
+
+    assert_eq!(span_box.content().x, 10.0);
+    assert_eq!(span_box.content().y, 4.0);
+    assert_eq!(inner_box.content().x, 10.0);
+    assert_eq!(inner_box.content().y, 4.0);
+    // The following text is placed as if the span had not moved.
+    assert_eq!(after_box.content().x, inner_box.content().width);
+    assert_eq!(after_box.content().y, 0.0);
+}
+
+#[test]
+fn absolute_box_lays_out_its_text_in_flow() {
+    // The text of an absolutely positioned box is in that box's normal flow:
+    // it is not itself absolutely positioned (its `position` is the initial
+    // `static`), so it sits at the box's content edge and gives the box its
+    // height (CSS 2.1 §10.6.4).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;width:300px;height:100px")],
+    );
+    let absolute = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "position:absolute;left:20px;top:5px;width:100px")],
+    );
+    let words = text(&mut document, absolute, "ab");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let absolute_box = find_box_for_node(&layout, absolute).expect("absolute box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+
+    assert_eq!(absolute_box.content().x, 20.0);
+    assert_eq!(absolute_box.content().y, 5.0);
+    assert_eq!(words_box.content().x, 20.0);
+    assert_eq!(words_box.content().y, 5.0);
+    assert!(words_box.content().height > 0.0);
+    assert_eq!(absolute_box.content().height, words_box.content().height);
+}
+
+#[test]
+fn flex_container_box_applies_once_to_its_text_item() {
+    // Text directly in a flex container is wrapped in an anonymous flex item
+    // (CSS Flexbox §4). Its margins, borders, padding and width are the
+    // initial zero and `auto`, not the container's.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:flex;margin:7px;padding:3px;border:2px solid red;width:200px",
+        )],
+    );
+    let words = text(&mut document, flex, "hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let flex_box = find_box_for_node(&layout, flex).expect("flex box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+
+    assert_eq!(flex_box.content().x, 12.0);
+    assert_eq!(flex_box.content().y, 12.0);
+    assert_eq!(words_box.content().x, 12.0);
+    assert_eq!(words_box.content().y, 12.0);
+    assert_eq!(words_box.margin(), Edges::ZERO);
+    assert_eq!(words_box.border(), Edges::ZERO);
+    assert_eq!(words_box.padding(), Edges::ZERO);
+    // Its main size is its text, not the container's 200px width.
+    assert!(words_box.content().width < 50.0);
+    assert_eq!(flex_box.content().height, words_box.content().height);
+}
+
+#[test]
+fn flex_item_properties_of_a_container_do_not_reach_its_text() {
+    // `order` and `flex-grow` set on a flex container that is itself a flex
+    // item are not inherited: the text item inside it keeps `order: 0` and
+    // `flex-grow: 0`, so it stays first and at its own width.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let inner = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "display:flex;order:1;flex-grow:1")],
+    );
+    let words = text(&mut document, inner, "ab");
+    let sibling = element(&mut document, inner, "div", &[("style", "width:20px")]);
+    text(&mut document, sibling, "cd");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let inner_box = find_box_for_node(&layout, inner).expect("inner flex box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+    let sibling_box = find_box_for_node(&layout, sibling).expect("sibling box");
+
+    assert_eq!(inner_box.content().width, 300.0);
+    assert_eq!(words_box.content().x, 0.0);
+    assert!(words_box.content().width < 50.0);
+    assert_eq!(
+        sibling_box.content().x,
+        words_box.content().x + words_box.content().width
+    );
+}
+
+#[test]
+fn grid_container_box_applies_once_to_its_text_item() {
+    // Text directly in a grid container is an anonymous grid item (CSS Grid
+    // §6.1) with zero margins, borders and padding and automatic placement.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;margin:5px;padding:3px;border:2px solid red;width:200px",
+        )],
+    );
+    let words = text(&mut document, grid, "hi");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let grid_box = find_box_for_node(&layout, grid).expect("grid box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+
+    assert_eq!(grid_box.content().x, 10.0);
+    assert_eq!(grid_box.content().y, 10.0);
+    assert_eq!(words_box.content().x, 10.0);
+    assert_eq!(words_box.content().y, 10.0);
+    assert_eq!(words_box.margin(), Edges::ZERO);
+    assert_eq!(words_box.border(), Edges::ZERO);
+    assert_eq!(words_box.padding(), Edges::ZERO);
+    assert_eq!(grid_box.content().height, words_box.content().height);
+}
+
+#[test]
+fn grid_placement_of_a_container_does_not_reach_its_text() {
+    // `grid-column` placed the inner grid in the outer one; it is not
+    // inherited, so the text item inside the inner grid is auto-placed in
+    // its first column.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;grid-template-columns:50px 250px;width:300px",
+        )],
+    );
+    let inner = element(
+        &mut document,
+        outer,
+        "div",
+        &[(
+            "style",
+            "display:grid;grid-column:2;grid-template-columns:100px 100px",
+        )],
+    );
+    let words = text(&mut document, inner, "ab");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let inner_box = find_box_for_node(&layout, inner).expect("inner grid box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+
+    assert_eq!(inner_box.content().x, 50.0);
+    assert_eq!(words_box.content().x, 50.0);
+}
+
+#[test]
+fn text_of_a_scroll_container_is_not_a_scroll_container() {
+    // `overflow` is not inherited: only the element scrolls, not its text.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let scroller = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow-x:auto;width:100px;white-space:nowrap")],
+    );
+    text(
+        &mut document,
+        scroller,
+        "a long line of text that is wider than its box",
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let areas = layout.scrollable_areas();
+
+    assert_eq!(areas.len(), 1);
+    assert_eq!(areas[0].node, scroller);
 }
 
 #[test]
@@ -4682,5 +4924,91 @@ fn text_exactly_fitting_its_container_stays_on_one_line() {
     assert!(
         (div_box.content().height - line).abs() < 0.01,
         "a line whose advance equals the container width must not wrap"
+    );
+}
+
+#[test]
+fn self_alignment_of_a_container_does_not_reach_its_text() {
+    // `align-self` and `justify-self` place a container in its parent; they
+    // are not inherited, so the text item inside it keeps `auto` and is
+    // aligned by the container's own `align-items` / `justify-items`.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer_flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;height:80px;align-items:flex-start")],
+    );
+    let inner_flex = element(
+        &mut document,
+        outer_flex,
+        "div",
+        &[("style", "display:flex;align-self:flex-end;height:60px")],
+    );
+    let flex_words = text(&mut document, inner_flex, "ab");
+    let outer_grid = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:grid;grid-template-columns:200px")],
+    );
+    let inner_grid = element(
+        &mut document,
+        outer_grid,
+        "div",
+        &[(
+            "style",
+            "display:grid;justify-self:end;grid-template-columns:150px",
+        )],
+    );
+    let grid_words = text(&mut document, inner_grid, "ab");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let inner_flex_box = find_box_for_node(&layout, inner_flex).expect("inner flex box");
+    let flex_words_box = find_box_for_node(&layout, flex_words).expect("flex text box");
+    let inner_grid_box = find_box_for_node(&layout, inner_grid).expect("inner grid box");
+    let grid_words_box = find_box_for_node(&layout, grid_words).expect("grid text box");
+
+    assert_eq!(inner_flex_box.content().y, 20.0);
+    assert_eq!(flex_words_box.content().y, inner_flex_box.content().y);
+    assert_eq!(grid_words_box.content().x, inner_grid_box.content().x);
+}
+
+#[test]
+fn max_content_width_of_a_flex_item_counts_its_padding_once() {
+    // A nested flex container sized to its content is as wide as its text
+    // item; its own horizontal padding is added around that once, not a
+    // second time through the text.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(&mut document, body, "div", &[("style", "display:flex")]);
+    let inner = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "display:flex;padding:0 10px")],
+    );
+    let words = text(&mut document, inner, "abc");
+    let sibling = element(&mut document, outer, "div", &[]);
+    text(&mut document, sibling, "z");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let inner_box = find_box_for_node(&layout, inner).expect("inner flex box");
+    let words_box = find_box_for_node(&layout, words).expect("text box");
+    let sibling_box = find_box_for_node(&layout, sibling).expect("sibling box");
+
+    assert_eq!(inner_box.content().x, 10.0);
+    assert_eq!(words_box.content().x, 10.0);
+    assert_eq!(inner_box.content().width, words_box.content().width);
+    assert_eq!(
+        sibling_box.content().x,
+        inner_box.content().x + inner_box.content().width + 10.0
     );
 }

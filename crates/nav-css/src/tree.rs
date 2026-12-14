@@ -11,9 +11,9 @@ use nav_dom::{Document, Element, Node, NodeData, NodeId};
 use crate::program::StyleProgram;
 use crate::selector::INLINE_SPECIFICITY;
 use crate::style::{
-    BorderColors, BorderRadius, BorderStyles, ComputedStyle, Declaration, Dimension, Display,
-    Edges, LetterSpacingSpec, LineHeight, LineHeightSpec, MarginValue, Margins, MaxHeight,
-    MinHeight, Padding,
+    BorderColors, BorderRadius, BorderStyles, ComputedStyle, Declaration, Dimension, Edges,
+    LetterSpacingSpec, LineHeight, LineHeightSpec, MarginValue, Margins, MaxHeight, MinHeight,
+    Padding,
 };
 use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute};
 
@@ -209,14 +209,13 @@ fn compute_style(
         NodeData::Element(element) => {
             compute_element(document, node, element, parent_style, context, is_root)
         }
-        NodeData::Text(_) => {
-            let mut style = parent_style.clone();
-            style.display = Display::Inline;
-            // Text nodes cannot be aligned independently: they follow the
-            // inline box that contains them.
-            style.vertical_align = crate::style::VerticalAlign::Baseline;
-            style
-        }
+        // A text run is an anonymous inline box (CSS 2.1 §9.2.2.1): it
+        // inherits the inherited properties of its parent and takes the
+        // initial value of every other one, so its parent's position, offsets,
+        // box edges, sizes and background are not applied to it a second
+        // time. That also makes it `display: inline` and
+        // `vertical-align: baseline`, following the box that contains it.
+        NodeData::Text(_) => ComputedStyle::inherited_from(parent_style),
         NodeData::Comment(_) => parent_style.clone(),
         NodeData::Doctype(_) | NodeData::Document => ComputedStyle::initial(),
     }
