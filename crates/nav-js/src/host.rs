@@ -16,9 +16,11 @@
 //!
 //! Values cross as [`HostValue`]s. A script value that is neither a
 //! primitive nor a wrapper reaches the host as a [`Handle`], valid during
-//! the call; the host keeps it longer with [`HostContext::keep`], and calls
-//! it later, a function given as a listener for instance, with
-//! [`HostContext::call`].
+//! the call, and so does the wrapper of an object of a transient class,
+//! whose identity the scripts may hold ([`HostContext::host_object`] tells
+//! which object it stands for); the host keeps it longer with
+//! [`HostContext::keep`], and calls it later, a function given as a
+//! listener for instance, with [`HostContext::call`].
 //!
 //! Everything runs on the realm's thread: the host is made there, by the
 //! factory given to [`crate::Realm::with_host`], and is reached again by
@@ -57,9 +59,11 @@ pub enum HostValue {
     Boolean(bool),
     Number(f64),
     String(Arc<str>),
-    /// An object of the host, which scripts see as its wrapper.
+    /// An object of the host, which scripts see as its wrapper. A wrapper
+    /// of a transient object reaches the host as a [`HostValue::Script`].
     Object(HostObject),
-    /// Any other script value: a function, an object, an array.
+    /// Any other script value: a function, an object, an array, or the
+    /// wrapper of a transient object.
     Script(Handle),
 }
 
@@ -172,6 +176,16 @@ impl HostContext<'_> {
     /// [`HostContext::now`] is what `Date.now()` reads.
     pub fn time_origin(&self) -> f64 {
         crate::realm::origin().unwrap_or(0.0)
+    }
+
+    /// The host object `value` stands for: an object of the host, or the
+    /// wrapper of a transient object, which reaches the host as a handle.
+    pub fn host_object(&self, value: &HostValue) -> Option<HostObject> {
+        match value {
+            HostValue::Object(object) => Some(*object),
+            HostValue::Script(handle) => handle_value(*handle).ok().as_ref().and_then(unwrap),
+            _ => None,
+        }
     }
 
     /// Whether `handle` is a function.
@@ -637,6 +651,9 @@ fn to_script(value: HostValue) -> Result<JsValue, Error> {
 }
 
 /// A script value as the host sees it, and the handle made for it, if any.
+/// The wrapper of a transient object stays a handle: the scripts may hold
+/// that wrapper and its properties, and a new one would be another object;
+/// [`HostContext::host_object`] tells which object it stands for.
 fn to_host(value: JsValue) -> Result<(HostValue, Option<Handle>), Error> {
     Ok(match value {
         JsValue::Undefined => (HostValue::Undefined, None),
@@ -645,12 +662,23 @@ fn to_host(value: JsValue) -> Result<(HostValue, Option<Handle>), Error> {
         JsValue::Number(value) => (HostValue::Number(value), None),
         JsValue::String(value) => (HostValue::String(value), None),
         other => match unwrap(&other) {
-            Some(object) => (HostValue::Object(object), None),
-            None => {
+            Some(object) if !is_transient(object) => (HostValue::Object(object), None),
+            _ => {
                 let handle = new_handle(other);
                 (HostValue::Script(handle), Some(handle))
             }
         },
+    })
+}
+
+/// Whether `object` is of a transient class.
+fn is_transient(object: HostObject) -> bool {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .classes
+            .get(object.class as usize)
+            .is_some_and(|class| class.transient)
     })
 }
 

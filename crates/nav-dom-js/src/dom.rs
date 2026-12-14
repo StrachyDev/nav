@@ -32,6 +32,42 @@ const MOUSE_EVENT: u32 = 10;
 const WINDOW: u32 = 11;
 const PERFORMANCE: u32 = 12;
 const PERFORMANCE_TIMING: u32 = 13;
+const SVG_ELEMENT: u32 = 14;
+const MATHML_ELEMENT: u32 = 15;
+
+const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+
+/// The members of `SVGElement` and `MathMLElement` the engine does not
+/// provide, besides their event handlers, in Chromium 156's order; those of
+/// `SVGElement` come first.
+const SVG_ELEMENT_MEMBERS: &[&str] = &[
+    "className",
+    "ownerSVGElement",
+    "viewportElement",
+    "dataset",
+    "nonce",
+    "autofocus",
+    "tabIndex",
+    "style",
+    "attributeStyleMap",
+    "blur",
+    "focus",
+    "focusGroup",
+    "focusGroupStart",
+];
+
+/// The interfaces `document.createEvent` gives for the names it takes, in
+/// ASCII lowercase, as far as the engine has them: Chromium 156 takes more,
+/// which are refused, and throws a `DOMException` for the rest.
+fn event_interface(name: &str) -> Option<u32> {
+    match name.to_ascii_lowercase().as_str() {
+        "event" | "events" | "htmlevents" | "svgevents" => Some(EVENT),
+        "mouseevent" | "mouseevents" => Some(MOUSE_EVENT),
+        _ => None,
+    }
+}
 
 /// The attributes of `PerformanceTiming`, in Chromium's order.
 const TIMING_ATTRIBUTES: [&str; 21] = [
@@ -56,6 +92,265 @@ const TIMING_ATTRIBUTES: [&str; 21] = [
     "domComplete",
     "loadEventStart",
     "loadEventEnd",
+];
+
+/// The members of the interfaces of SVG elements below `SVGElement`, in
+/// Chromium 156 (`tests/data/members.tsv`): Nav does not have them, and
+/// refuses them on every SVG element.
+const SVG_SUBCLASS_MEMBERS: &[&str] = &[
+    "LENGTHADJUST_SPACING",
+    "LENGTHADJUST_SPACINGANDGLYPHS",
+    "LENGTHADJUST_UNKNOWN",
+    "SVG_CHANNEL_A",
+    "SVG_CHANNEL_B",
+    "SVG_CHANNEL_G",
+    "SVG_CHANNEL_R",
+    "SVG_CHANNEL_UNKNOWN",
+    "SVG_EDGEMODE_DUPLICATE",
+    "SVG_EDGEMODE_NONE",
+    "SVG_EDGEMODE_UNKNOWN",
+    "SVG_EDGEMODE_WRAP",
+    "SVG_FEBLEND_MODE_COLOR",
+    "SVG_FEBLEND_MODE_COLOR_BURN",
+    "SVG_FEBLEND_MODE_COLOR_DODGE",
+    "SVG_FEBLEND_MODE_DARKEN",
+    "SVG_FEBLEND_MODE_DIFFERENCE",
+    "SVG_FEBLEND_MODE_EXCLUSION",
+    "SVG_FEBLEND_MODE_HARD_LIGHT",
+    "SVG_FEBLEND_MODE_HUE",
+    "SVG_FEBLEND_MODE_LIGHTEN",
+    "SVG_FEBLEND_MODE_LUMINOSITY",
+    "SVG_FEBLEND_MODE_MULTIPLY",
+    "SVG_FEBLEND_MODE_NORMAL",
+    "SVG_FEBLEND_MODE_OVERLAY",
+    "SVG_FEBLEND_MODE_SATURATION",
+    "SVG_FEBLEND_MODE_SCREEN",
+    "SVG_FEBLEND_MODE_SOFT_LIGHT",
+    "SVG_FEBLEND_MODE_UNKNOWN",
+    "SVG_FECOLORMATRIX_TYPE_HUEROTATE",
+    "SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA",
+    "SVG_FECOLORMATRIX_TYPE_MATRIX",
+    "SVG_FECOLORMATRIX_TYPE_SATURATE",
+    "SVG_FECOLORMATRIX_TYPE_UNKNOWN",
+    "SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE",
+    "SVG_FECOMPONENTTRANSFER_TYPE_GAMMA",
+    "SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY",
+    "SVG_FECOMPONENTTRANSFER_TYPE_LINEAR",
+    "SVG_FECOMPONENTTRANSFER_TYPE_TABLE",
+    "SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN",
+    "SVG_FECOMPOSITE_OPERATOR_ARITHMETIC",
+    "SVG_FECOMPOSITE_OPERATOR_ATOP",
+    "SVG_FECOMPOSITE_OPERATOR_IN",
+    "SVG_FECOMPOSITE_OPERATOR_OUT",
+    "SVG_FECOMPOSITE_OPERATOR_OVER",
+    "SVG_FECOMPOSITE_OPERATOR_UNKNOWN",
+    "SVG_FECOMPOSITE_OPERATOR_XOR",
+    "SVG_MARKERUNITS_STROKEWIDTH",
+    "SVG_MARKERUNITS_UNKNOWN",
+    "SVG_MARKERUNITS_USERSPACEONUSE",
+    "SVG_MARKER_ORIENT_ANGLE",
+    "SVG_MARKER_ORIENT_AUTO",
+    "SVG_MARKER_ORIENT_UNKNOWN",
+    "SVG_MORPHOLOGY_OPERATOR_DILATE",
+    "SVG_MORPHOLOGY_OPERATOR_ERODE",
+    "SVG_MORPHOLOGY_OPERATOR_UNKNOWN",
+    "SVG_SPREADMETHOD_PAD",
+    "SVG_SPREADMETHOD_REFLECT",
+    "SVG_SPREADMETHOD_REPEAT",
+    "SVG_SPREADMETHOD_UNKNOWN",
+    "SVG_STITCHTYPE_NOSTITCH",
+    "SVG_STITCHTYPE_STITCH",
+    "SVG_STITCHTYPE_UNKNOWN",
+    "SVG_TURBULENCE_TYPE_FRACTALNOISE",
+    "SVG_TURBULENCE_TYPE_TURBULENCE",
+    "SVG_TURBULENCE_TYPE_UNKNOWN",
+    "SVG_ZOOMANDPAN_DISABLE",
+    "SVG_ZOOMANDPAN_MAGNIFY",
+    "SVG_ZOOMANDPAN_UNKNOWN",
+    "TEXTPATH_METHODTYPE_ALIGN",
+    "TEXTPATH_METHODTYPE_STRETCH",
+    "TEXTPATH_METHODTYPE_UNKNOWN",
+    "TEXTPATH_SIDETYPE_LEFT",
+    "TEXTPATH_SIDETYPE_RIGHT",
+    "TEXTPATH_SIDETYPE_UNKNOWN",
+    "TEXTPATH_SPACINGTYPE_AUTO",
+    "TEXTPATH_SPACINGTYPE_EXACT",
+    "TEXTPATH_SPACINGTYPE_UNKNOWN",
+    "amplitude",
+    "animatedPoints",
+    "animationsPaused",
+    "async",
+    "azimuth",
+    "baseFrequencyX",
+    "baseFrequencyY",
+    "beginElement",
+    "beginElementAt",
+    "bias",
+    "checkEnclosure",
+    "checkIntersection",
+    "clipPathUnits",
+    "createSVGAngle",
+    "createSVGLength",
+    "createSVGMatrix",
+    "createSVGNumber",
+    "createSVGPoint",
+    "createSVGRect",
+    "createSVGTransform",
+    "createSVGTransformFromMatrix",
+    "crossOrigin",
+    "currentScale",
+    "currentTranslate",
+    "cx",
+    "cy",
+    "decode",
+    "decoding",
+    "deselectAll",
+    "diffuseConstant",
+    "disabled",
+    "divisor",
+    "download",
+    "dx",
+    "dy",
+    "edgeMode",
+    "elevation",
+    "endElement",
+    "endElementAt",
+    "exponent",
+    "farthestViewportElement",
+    "filterUnits",
+    "forceRedraw",
+    "fr",
+    "fx",
+    "fy",
+    "getBBox",
+    "getCTM",
+    "getCharNumAtPosition",
+    "getComputedTextLength",
+    "getCurrentTime",
+    "getElementById",
+    "getEnclosureList",
+    "getEndPositionOfChar",
+    "getExtentOfChar",
+    "getIntersectionList",
+    "getNumberOfChars",
+    "getPointAtLength",
+    "getRotationOfChar",
+    "getScreenCTM",
+    "getSimpleDuration",
+    "getStartPositionOfChar",
+    "getStartTime",
+    "getSubStringLength",
+    "getTotalLength",
+    "gradientTransform",
+    "gradientUnits",
+    "height",
+    "href",
+    "hreflang",
+    "in1",
+    "in2",
+    "intercept",
+    "interestForElement",
+    "isPointInFill",
+    "isPointInStroke",
+    "k1",
+    "k2",
+    "k3",
+    "k4",
+    "kernelMatrix",
+    "kernelUnitLengthX",
+    "kernelUnitLengthY",
+    "lengthAdjust",
+    "limitingConeAngle",
+    "markerHeight",
+    "markerUnits",
+    "markerWidth",
+    "maskContentUnits",
+    "maskUnits",
+    "media",
+    "method",
+    "mode",
+    "nearestViewportElement",
+    "numOctaves",
+    "offset",
+    "onbegin",
+    "onend",
+    "onrepeat",
+    "operator",
+    "orderX",
+    "orderY",
+    "orientAngle",
+    "orientType",
+    "pathLength",
+    "patternContentUnits",
+    "patternTransform",
+    "patternUnits",
+    "pauseAnimations",
+    "ping",
+    "points",
+    "pointsAtX",
+    "pointsAtY",
+    "pointsAtZ",
+    "preserveAlpha",
+    "preserveAspectRatio",
+    "primitiveUnits",
+    "r",
+    "radiusX",
+    "radiusY",
+    "refX",
+    "refY",
+    "referrerPolicy",
+    "rel",
+    "relList",
+    "requiredExtensions",
+    "result",
+    "rotate",
+    "rx",
+    "ry",
+    "scale",
+    "seed",
+    "selectSubString",
+    "setCurrentTime",
+    "setOrientToAngle",
+    "setOrientToAuto",
+    "setStdDeviation",
+    "sheet",
+    "slope",
+    "spacing",
+    "specularConstant",
+    "specularExponent",
+    "spreadMethod",
+    "startOffset",
+    "stdDeviationX",
+    "stdDeviationY",
+    "stitchTiles",
+    "surfaceScale",
+    "suspendRedraw",
+    "systemLanguage",
+    "tableValues",
+    "target",
+    "targetElement",
+    "targetX",
+    "targetY",
+    "textLength",
+    "title",
+    "transform",
+    "type",
+    "unpauseAnimations",
+    "unsuspendRedraw",
+    "unsuspendRedrawAll",
+    "values",
+    "viewBox",
+    "width",
+    "x",
+    "x1",
+    "x2",
+    "xChannelSelector",
+    "y",
+    "y1",
+    "y2",
+    "yChannelSelector",
+    "z",
+    "zoomAndPan",
 ];
 
 /// The window, the realm's global object.
@@ -483,6 +778,14 @@ struct EventState {
     stop: bool,
     stop_immediate: bool,
     in_passive: bool,
+    /// Whether it has a type: `document.createEvent` makes one without,
+    /// until `initEvent`.
+    initialized: bool,
+    /// Whether it is being dispatched.
+    dispatching: bool,
+    /// When it was made, on the realm's clock, as `performance.now()`
+    /// reads it.
+    time_stamp: f64,
 }
 
 thread_local! {
@@ -732,6 +1035,22 @@ impl Dom {
         bubbles: bool,
         cancelable: bool,
     ) -> Result<(u64, Handle), Error> {
+        self.make_event(cx, class, kind, trusted, bubbles, cancelable, true)
+    }
+
+    /// Makes an event of `class`; an uninitialized one is what
+    /// `document.createEvent` gives, which is not composed.
+    #[allow(clippy::too_many_arguments)]
+    fn make_event(
+        &self,
+        cx: &mut HostContext<'_>,
+        class: u32,
+        kind: &str,
+        trusted: bool,
+        bubbles: bool,
+        cancelable: bool,
+        initialized: bool,
+    ) -> Result<(u64, Handle), Error> {
         let id = self.next_event.get();
         self.next_event.set(id + 1);
         self.events.borrow_mut().insert(
@@ -740,7 +1059,7 @@ impl Dom {
                 kind: Arc::from(kind),
                 bubbles,
                 cancelable,
-                composed: class == MOUSE_EVENT,
+                composed: class == MOUSE_EVENT && initialized,
                 trusted,
                 target: None,
                 current: None,
@@ -749,6 +1068,9 @@ impl Dom {
                 stop: false,
                 stop_immediate: false,
                 in_passive: false,
+                initialized,
+                dispatching: false,
+                time_stamp: cx.now(),
             },
         );
         let handle = cx.wrap(HostObject { class, id })?;
@@ -809,6 +1131,7 @@ impl Dom {
                 return Ok(true);
             };
             state.target = Some(target);
+            state.dispatching = true;
             state.bubbles
         };
         for &node in path.iter().rev() {
@@ -830,7 +1153,49 @@ impl Dom {
         state.current = None;
         state.stop = false;
         state.stop_immediate = false;
+        state.dispatching = false;
         Ok(!state.canceled)
+    }
+
+    /// `dispatchEvent(event)` at `target`: an event the script made, or
+    /// one dispatched before, which is no longer trusted. Returns whether
+    /// it was not canceled.
+    fn dispatch_member(
+        &self,
+        cx: &mut HostContext<'_>,
+        target: Target,
+        args: &[HostValue],
+    ) -> Result<HostValue, Error> {
+        let Some(value) = args.first() else {
+            return Err(arguments_needed("dispatchEvent", "EventTarget", 1, 0));
+        };
+        let event = match cx.host_object(value) {
+            Some(object) if object.class == EVENT || object.class == MOUSE_EVENT => object,
+            _ => {
+                return Err(script_error(
+                    "TypeError",
+                    "Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.",
+                ));
+            }
+        };
+        let handle = match value {
+            HostValue::Script(handle) => *handle,
+            _ => return Err(unsupported("an event without its wrapper")),
+        };
+        {
+            let mut events = self.events.borrow_mut();
+            let Some(state) = events.get_mut(&event.id) else {
+                return Err(unsupported("an event the page forgot"));
+            };
+            if !state.initialized || state.dispatching {
+                return Err(unsupported(
+                    "`dispatchEvent` of an event that is uninitialized or being dispatched throws a DOMException, which is not supported yet",
+                ));
+            }
+            state.trusted = false;
+        }
+        let not_canceled = self.dispatch(cx, target, event.id, handle)?;
+        Ok(HostValue::Boolean(not_canceled))
     }
 
     /// Runs the listeners of `node` for one pass of a dispatch: those of
@@ -1155,6 +1520,38 @@ impl Dom {
         Ok(HostValue::Number(value))
     }
 
+    /// `initEvent(type, bubbles, cancelable)`: gives the event its type and
+    /// flags and clears its cancelation and the stops, unless it is being
+    /// dispatched; its target stays, as in Chromium.
+    fn init_event(
+        &self,
+        cx: &mut HostContext<'_>,
+        event: u64,
+        args: &[HostValue],
+    ) -> Result<HostValue, Error> {
+        let Some(kind) = args.first() else {
+            return Err(arguments_needed("initEvent", "Event", 1, 0));
+        };
+        let kind = cx.to_string(kind)?;
+        let bubbles = args.get(1).is_some_and(truthy);
+        let cancelable = args.get(2).is_some_and(truthy);
+        let mut events = self.events.borrow_mut();
+        let Some(state) = events.get_mut(&event) else {
+            return Err(unsupported("an event the page forgot"));
+        };
+        if !state.dispatching {
+            state.initialized = true;
+            state.stop = false;
+            state.stop_immediate = false;
+            state.canceled = false;
+            state.trusted = false;
+            state.kind = kind;
+            state.bubbles = bubbles;
+            state.cancelable = cancelable;
+        }
+        Ok(HostValue::Undefined)
+    }
+
     /// A member of `Event` or `MouseEvent`.
     fn event_member(&self, member: Member, event: u64) -> Result<HostValue, Error> {
         let mut events = self.events.borrow_mut();
@@ -1172,7 +1569,7 @@ impl Dom {
             "composed" => HostValue::Boolean(state.composed),
             "isTrusted" => HostValue::Boolean(state.trusted),
             "defaultPrevented" => HostValue::Boolean(state.canceled),
-            "timeStamp" => HostValue::Number(0.0),
+            "timeStamp" => HostValue::Number(state.time_stamp),
             "preventDefault" => {
                 if state.cancelable && !state.in_passive {
                     state.canceled = true;
@@ -1242,8 +1639,12 @@ fn node_id(object: HostObject) -> Option<NodeId> {
 fn class_of(document: &Document, node: NodeId) -> u32 {
     match document.node(node).map(nav_dom::Node::data) {
         Some(NodeData::Document) => DOCUMENT,
-        Some(NodeData::Element(element)) if element.namespace() == HTML_NAMESPACE => HTML_ELEMENT,
-        Some(NodeData::Element(_)) => ELEMENT,
+        Some(NodeData::Element(element)) => match element.namespace() {
+            HTML_NAMESPACE => HTML_ELEMENT,
+            SVG_NAMESPACE => SVG_ELEMENT,
+            MATHML_NAMESPACE => MATHML_ELEMENT,
+            _ => ELEMENT,
+        },
         Some(NodeData::Text(_)) => TEXT,
         Some(NodeData::Comment(_)) => COMMENT,
         Some(NodeData::Doctype(_)) | None => DOCUMENT_TYPE,
@@ -1389,7 +1790,7 @@ fn node_argument(
     index: usize,
 ) -> Result<NodeId, Error> {
     match value {
-        HostValue::Object(object) if object.class != EVENT_TARGET => {
+        HostValue::Object(object) if is_node_class(object.class) => {
             node_id(*object).ok_or_else(|| unsupported("an unknown node"))
         }
         _ => Err(script_error(
@@ -1399,6 +1800,22 @@ fn node_argument(
             ),
         )),
     }
+}
+
+/// Whether objects of `class` are nodes.
+fn is_node_class(class: u32) -> bool {
+    matches!(
+        class,
+        NODE | DOCUMENT
+            | ELEMENT
+            | HTML_ELEMENT
+            | CHARACTER_DATA
+            | TEXT
+            | COMMENT
+            | DOCUMENT_TYPE
+            | SVG_ELEMENT
+            | MATHML_ELEMENT
+    )
 }
 
 fn arguments_needed(op: &str, interface: &str, needed: usize, given: usize) -> Error {
@@ -1411,13 +1828,122 @@ fn arguments_needed(op: &str, interface: &str, needed: usize, given: usize) -> E
     )
 }
 
-fn selector(cx: &mut HostContext<'_>, value: &HostValue) -> Result<SelectorList, Error> {
+/// How far a selector list looks around the element it matches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// At the element and its ancestors: types, ids, classes, `*`, and the
+    /// descendant and child combinators.
+    Up,
+    /// At the siblings before them too.
+    Back,
+    /// At the siblings after them too (`:last-child`, `:only-of-type`...)
+    /// and at the children (`:empty`).
+    Around,
+    /// Down the tree too (`:has()`).
+    Down,
+}
+
+/// A selector list, and how far it looks.
+fn selector(cx: &mut HostContext<'_>, value: &HostValue) -> Result<(SelectorList, Reach), Error> {
     let text = cx.to_string(value)?;
-    SelectorList::parse(&text).map_err(|_| {
+    let list = SelectorList::parse(&text).map_err(|_| {
         unsupported(format!(
             "the selector `{text}` is not supported yet, or invalid, which throws a DOMException"
         ))
-    })
+    })?;
+    let lower = text.to_ascii_lowercase();
+    let plain = text.chars().all(|ch| {
+        ch.is_ascii_alphanumeric()
+            || ch.is_ascii_whitespace()
+            || matches!(ch, '-' | '_' | '#' | '.' | '*' | ',' | '>')
+    });
+    let reach = if plain {
+        Reach::Up
+    } else if lower.contains(":has(") || text.contains('\\') {
+        Reach::Down
+    } else if lower.contains("last") || lower.contains("only") || lower.contains("empty") {
+        Reach::Around
+    } else {
+        Reach::Back
+    };
+    Ok((list, reach))
+}
+
+/// Whether the rendering engine, which finds some elements by their name
+/// alone, would take an element named `name` outside HTML for the HTML
+/// one in what it draws or loads: `body` (`nav-layout`'s tree, the
+/// canvas's background), `base` (the document's base URL) and `img`
+/// (`nav-engine`'s images). The parser never makes those outside HTML.
+/// (`a`, `area` and `title` are read by name too, for the target of a
+/// click and the window's title, which scripts do not see.)
+fn read_by_name(name: &str) -> bool {
+    ["body", "base", "img"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
+/// A qualified name `createElementNS` takes without a prefix, among those
+/// whose outcome was checked in Chromium: an ASCII letter, then ASCII
+/// letters, digits, `-`, `.` and `_`. Chromium 156 takes more (`a<b`, `é`)
+/// and rejects others; those are refused.
+fn plain_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_'))
+}
+
+/// The elements a selector cannot be matched against exactly: the engine's
+/// selectors match HTML elements only, so an element outside HTML (SVG,
+/// MathML, another namespace) is never matched, nor seen as a sibling or
+/// an ancestor. The elements whose match could look at one, in the tree of
+/// `node`: it and its descendants for a selector that looks [`Reach::Up`];
+/// the siblings after it with theirs too for one that looks
+/// [`Reach::Back`]; its parent's descendants for one that looks
+/// [`Reach::Around`]; everything for one that looks [`Reach::Down`].
+fn outside_selectors(document: &Document, node: NodeId, reach: Reach) -> HashSet<NodeId> {
+    // The tree `node` is in: the document's, or a detached one.
+    let mut top = node;
+    while let Some(next) = parent(document, top) {
+        top = next;
+    }
+    let mut all = descendants(document, top);
+    all.push(top);
+    let foreign: Vec<NodeId> = all
+        .iter()
+        .copied()
+        .filter(|node| is_element(document, *node) && !is_html_element(document, *node))
+        .collect();
+    let mut out = HashSet::new();
+    if foreign.is_empty() {
+        return out;
+    }
+    if reach == Reach::Down {
+        out.extend(all);
+        return out;
+    }
+    for node in foreign {
+        let taint = |root: NodeId, out: &mut HashSet<NodeId>| {
+            if out.insert(root) {
+                out.extend(descendants(document, root));
+            }
+        };
+        match (reach, parent(document, node)) {
+            (Reach::Up, _) => taint(node, &mut out),
+            (Reach::Around, Some(parent)) => taint(parent, &mut out),
+            _ => {
+                let mut current = Some(node);
+                while let Some(sibling) = current {
+                    taint(sibling, &mut out);
+                    current = document.node(sibling).and_then(nav_dom::Node::next_sibling);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn refuse_foreign_selector() -> Error {
+    unsupported("matching selectors near an element outside HTML is not supported yet")
 }
 
 /// Whether `node` may receive `child`: what the pre-insertion validity
@@ -1459,9 +1985,13 @@ impl Host for Dom {
             HostClass {
                 name: "EventTarget",
                 parent: None,
-                methods: vec![("addEventListener", 2), ("removeEventListener", 2)],
+                methods: vec![
+                    ("addEventListener", 2),
+                    ("removeEventListener", 2),
+                    ("dispatchEvent", 1),
+                ],
                 accessors: vec![],
-                unprovided: vec!["dispatchEvent"],
+                unprovided: vec![],
                 transient: false,
             },
             HostClass {
@@ -1511,6 +2041,8 @@ impl Host for Dom {
                     ("getElementById", 1),
                     ("querySelector", 1),
                     ("createElement", 1),
+                    ("createElementNS", 2),
+                    ("createEvent", 1),
                     ("createTextNode", 1),
                     ("createComment", 1),
                 ],
@@ -1529,9 +2061,7 @@ impl Host for Dom {
                     "getElementsByName",
                     "querySelectorAll",
                     "createDocumentFragment",
-                    "createElementNS",
                     "createAttribute",
-                    "createEvent",
                     "createRange",
                     "createTreeWalker",
                     "importNode",
@@ -1595,6 +2125,9 @@ impl Host for Dom {
                 ],
                 accessors: with_handlers(
                     vec![
+                        ("namespaceURI", false),
+                        ("prefix", false),
+                        ("localName", false),
                         ("tagName", false),
                         ("id", true),
                         ("className", true),
@@ -1612,9 +2145,6 @@ impl Host for Dom {
                     "children",
                     "classList",
                     "attributes",
-                    "localName",
-                    "namespaceURI",
-                    "prefix",
                     "slot",
                     "shadowRoot",
                     "attachShadow",
@@ -1748,6 +2278,7 @@ impl Host for Dom {
                 name: "Event",
                 parent: None,
                 methods: vec![
+                    ("initEvent", 1),
                     ("preventDefault", 0),
                     ("stopPropagation", 0),
                     ("stopImmediatePropagation", 0),
@@ -1765,7 +2296,7 @@ impl Host for Dom {
                     ("defaultPrevented", false),
                     ("timeStamp", false),
                 ],
-                unprovided: vec!["composedPath", "initEvent", "cancelBubble", "returnValue"],
+                unprovided: vec!["composedPath", "cancelBubble", "returnValue"],
                 transient: true,
             },
             HostClass {
@@ -1797,6 +2328,14 @@ impl Host for Dom {
                     "view",
                     "which",
                     "getModifierState",
+                    "fromElement",
+                    "toElement",
+                    "layerX",
+                    "layerY",
+                    "initMouseEvent",
+                    "sourceCapabilities",
+                    "initUIEvent",
+                    "pseudoTarget",
                 ],
                 transient: true,
             },
@@ -1869,7 +2408,6 @@ impl Host for Dom {
                     "btoa",
                     "structuredClone",
                     "reportError",
-                    "dispatchEvent",
                 ],
                 transient: false,
             },
@@ -1909,6 +2447,29 @@ impl Host for Dom {
                 unprovided: vec!["toJSON"],
                 transient: false,
             },
+            // One class for every SVG element: `SVGElement`'s members,
+            // then those of the interfaces below it, which are refused.
+            HostClass {
+                name: "SVGElement",
+                parent: Some(ELEMENT),
+                methods: vec![],
+                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
+                unprovided: SVG_ELEMENT_MEMBERS
+                    .iter()
+                    .chain(SVG_SUBCLASS_MEMBERS)
+                    .copied()
+                    .collect(),
+                transient: false,
+            },
+            HostClass {
+                name: "MathMLElement",
+                parent: Some(ELEMENT),
+                methods: vec![],
+                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
+                // `SVGElement`'s, less its first three.
+                unprovided: SVG_ELEMENT_MEMBERS[3..].to_vec(),
+                transient: false,
+            },
         ]
     }
 
@@ -1932,6 +2493,9 @@ impl Host for Dom {
         args: Vec<HostValue>,
     ) -> Result<HostValue, Error> {
         if member.class == EVENT {
+            if member.name == "initEvent" {
+                return self.init_event(cx, this.id, &args);
+            }
             return self.event_member(member, this.id);
         }
         if member.class == PERFORMANCE_TIMING {
@@ -1956,6 +2520,7 @@ impl Host for Dom {
                 ("addEventListener" | "removeEventListener", Access::Call) => {
                     self.listener_member(cx, member, Target::Window, &args)
                 }
+                ("dispatchEvent", Access::Call) => self.dispatch_member(cx, Target::Window, &args),
                 ("document", Access::Get) => {
                     let document = self.document.borrow();
                     Ok(wrap(&document, Some(document.root())))
@@ -1978,6 +2543,13 @@ impl Host for Dom {
                     "`{name}` of the window is not supported yet"
                 ))),
             };
+        }
+        // `performance` is an `EventTarget` too, but not a node.
+        if !is_node_class(this.class) {
+            return Err(unsupported(format!(
+                "`{}` of this object is not supported yet",
+                member.name
+            )));
         }
         let node = node_id(this).ok_or_else(|| unsupported("an unknown node"))?;
         let arg = |index: usize| args.get(index).cloned().unwrap_or(HostValue::Undefined);
@@ -2161,6 +2733,7 @@ impl Host for Dom {
             ("addEventListener" | "removeEventListener", Access::Call) => {
                 self.listener_member(cx, member, Target::Node(node), &args)
             }
+            ("dispatchEvent", Access::Call) => self.dispatch_member(cx, Target::Node(node), &args),
             ("click", Access::Call) => {
                 self.click(cx, node, false)?;
                 Ok(HostValue::Undefined)
@@ -2225,6 +2798,74 @@ impl Host for Dom {
                 let element = document.create_element(name.to_ascii_lowercase(), []);
                 Ok(wrap(&document, Some(element)))
             }
+            ("createElementNS", Access::Call) => {
+                need(2)?;
+                // `DOMString?`: `undefined` is `null`, and so is `""`.
+                let namespace = match arg(0) {
+                    HostValue::Undefined | HostValue::Null => Arc::from(""),
+                    other => cx.to_string(&other)?,
+                };
+                let name = cx.to_string(&arg(1))?;
+                if !matches!(arg(2), HostValue::Undefined) {
+                    return Err(unsupported(
+                        "the options of `createElementNS` are for custom elements, which are not supported yet",
+                    ));
+                }
+                if name.contains(':') {
+                    return Err(unsupported(
+                        "`createElementNS` with a prefix is not supported yet",
+                    ));
+                }
+                if !plain_name(&name) {
+                    return Err(unsupported(
+                        "`createElementNS` with this name throws a DOMException, or takes a name the engine does not check yet, which is not supported yet",
+                    ));
+                }
+                if &*name == "xmlns" || &*namespace == XMLNS_NAMESPACE {
+                    return Err(unsupported(
+                        "`createElementNS` with `xmlns` throws a DOMException, or makes an element in the XMLNS namespace, which is not supported yet",
+                    ));
+                }
+                if &*namespace != HTML_NAMESPACE && read_by_name(&name) {
+                    return Err(unsupported(format!(
+                        "an element `{name}` outside HTML is not supported yet: the engine takes it for the HTML one"
+                    )));
+                }
+                if &*namespace == HTML_NAMESPACE && name.bytes().any(|b| b.is_ascii_uppercase()) {
+                    return Err(unsupported(
+                        "an HTML element with uppercase in its local name is not supported yet",
+                    ));
+                }
+                let mut document = self.document.borrow_mut();
+                let element = document.create_element_in_namespace(&*namespace, &*name, []);
+                Ok(wrap(&document, Some(element)))
+            }
+            ("createEvent", Access::Call) => {
+                need(1)?;
+                let name = cx.to_string(&arg(0))?;
+                let Some(class) = event_interface(&name) else {
+                    return Err(unsupported(format!(
+                        "`createEvent('{name}')` makes an event interface the engine does not have, or throws a DOMException, which is not supported yet"
+                    )));
+                };
+                let (_, handle) = self.make_event(cx, class, "", false, false, false, false)?;
+                Ok(HostValue::Script(handle))
+            }
+            ("namespaceURI" | "localName", Access::Get) => {
+                let document = self.document.borrow();
+                Ok(match document.node(node).map(nav_dom::Node::data) {
+                    Some(NodeData::Element(element)) if member.name == "localName" => {
+                        string(element.name())
+                    }
+                    Some(NodeData::Element(element)) if !element.namespace().is_empty() => {
+                        string(element.namespace())
+                    }
+                    _ => HostValue::Null,
+                })
+            }
+            // Elements are made without a prefix: by the parser, which
+            // gives none, and by `createElementNS`, which refuses one.
+            ("prefix", Access::Get) => Ok(HostValue::Null),
             ("createTextNode" | "createComment", Access::Call) => {
                 need(1)?;
                 let text = cx.to_string(&arg(0))?;
@@ -2238,12 +2879,21 @@ impl Host for Dom {
             }
             ("querySelector", Access::Call) => {
                 need(1)?;
-                let list = selector(cx, &arg(0))?;
+                let (list, reach) = selector(cx, &arg(0))?;
                 let document = self.document.borrow();
-                let found = descendants(&document, node).into_iter().find(|candidate| {
-                    is_element(&document, *candidate) && list.matches(&document, *candidate)
-                });
-                Ok(wrap(&document, found))
+                let outside = outside_selectors(&document, node, reach);
+                for candidate in descendants(&document, node) {
+                    if !is_element(&document, candidate) {
+                        continue;
+                    }
+                    if outside.contains(&candidate) {
+                        return Err(refuse_foreign_selector());
+                    }
+                    if list.matches(&document, candidate) {
+                        return Ok(wrap(&document, Some(candidate)));
+                    }
+                }
+                Ok(HostValue::Null)
             }
 
             // Element.
@@ -2392,15 +3042,22 @@ impl Host for Dom {
             }
             ("matches" | "closest", Access::Call) => {
                 need(1)?;
-                let list = selector(cx, &arg(0))?;
+                let (list, reach) = selector(cx, &arg(0))?;
                 let document = self.document.borrow();
+                let outside = outside_selectors(&document, node, reach);
                 if member.name == "matches" {
+                    if outside.contains(&node) {
+                        return Err(refuse_foreign_selector());
+                    }
                     return Ok(HostValue::Boolean(list.matches(&document, node)));
                 }
                 let mut current = Some(node);
                 while let Some(candidate) =
                     current.filter(|candidate| is_element(&document, *candidate))
                 {
+                    if outside.contains(&candidate) {
+                        return Err(refuse_foreign_selector());
+                    }
                     if list.matches(&document, candidate) {
                         return Ok(wrap(&document, Some(candidate)));
                     }

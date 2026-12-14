@@ -2836,6 +2836,177 @@ Vérification : 11 cas calculés par Chromium 156 dans
 chaque moment de la vie de la page sous l'horloge virtuelle, et 14 refus,
 dans les deux interprètes.
 
+### M6ad — `createElementNS` et `createEvent` (étape 6, reprise pour YouTube)
+
+Deux scripts de YouTube s'arrêtaient sur `document.createElementNS` et
+`document.createEvent`. Relevé dans Chromium 156 (`156.0.8078.129`), sur
+une page vide servie en HTTP par `python -m http.server`.
+
+**`createElementNS(namespace, qualifiedName[, options])`.** L'espace de noms
+est un `DOMString?` : `undefined`, `null` et `""` donnent `null`, le reste
+passe par `ToString` (`5` → `"5"`, un objet par son `toString`), sans autre
+normalisation (`HTTP://WWW.W3.ORG/1999/XHTML` n'est pas HTML, une espace
+finale non plus). Avec moins de deux arguments : `TypeError: Failed to
+execute 'createElementNS' on 'Document': 2 arguments required, but only N
+present.` Ce que donne Chromium :
+
+- espace HTML : `localName` tel quel, `tagName`/`nodeName` en majuscules
+  ASCII, l'interface HTML du nom (`HTMLDivElement`, `HTMLUnknownElement`
+  pour `svg` comme `createElement('svg')`, `HTMLElement` pour `my-el`) ;
+  `DIV` y donne `localName` `DIV`, `HTMLUnknownElement`, `<DIV></DIV>`, et
+  ni `querySelector('div')` ni `querySelector('DIV')` ne le trouvent ;
+- espace SVG : la casse est gardée partout (`foreignObject`,
+  `linearGradient`), l'interface du nom (`SVGSVGElement`, `SVGGElement`…,
+  70 interfaces pour 64 noms relevés), `SVGElement` pour un nom inconnu
+  (`foo`, `discard`, `font`, `hatch`…) ; `className` y est un
+  `SVGAnimatedString` ;
+- espace MathML : `MathMLElement` pour tous les noms, casse gardée ;
+- `null` ou un autre espace : `Element`, casse gardée, sans gestionnaires
+  `onclick`… (`undefined`) ni `click` ;
+- un préfixe : `svg:rect` donne `prefix` `svg`, `localName` `rect`,
+  `tagName` `svg:rect`, `SVGRectElement`, et `outerHTML` écrit
+  `<svg:rect></svg:rect>` (le nom qualifié, même en SVG) ; `a:b:c` est
+  accepté (`prefix` `a`, `localName` `b`).
+- Les erreurs sont des `DOMException` (`instanceof DOMException` vrai) :
+  `InvalidCharacterError` (code 5) pour `""` (« The qualified name provided
+  is empty. »), `1a`, `a b`, `-a`, `a>` (« … contains the invalid character
+  '1'. »), `:a` (« … has an empty namespace prefix. »), `a:` (« … has an
+  empty local name. ») ; `NamespaceError` (code 14) pour un préfixe sans
+  espace (`null`, `p:a`), `xml:` hors de l'espace XML, `xmlns` ou `xmlns:`
+  hors de l'espace XMLNS, et l'espace XMLNS avec un autre nom (« The
+  namespace URI provided ('urn:x') is not valid for the qualified name
+  provided ('xml:a'). »). Les règles assouplies de Chromium acceptent
+  `a<b`, `é`, `a·`.
+- Le troisième argument (`{}`, `null`, `5`, `{is: 'x-y'}`, `'x-y'`) ne
+  change rien à ce qui est relevé.
+
+Ce que Nav fournit : les noms sans préfixe faits d'une lettre ASCII puis de
+lettres, chiffres, `-`, `.` et `_` (tous acceptés par Chromium), dans
+n'importe quel espace sauf XMLNS ; l'élément est fait comme l'analyseur HTML
+fait les siens (`Document::create_element_in_namespace`, l'espace `null`
+noté par une chaîne vide), donc les styles et la mise en page le traitent
+comme un élément SVG analysé : les sélecteurs de `nav-css` ne prennent que
+les éléments HTML, et la mise en page ne regarde que `br` en HTML. Mais
+`nav-layout` reconnaît `body` par son nom seul (l'arbre, le fond du
+canevas), et `nav-engine` `base` (l'URL de base) et `img` (les images) :
+ces trois noms, que l'analyseur ne fait jamais hors HTML, sont refusés hors
+HTML. `a`, `area` et `title`, lus aussi par leur nom, ne servent qu'à la
+cible d'un clic et au titre de la fenêtre, que les scripts ne voient pas. `Element` gagne `namespaceURI`, `prefix`
+(toujours `null` : l'analyseur n'en donne pas, et les préfixes sont
+refusés) et `localName`, pour les éléments analysés aussi. Deux classes
+nouvelles : `SVGElement` et `MathMLElement`, sous `Element`, avec les 102
+gestionnaires de Chromium (la même liste qu'`HTMLElement`) ; les autres
+membres de `SVGElement` (`className`, `style`, `dataset`, `focus`…), ceux
+de `MathMLElement`, et l'union des membres propres des 70 interfaces sous
+`SVGElement` (253 noms : `viewBox`, `getBBox`, `createSVGRect`, `width`,
+les constantes `SVG_*`…) sont refusés, sur tous les éléments SVG, comme
+`HTMLElement` refuse `value` ou `href` sur tous les éléments HTML. Les
+éléments SVG et MathML de l'analyseur prennent ces classes, au lieu
+d'`Element` où `className` lisait une chaîne et `onclick` `undefined`.
+
+Refusé : un préfixe (Nav n'a pas de préfixe dans `nav-dom`), les noms hors
+de la forme ci-dessus (erreurs ou règles assouplies), `xmlns` et l'espace
+XMLNS, `body`, `base` et `img` hors HTML, un nom HTML avec des majuscules (les sélecteurs et la feuille du
+navigateur de Nav le prendraient pour sa forme en minuscules), tout
+troisième argument autre qu'`undefined` (éléments personnalisés), et les
+globaux `SVGElement`, `MathMLElement` et `DOMException`.
+
+**Sélecteurs.** `querySelector`, `matches` et `closest` de Nav ne trouvent
+jamais un élément hors HTML, ni comme sujet ni comme frère ou ancêtre,
+alors que Chromium trouve `querySelector('svg')`. C'était déjà vrai pour le
+SVG analysé ; c'est désormais refusé quand le résultat d'un candidat peut
+dépendre d'un tel élément, dans l'arbre du nœud (celui du document ou un
+arbre détaché). Pour un sélecteur fait seulement de types, d'`#id`, de
+`.classe`, de `*` et des combinateurs descendant et enfant, qui ne regarde
+que l'élément et ses ancêtres : l'élément hors HTML et ses descendants ;
+pour les autres, aussi les frères qui le suivent avec leurs descendants
+(`+`, `~`, `:first-child`… regardent en arrière) ; pour un sélecteur qui
+contient `last`, `only` ou `empty`, tout le sous-arbre de son parent ; avec
+`:has(` ou un échappement `\`, tout l'arbre. `querySelector` ne refuse que
+s'il rencontre un candidat ainsi marqué avant de trouver :
+`querySelector('p')` trouve un `p` placé avant un `<svg>`, et
+`querySelector('#i')` un `i` placé après.
+
+**`createEvent(interface)`.** Le nom est comparé sans casse ASCII.
+`Event`, `Events`, `HTMLEvents` et `SVGEvents` donnent un `Event` ;
+`MouseEvent(s)` un `MouseEvent` ; `CustomEvent`, `UIEvent(s)`,
+`KeyboardEvent`, `FocusEvent`, `CompositionEvent`, `TextEvent`,
+`MessageEvent`, `StorageEvent`, `HashChangeEvent`, `DeviceMotionEvent`,
+`DeviceOrientationEvent`, `BeforeUnloadEvent`, `DragEvent`,
+`TransitionEvent` leur interface ; `TouchEvent`, `KeyEvents`,
+`PointerEvent`, `WheelEvent`, `ErrorEvent`, `PopStateEvent`,
+`MutationEvent(s)`, `CloseEvent`, `ProgressEvent`, `AnimationEvent`,
+`SVGZoomEvents`, `Foo`, `""`, `" Event"` lèvent `NotSupportedError` (code 9,
+« Failed to execute 'createEvent' on 'Document': The provided event type
+('Foo') is invalid. »). Sans argument : `TypeError … 1 argument required,
+but only 0 present.` L'événement fait a `type` `""`, `bubbles`,
+`cancelable`, `composed` (aussi pour `MouseEvents`), `isTrusted` et
+`defaultPrevented` faux, `eventPhase` 0, `target` et `currentTarget`
+`null`, et `timeStamp` l'instant de sa création (`11808.4` pour
+`performance.now()` `11808.5` lu juste après : Chromium arrondit à 0,1 ms).
+
+`initEvent(type, bubbles = false, cancelable = false)` : `type` par
+`ToString` (`null` → `"null"`), les deux autres par `ToBoolean` ; sans
+argument, `TypeError … 'initEvent' on 'Event': 1 argument required…`. Il
+efface l'annulation et les arrêts de propagation, garde `target` (Chromium
+ne le remet pas à `null`), et ne fait rien pendant que l'événement est
+envoyé.
+
+`dispatchEvent(event)` : `TypeError … 1 argument required…` sans argument,
+`… parameter 1 is not of type 'Event'.` pour un autre objet ou `null`. Un
+événement non initialisé lève `InvalidStateError` (code 11, « The event
+provided is uninitialized. »), comme un événement en cours d'envoi. Sinon
+l'envoi est celui des clics (M6ab) : capture, cible, remontée si `bubbles`,
+la fenêtre au bout sauf pour `load` ; `isTrusted` devient faux (relevé avec
+l'événement `load` d'un cadre, vrai avant, faux dans l'écouteur et après,
+et de même après `initEvent`) ; une exception d'écouteur est signalée et l'envoi
+continue ; le retour est `false` si l'événement a été annulé, et
+l'annulation reste jusqu'au prochain `initEvent`, à travers les envois. Un
+événement peut être renvoyé, plus tard aussi. Après l'envoi, `eventPhase`
+vaut 0, `currentTarget` `null`, `target` reste, les arrêts sont effacés.
+
+Ce que Nav fournit : `createEvent` pour `Event` et ses alias et pour
+`MouseEvent(s)` (dont tous les membres propres restent refusés ; la liste
+des refus gagne `fromElement`, `toElement`, `layerX`, `layerY`,
+`initMouseEvent` et ceux d'`UIEvent` : `sourceCapabilities`, `initUIEvent`,
+`pseudoTarget`), `initEvent`, et `dispatchEvent` sur les nœuds et la
+fenêtre (qui ne le refuse plus). Refusé : les autres interfaces
+(`CustomEvent`, `UIEvent`… : le moteur ne les a pas) et toutes les
+`DOMException` (`NotSupportedError`, `InvalidStateError`) : le moteur ne
+sait pas lever un objet qui soit à la fois `instanceof DOMException` et
+`Error` avec son `code`, ce qui demanderait une interface et une levée
+d'objets de l'hôte, hors de cette étape. `TouchEvent` est donc refusé, là
+où une détection du tactile par `try`/`catch` attendrait l'exception.
+
+`timeStamp` valait 0 pour tous les événements ; c'est désormais l'horloge
+du royaume à leur création, ce que `performance.now()` lit au même moment,
+pour les clics aussi.
+
+**Identité des événements.** Les événements sont des objets éphémères de
+l'hôte (`transient`) : un enveloppeur refait à chaque passage aurait perdu
+`e === ev`, les propriétés posées par le script, et sa libération aurait
+effacé l'état en plein envoi. `nav-js` passe donc à l'hôte l'enveloppeur
+d'un objet éphémère comme une poignée (`HostValue::Script`) et non comme
+`HostValue::Object`, et `HostContext::host_object` dit quel objet il
+représente. `node_argument` n'accepte plus que des nœuds (avant, tout objet
+de l'hôte sauf `EventTarget`, la fenêtre comprise), et un membre
+d'`EventTarget` appelé sur `performance` est refusé : il arrivait au
+chemin des nœuds avec l'identité 0, celle de la racine du document, si bien
+que `performance.addEventListener` écoutait le document.
+
+Écarts communs aux classes de l'hôte, non corrigés ici :
+`Object.prototype.toString` donne `[object Object]` (Chromium :
+`[object SVGGElement]`, `[object Event]`…), `constructor` est celui
+d'`Object`. Vu, non touché : `HTMLElement` n'a pas
+`focusGroup`/`focusGroupStart` dans sa liste de refus.
+
+Vérification : 20 cas calculés par Chromium dans
+`tests/data/create-element-ns.tsv` et 24 dans `tests/data/create-event.tsv`,
+les membres de `tests/data/members.tsv` (511 noms, présents et refusés sauf
+les gestionnaires), le `timeStamp` sous l'horloge virtuelle, `isTrusted`
+d'un `load` du moteur réinitialisé ou renvoyé, 5 000 événements faits sans
+s'accumuler, et 84 refus, dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2903,6 +3074,7 @@ dans les deux interprètes.
 | 2026-12-14 | — | M6y | Fusion de `Date` avec les symboles : conversions des symboles, `Symbol.prototype[Symbol.toPrimitive]` des objets qui en héritent, receveurs symboles, `Date.prototype[Symbol.toPrimitive]` refusé | 948 cas de dates et 235 de symboles identiques à Node.js |
 | 2026-12-14 | `31d666a`…`d226a4b`, `1eb7f93` | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 118 cas identiques à Node.js dans les trois exécutions ; IR typé `fib` 44 → 32 ms, `library` 27 → 15 ms, `closures` 34–35 → 24 ms, `union-loop` 75 → 52 ms ; natif `collatz` 2,2 → 1,6 ms ; interprète de référence 4 à 9 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée (versions alternées) |
 | 2026-12-14 | — | M6ac | `performance.timing` sur l'horloge du royaume, instants de `DOMContentLoaded` et `load` ; redirections, connexion chiffrée et `toJSON` refusés | 11 cas identiques à Chromium ; YouTube : toujours 12 scripts en échec, plus aucun sur `timing` (les trois vont plus loin et s'arrêtent sur `document.visibilityState` et deux fois `postMessage`) |
+| 2026-12-14 | — | M6ad | `createElementNS` (espaces HTML, SVG, MathML, `null` et autres ; classes `SVGElement` et `MathMLElement` ; `namespaceURI`, `prefix`, `localName`), `createEvent` (`Event` et ses alias, `MouseEvent(s)`), `initEvent`, `dispatchEvent`, `timeStamp` sur l'horloge du royaume ; préfixes, `DOMException`, options, autres interfaces d'événements et sélecteurs près d'un élément hors HTML refusés | 44 cas identiques à Chromium, 511 membres relevés, 84 refus ; YouTube : toujours 12 scripts en échec, plus aucun sur `createElementNS` ni `createEvent` (à leur place : `animate` d'`Element` et `navigator` de la fenêtre) |
 
 ## 8. Questions ouvertes
 

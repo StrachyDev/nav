@@ -458,3 +458,289 @@ fn performance_timing_refuses_what_the_page_does_not_know() {
         }
     }
 }
+
+/// `document.createElementNS` and what it makes; `tests/data/gen-create-element-ns.js`
+/// generates the table.
+#[test]
+fn elements_are_made_in_namespaces_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/create-element-ns.tsv"), 20);
+}
+
+/// `document.createEvent`, `initEvent` and `dispatchEvent`;
+/// `tests/data/gen-create-event.js` generates the table.
+#[test]
+fn scripts_make_and_dispatch_events_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/create-event.tsv"), 24);
+}
+
+/// The members of the interfaces one class stands in for, as Chromium 156
+/// lists them in `tests/data/members.tsv` (`tests/data/gen-members.js`):
+/// each is on the object, and is refused, but for the event handlers,
+/// which read `null`.
+#[test]
+fn svg_mathml_and_mouse_events_have_chromiums_members() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let table = include_str!("data/members.tsv");
+    let mut count = 0;
+    for line in table.lines().filter(|line| !line.is_empty()) {
+        let (interface, members) = line.split_once('\t').expect("a tab");
+        let object = match interface {
+            "SVGElement" | "SVGElement subclasses" => {
+                "document.createElementNS('http://www.w3.org/2000/svg', 'g')"
+            }
+            "MathMLElement" => {
+                "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi')"
+            }
+            "MouseEvent" | "UIEvent" => "document.createEvent('MouseEvents')",
+            other => panic!("an unknown line {other}"),
+        };
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            page.run_script(&format!("var o = {object};"))
+                .0
+                .expect("makes the object");
+            for name in members.split(' ') {
+                let (result, _) = page.run_script(&format!("'{name}' in o"));
+                assert_eq!(
+                    result.expect("in").to_string(),
+                    "true",
+                    "{interface} {name}"
+                );
+                let (result, _) = page.run_script(&format!("o.{name}"));
+                if name.starts_with("on") && !matches!(name, "onbegin" | "onend" | "onrepeat") {
+                    assert_eq!(
+                        result.expect(name).to_string(),
+                        "null",
+                        "{interface} {name}"
+                    );
+                } else {
+                    let error = result.expect_err(name);
+                    assert_eq!(error.kind(), ErrorKind::Unsupported, "{interface} {name}");
+                }
+                count += 1;
+            }
+            page.close().expect("the page closes");
+        }
+    }
+    assert_eq!(count, 2 * (115 + 253 + 112 + 25 + 6));
+}
+
+/// What `createElementNS`, `createEvent` and `dispatchEvent` would answer
+/// with a `DOMException`, make with an interface the engine does not have,
+/// or take beyond the names checked in Chromium, is refused; so are
+/// selectors matched near an element outside HTML, which the engine's
+/// selectors never match.
+#[test]
+fn what_namespaces_and_created_events_cannot_answer_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><p id=p>x</p><div id=d><svg id=s><g id=g></g></svg><i id=i></i></div></body></html>";
+    let svg = "'http://www.w3.org/2000/svg'";
+    let ns = |rest: &str| format!("document.createElementNS({rest})");
+    let mut scripts = vec![
+        // InvalidCharacterError, NamespaceError.
+        ns(&format!("{svg}, ''")),
+        ns(&format!("{svg}, '1a'")),
+        ns(&format!("{svg}, 'a b'")),
+        ns(&format!("{svg}, '-a'")),
+        ns(&format!("{svg}, ':a'")),
+        ns(&format!("{svg}, 'a:'")),
+        ns("null, 'p:a'"),
+        ns("'urn:x', 'xml:a'"),
+        ns("'urn:x', 'xmlns'"),
+        ns("'http://www.w3.org/2000/xmlns/', 'a'"),
+        ns("null, 5"),
+        // Valid, but with a prefix, or beyond the names checked.
+        ns(&format!("{svg}, 'svg:rect'")),
+        ns(&format!("{svg}, 'a:b:c'")),
+        ns("'http://www.w3.org/XML/1998/namespace', 'xml:a'"),
+        ns("'http://www.w3.org/2000/xmlns/', 'xmlns'"),
+        ns(&format!("{svg}, 'a<b'")),
+        ns(&format!("{svg}, '\u{e9}'")),
+        ns(&format!("{svg}, '_a'")),
+        // An HTML local name with uppercase, which selectors and styles
+        // would take for its lowercase.
+        ns("'http://www.w3.org/1999/xhtml', 'DIV'"),
+        // Names the rendering engine finds by name alone, outside HTML.
+        ns("null, 'body'"),
+        ns(&format!("{svg}, 'img'")),
+        ns(&format!("{svg}, 'BASE'")),
+        ns("'urn:x', 'Body'"),
+        ns("'http://www.w3.org/1998/Math/MathML', 'img'"),
+        // Options: custom elements.
+        ns("'http://www.w3.org/1999/xhtml', 'div', {is: 'x-y'}"),
+        ns(&format!("{svg}, 'g', {{}}")),
+        ns(&format!("{svg}, 'g', null")),
+        // The members of SVG and MathML elements the engine lacks.
+        format!("document.createElementNS({svg}, 'svg').className"),
+        format!("document.createElementNS({svg}, 'svg').style"),
+        format!("document.createElementNS({svg}, 'svg').createSVGRect()"),
+        format!("document.createElementNS({svg}, 'svg').viewBox"),
+        "document.getElementById('s').getBBox()".to_owned(),
+        "document.getElementById('s').className".to_owned(),
+        "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi').focus()".to_owned(),
+        // Interfaces the engine does not have.
+        "typeof SVGElement".to_owned(),
+        "document.getElementById('s') instanceof SVGElement".to_owned(),
+        "typeof MathMLElement".to_owned(),
+        "typeof DOMException".to_owned(),
+        // Selectors near an element outside HTML.
+        "document.querySelector('svg')".to_owned(),
+        "document.querySelector('g')".to_owned(),
+        "document.querySelector('svg + i')".to_owned(),
+        "document.querySelector('i:first-of-type')".to_owned(),
+        "document.getElementById('d').querySelector('*')".to_owned(),
+        "document.getElementById('s').matches('svg')".to_owned(),
+        "document.getElementById('i').matches('svg ~ i')".to_owned(),
+        "document.getElementById('g').matches('g')".to_owned(),
+        "document.querySelector('[id=s]')".to_owned(),
+        "document.getElementById('g').closest('div')".to_owned(),
+        "document.querySelector('body:has(p)')".to_owned(),
+        "document.querySelector('p:last-child')".to_owned(),
+        "document.querySelector('p:empty')".to_owned(),
+        format!(
+            "const d = document.createElement('div'); d.appendChild({}); d.querySelector('b')",
+            ns(&format!("{svg}, 'svg'"))
+        ),
+    ];
+    // `createEvent`: interfaces the engine does not have, and NotSupportedError.
+    for name in [
+        "CustomEvent",
+        "UIEvent",
+        "UIEvents",
+        "KeyboardEvent",
+        "FocusEvent",
+        "CompositionEvent",
+        "TextEvent",
+        "MessageEvent",
+        "StorageEvent",
+        "HashChangeEvent",
+        "DragEvent",
+        "TransitionEvent",
+        "BeforeUnloadEvent",
+        "DeviceMotionEvent",
+        "DeviceOrientationEvent",
+        "TouchEvent",
+        "KeyEvents",
+        "PointerEvent",
+        "WheelEvent",
+        "ErrorEvent",
+        "Foo",
+        "",
+        " Event",
+    ] {
+        scripts.push(format!("document.createEvent('{name}')"));
+    }
+    scripts.extend(
+        [
+            // InvalidStateError: uninitialized, or being dispatched.
+            "document.body.dispatchEvent(document.createEvent('Event'))",
+            "window.dispatchEvent(document.createEvent('HTMLEvents'))",
+            "const e = document.createEvent('Event'); e.initEvent('x'); document.body.addEventListener('x', () => document.body.dispatchEvent(e)); document.body.dispatchEvent(e)",
+            // The members of mouse events, and of events, not written.
+            "const e = document.createEvent('MouseEvents'); e.initMouseEvent('click')",
+            "document.createEvent('MouseEvents').clientX",
+            "document.createEvent('Event').composedPath()",
+            "document.createEvent('Event').returnValue",
+            // `performance` is an `EventTarget`, not a node.
+            "performance.addEventListener('x', () => 1)",
+            "const e = document.createEvent('Event'); e.initEvent('x'); performance.dispatchEvent(e)",
+        ]
+        .map(str::to_owned),
+    );
+    for script in &scripts {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+}
+
+/// An event's `timeStamp` is when it was made, on the realm's clock, as
+/// `performance.now()` reads it, for the events scripts make and those the
+/// page fires.
+#[test]
+fn events_are_stamped_with_the_realms_clock() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        page.run_script(
+            "var made = document.createEvent('Event'); document.getElementById('b').addEventListener('click', (e) => console.log('click', e.timeStamp, performance.now()));",
+        )
+        .0
+        .expect("sets up");
+        page.advance(2.5);
+        let (result, output) = page.run_script(
+            "const later = document.createEvent('MouseEvents'); document.getElementById('b').click(); [made.timeStamp, later.timeStamp, performance.now()].join()",
+        );
+        assert_eq!(result.expect("reads").to_string(), "\"0,2.5,2.5\"");
+        assert_eq!(output, ["click 2.5 2.5"]);
+        page.advance(1.0);
+        let (found, output) = page.click("#b");
+        assert!(found.expect("clicks"));
+        assert_eq!(output, ["click 3.5 3.5"]);
+        page.close().expect("the page closes");
+    }
+}
+
+/// The events scripts make go when the scripts let go of them, dispatched
+/// or not, and keep their wrapper while they live.
+#[test]
+fn created_events_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    let limits = Limits {
+        max_objects: 3_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const b = document.getElementById('b'); let n = 0; let same = true; b.addEventListener('ping', (e) => { n++; e.seen = true; }); for (let i = 0; i < 5000; i++) { const e = document.createEvent('Event'); if (i % 2) { e.initEvent('ping'); e.mine = i; b.dispatchEvent(e); same = same && e.seen && e.mine === i; } } var kept = document.createEvent('Event'); [n, same]",
+        );
+        assert_eq!(
+            result.expect("makes events").to_string(),
+            "[2500, true]",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
+/// An event the page fired is trusted until a script initializes it again
+/// or dispatches it, as Chromium 156 does with a frame's `load` event.
+#[test]
+fn scripts_make_trusted_events_untrusted() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        page.run_script("var saved = []; window.addEventListener('load', (e) => saved.push(e));")
+            .0
+            .expect("listens");
+        page.fire_at_window("load").0.expect("load");
+        page.fire_at_window("load").0.expect("load again");
+        let (result, output) = page.run_script(
+            "const [a, b] = saved; const before = [a.isTrusted, b.isTrusted].join(); document.body.addEventListener('load', (ev) => console.log('in listener', ev.isTrusted, ev === a)); const r = document.body.dispatchEvent(a); b.initEvent('ping', true, true); [before, r, a.isTrusted, b.isTrusted, b.type, b.bubbles].join()",
+        );
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "\"true,true,true,false,false,ping,true\"",
+            "reference: {reference}"
+        );
+        assert_eq!(output, ["in listener false true"]);
+        page.close().expect("the page closes");
+    }
+}
