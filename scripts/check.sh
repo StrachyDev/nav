@@ -8,4 +8,6 @@ set -eu
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
+# Scripts in the engine are an option (invariant 7 of docs/compilation.md).
+cargo test -p nav-engine --features scripts --locked
 cargo build --workspace --release --locked

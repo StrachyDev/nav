@@ -175,6 +175,8 @@ impl ViewerApp {
         focus_address: bool,
     ) -> Self {
         let loader = PageLoader::new();
+        #[cfg(feature = "scripts")]
+        let loader = loader.with_scripts(true);
         let blank = Url::parse("about:blank").expect("about:blank is a valid URL");
         let page = loader.load_html(blank, "");
         let ui_text = Arc::new(page.text_engine().clone());
@@ -382,6 +384,10 @@ impl ViewerApp {
         };
 
         self.page = page;
+        #[cfg(feature = "scripts")]
+        for line in self.page.script_output() {
+            eprintln!("{line}");
+        }
         self.generation += 1;
         self.layout = None;
         self.page_canvas = None;
@@ -788,6 +794,45 @@ impl ViewerApp {
                 return;
             }
             self.navigate(pressed, NavigationKind::Push);
+            return;
+        }
+        #[cfg(feature = "scripts")]
+        self.click_page();
+    }
+
+    /// Sends a click to the element under the pointer, whose listeners may
+    /// change the page: it is laid out again, and what they print goes to
+    /// the standard error.
+    #[cfg(feature = "scripts")]
+    fn click_page(&mut self) {
+        let Some(layout) = self.layout.as_ref() else {
+            return;
+        };
+        let Some((x, y)) = self.document_point() else {
+            return;
+        };
+        let mut current = layout.hit_test(x, y, &self.scroll_x);
+        let document = self.page.document();
+        while let Some(node) = current {
+            if matches!(
+                document.node(node).map(|node| node.data()),
+                Some(nav_engine::NodeData::Element(_))
+            ) {
+                break;
+            }
+            current = document.node(node).and_then(|node| node.parent());
+        }
+        let Some(node) = current else {
+            return;
+        };
+        let printed = self.page.script_output().len();
+        if self.page.click(node) {
+            for line in &self.page.script_output()[printed..] {
+                eprintln!("{line}");
+            }
+            self.layout = None;
+            self.page_canvas = None;
+            self.request_redraw();
         }
     }
 

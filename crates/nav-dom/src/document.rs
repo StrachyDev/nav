@@ -12,7 +12,7 @@ use crate::node::{Attribute, Doctype, Element, Node, NodeData, NodeId};
 /// A document owns every node it creates. Mutations preserve the parent,
 /// child and sibling links so that the tree can be traversed in either
 /// direction.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<Node>,
     root: NodeId,

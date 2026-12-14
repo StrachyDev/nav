@@ -15,6 +15,11 @@ path = "src/main.rs"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 nav-engine = { path = "../nav-engine" }
 
+[features]
+# Pages run their classic scripts with nav-js: off by default, invariant 7
+# of docs/compilation.md.
+scripts = ["nav-engine/scripts"]
+
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 

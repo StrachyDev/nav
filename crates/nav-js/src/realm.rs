@@ -27,7 +27,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use crate::ast::{DeclarationKind, RealmDeclaration, Script};
 use crate::heap::{self, MemoryStats, ObjectRef};
@@ -420,8 +420,11 @@ enum Reply {
 /// module's documentation. Dropping it frees everything the scripts made.
 pub struct Realm {
     requests: Option<mpsc::Sender<Request>>,
-    replies: mpsc::Receiver<Reply>,
-    memory: Option<mpsc::Receiver<MemoryStats>>,
+    // Behind locks only so that a realm may be shared between threads, as
+    // the pages that hold one are; every method takes `&mut self`, which
+    // reaches them without locking.
+    replies: Mutex<mpsc::Receiver<Reply>>,
+    memory: Option<Mutex<mpsc::Receiver<MemoryStats>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -527,11 +530,11 @@ impl Realm {
             })?;
         let mut realm = Realm {
             requests: Some(requests),
-            replies,
-            memory: Some(memory),
+            replies: Mutex::new(replies),
+            memory: Some(Mutex::new(memory)),
             thread: Some(thread),
         };
-        match realm.replies.recv() {
+        match realm.reply() {
             Ok(Reply::Ready(Ok(()))) => Ok(realm),
             Ok(Reply::Ready(Err(error))) => {
                 let _ = realm.stop();
@@ -565,7 +568,7 @@ impl Realm {
         if requests.send(Request::Run(source.to_owned())).is_err() {
             return stopped();
         }
-        match self.replies.recv() {
+        match self.reply() {
             Ok(Reply::Ran(result, output)) => (result, output),
             _ => stopped(),
         }
@@ -590,7 +593,7 @@ impl Realm {
         if requests.send(Request::Host(Box::new(task))).is_err() {
             return stopped();
         }
-        match self.replies.recv() {
+        match self.reply() {
             Ok(Reply::Ran(result, output)) => (result, output),
             _ => stopped(),
         }
@@ -607,7 +610,7 @@ impl Realm {
         if requests.send(Request::Advance(ms)).is_err() {
             return Vec::new();
         }
-        match self.replies.recv() {
+        match self.reply() {
             Ok(Reply::Tasks(tasks)) => tasks,
             Ok(Reply::Ran(result, output)) => vec![(result, output)],
             Ok(Reply::Ready(_)) | Err(_) => Vec::new(),
@@ -620,9 +623,23 @@ impl Realm {
         self.stop()
     }
 
+    /// The next reply of the realm's thread.
+    fn reply(&mut self) -> Result<Reply, mpsc::RecvError> {
+        self.replies
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv()
+    }
+
     fn stop(&mut self) -> Result<MemoryStats, Error> {
         drop(self.requests.take());
-        let memory = self.memory.take().and_then(|memory| memory.recv().ok());
+        let memory = self.memory.take().and_then(|memory| {
+            memory
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv()
+                .ok()
+        });
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

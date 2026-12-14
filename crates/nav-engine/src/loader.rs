@@ -20,6 +20,9 @@ use crate::{Page, Source};
 pub struct PageLoader {
     fetcher: Fetcher,
     text: Arc<TextEngine>,
+    /// Whether pages run their scripts.
+    #[cfg(feature = "scripts")]
+    scripts: bool,
 }
 
 impl PageLoader {
@@ -38,7 +41,18 @@ impl PageLoader {
         Self {
             fetcher,
             text: Arc::new(TextEngine::embedded()),
+            #[cfg(feature = "scripts")]
+            scripts: false,
         }
+    }
+
+    /// Makes the pages this loader builds run their classic scripts, with
+    /// the `scripts` feature; off by default (invariant 7 of
+    /// `docs/compilation.md`).
+    #[cfg(feature = "scripts")]
+    pub fn with_scripts(mut self, scripts: bool) -> Self {
+        self.scripts = scripts;
+        self
     }
 
     /// Returns the fetcher used for documents and subresources.
@@ -61,11 +75,12 @@ impl PageLoader {
     /// Builds a page from HTML that is already in memory, such as an error
     /// page, resolving its subresources against `url`.
     pub fn load_html(&self, url: Url, html: impl Into<String>) -> Page {
-        Page::from_source(
-            Source::from_text(url, html),
-            &self.fetcher,
-            Arc::clone(&self.text),
-        )
+        let source = Source::from_text(url, html);
+        #[cfg(feature = "scripts")]
+        if self.scripts {
+            return Page::from_source_with_scripts(source, &self.fetcher, Arc::clone(&self.text));
+        }
+        Page::from_source(source, &self.fetcher, Arc::clone(&self.text))
     }
 }
 

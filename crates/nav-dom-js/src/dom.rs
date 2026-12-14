@@ -79,6 +79,46 @@ pub(crate) struct Dom {
     clicking: RefCell<HashSet<NodeId>>,
 }
 
+/// A copy of the document, on the realm's thread.
+pub(crate) fn snapshot() -> Option<Document> {
+    DOM.with(|dom| {
+        dom.borrow()
+            .as_ref()
+            .map(|dom| dom.document.borrow().clone())
+    })
+}
+
+/// Clicks node `index`, as a user would. Returns whether it is an element.
+pub(crate) fn click_index(cx: &mut HostContext<'_>, index: usize) -> Result<bool, Error> {
+    let dom = DOM.with(|dom| dom.borrow().clone());
+    let (Some(dom), Some(node)) = (dom, NodeId::from_arena_index(index)) else {
+        return Ok(false);
+    };
+    if !is_element(&dom.document.borrow(), node) {
+        return Ok(false);
+    }
+    dom.click(cx, node, true)?;
+    Ok(true)
+}
+
+/// Fires a trusted event `kind` at the document, such as
+/// `DOMContentLoaded`.
+pub(crate) fn fire_at_document(
+    cx: &mut HostContext<'_>,
+    kind: &str,
+    bubbles: bool,
+    cancelable: bool,
+) -> Result<(), Error> {
+    let dom = DOM.with(|dom| dom.borrow().clone());
+    let Some(dom) = dom else {
+        return Ok(());
+    };
+    let root = dom.document.borrow().root();
+    let (event, handle) = dom.new_event_with(cx, EVENT, kind, true, bubbles, cancelable)?;
+    dom.dispatch(cx, root, event, handle)?;
+    Ok(())
+}
+
 /// Clicks the first element `selectors` matches, as a user would: a
 /// trusted `click` event. Returns whether one matched.
 pub(crate) fn click(cx: &mut HostContext<'_>, selectors: &str) -> Result<bool, Error> {
@@ -140,7 +180,8 @@ impl Dom {
         }
     }
 
-    /// Makes an event and its wrapper, valid during the current call.
+    /// Makes an event and its wrapper, valid during the current call: one
+    /// that bubbles and may be canceled, as clicks do, unless `plain`.
     fn new_event(
         &self,
         cx: &mut HostContext<'_>,
@@ -148,15 +189,27 @@ impl Dom {
         kind: &str,
         trusted: bool,
     ) -> Result<(u64, Handle), Error> {
+        self.new_event_with(cx, class, kind, trusted, true, true)
+    }
+
+    fn new_event_with(
+        &self,
+        cx: &mut HostContext<'_>,
+        class: u32,
+        kind: &str,
+        trusted: bool,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> Result<(u64, Handle), Error> {
         let id = self.next_event.get();
         self.next_event.set(id + 1);
         self.events.borrow_mut().insert(
             id,
             EventState {
                 kind: Arc::from(kind),
-                bubbles: true,
-                cancelable: true,
-                composed: true,
+                bubbles,
+                cancelable,
+                composed: class == MOUSE_EVENT,
                 trusted,
                 target: None,
                 current: None,

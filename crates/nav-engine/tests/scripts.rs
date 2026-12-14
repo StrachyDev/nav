@@ -1,0 +1,124 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Pages that run their scripts, with the `scripts` feature.
+
+#![cfg(feature = "scripts")]
+
+use nav_engine::{Display, Document, NodeData, NodeId, Page, PageLoader, Url, file_url};
+
+fn load(html: &str) -> Page {
+    PageLoader::offline()
+        .with_scripts(true)
+        .load_html(Url::parse("about:blank").expect("a URL"), html)
+}
+
+/// The element whose `id` is `id`.
+fn by_id(document: &Document, id: &str) -> NodeId {
+    let mut stack = vec![document.root()];
+    while let Some(node) = stack.pop() {
+        if let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data())
+            && element.attribute("id") == Some(id)
+        {
+            return node;
+        }
+        stack.extend(document.children(node));
+    }
+    panic!("no element #{id}");
+}
+
+fn text(document: &Document, node: NodeId) -> String {
+    let mut out = String::new();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let Some(NodeData::Text(data)) = document.node(current).map(|node| node.data()) {
+            out.push_str(data);
+        }
+        let mut children: Vec<NodeId> = document.children(current).collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    out
+}
+
+#[test]
+fn scripts_change_the_document_before_it_is_styled() {
+    let page = load(
+        "<style>.hidden { display: none }</style><p id=p>old</p><p id=q>shown</p>\
+         <script>document.getElementById('p').textContent = 'new'; document.getElementById('q').className = 'hidden'; console.log('ran');</script>",
+    );
+    let document = page.document();
+    assert_eq!(text(document, by_id(document, "p")), "new");
+    let q = by_id(document, "q");
+    assert_eq!(page.style(q).expect("styled").display, Display::None);
+    assert_eq!(page.script_output(), ["ran"]);
+}
+
+#[test]
+fn scripts_run_in_order_with_their_sources() {
+    let dir = std::env::temp_dir().join(format!("nav-engine-scripts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    std::fs::write(
+        dir.join("app.js"),
+        "log.push('external'); document.getElementById('out').textContent = log.join();",
+    )
+    .expect("written");
+    let html = "<div id=out></div><script>const log = ['inline'];</script><script src=app.js></script>\
+                <script type=module>log.push('module');</script><script nomodule>log.push('nomodule');</script>\
+                <script type=text/template>log.push('template');</script>";
+    std::fs::write(dir.join("page.html"), html).expect("written");
+    let url = file_url(dir.join("page.html")).expect("a URL");
+    let page = PageLoader::offline()
+        .with_scripts(true)
+        .load(&url)
+        .expect("loads");
+    let document = page.document();
+    assert_eq!(text(document, by_id(document, "out")), "inline,external");
+    assert_eq!(
+        page.script_output(),
+        ["nav-js: script skipped: module scripts are not supported yet"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn content_loaded_timers_and_errors() {
+    let page = load(
+        "<p id=p></p>\
+         <script>const p = document.getElementById('p'); document.addEventListener('DOMContentLoaded', () => { p.textContent += 'loaded;'; }); setTimeout(() => { p.textContent += 'timer;'; }, 0); setTimeout(() => { p.textContent += 'late;'; }, 1000);</script>\
+         <script>throw new Error('broken');</script>\
+         <script>p.textContent += 'after;';</script>",
+    );
+    let document = page.document();
+    assert_eq!(text(document, by_id(document, "p")), "after;loaded;timer;");
+    assert_eq!(page.script_output(), ["Uncaught Error: broken"]);
+}
+
+#[test]
+fn clicks_run_listeners_and_restyle() {
+    let mut page = load(
+        "<style>.on { display: none }</style><button id=b>0</button><p id=p>shown</p>\
+         <script>let n = 0; document.getElementById('b').addEventListener('click', (e) => { n++; e.target.textContent = n; document.getElementById('p').className = 'on'; console.log('click', e.isTrusted); });</script>",
+    );
+    let b = by_id(page.document(), "b");
+    let p = by_id(page.document(), "p");
+    assert_eq!(page.style(p).expect("styled").display, Display::Block);
+    assert!(page.click(b));
+    assert!(page.click(b));
+    let document = page.document();
+    assert_eq!(text(document, b), "2");
+    assert_eq!(page.style(p).expect("styled").display, Display::None);
+    assert_eq!(page.script_output(), ["click true", "click true"]);
+}
+
+#[test]
+fn scripts_stay_off_by_default() {
+    let page = PageLoader::offline().load_html(
+        Url::parse("about:blank").expect("a URL"),
+        "<p id=p>old</p><script>document.getElementById('p').textContent = 'new';</script>",
+    );
+    let document = page.document();
+    assert_eq!(text(document, by_id(document, "p")), "old");
+    assert!(page.script_output().is_empty());
+}

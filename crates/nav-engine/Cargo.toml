@@ -15,7 +15,14 @@ nav-layout = { path = "../nav-layout" }
 nav-net = { path = "../nav-net" }
 nav-paint = { path = "../nav-paint" }
 nav-text = { path = "../nav-text" }
+# Scripts, off by default: invariant 7 of docs/compilation.md.
+nav-dom-js = { path = "../nav-dom-js", optional = true }
+nav-js = { path = "../nav-js", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
+
+[features]
+# Runs the classic scripts of pages with nav-js (see `src/scripts.rs`).
+scripts = ["dep:nav-dom-js", "dep:nav-js"]
 
 [dev-dependencies]
 divan = "0.1.21"

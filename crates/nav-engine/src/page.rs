@@ -34,6 +34,9 @@ pub struct Page {
     styles: StyleTree,
     images: HashMap<NodeId, Arc<ImageData>>,
     text: Arc<TextEngine>,
+    /// The realm of the page's scripts, when they run.
+    #[cfg(feature = "scripts")]
+    scripts: Option<crate::scripts::Scripts>,
 }
 
 impl Page {
@@ -58,6 +61,69 @@ impl Page {
     /// stylesheet or image never fails the page.
     pub fn from_source(source: Source, fetcher: &Fetcher, text: Arc<TextEngine>) -> Self {
         let parsed = parse(source.text());
+        Self::build(source, parsed, fetcher, text)
+    }
+
+    /// Like [`Page::from_source`], and runs the page's classic scripts
+    /// before styling the document they leave; see `scripts.rs`. The page
+    /// keeps their realm, for [`Page::click`].
+    #[cfg(feature = "scripts")]
+    pub fn from_source_with_scripts(
+        source: Source,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+    ) -> Self {
+        let mut parsed = nav_html::parse_with_options(
+            source.text(),
+            nav_html::ParseOptions::default().scripting_enabled(true),
+        );
+        let base_url = document_base_url(parsed.document(), source.url());
+        let scripts =
+            crate::scripts::Scripts::run(source.text(), parsed.document(), &base_url, fetcher);
+        let scripts = scripts.map(|(scripts, document)| {
+            parsed.set_document(document);
+            scripts
+        });
+        let mut page = Self::build(source, parsed, fetcher, text);
+        page.scripts = scripts;
+        page
+    }
+
+    /// Clicks `node`, as a user would, when the page's scripts run: its
+    /// listeners run, and the page takes the document they leave and styles
+    /// it again. Returns whether the page changed.
+    #[cfg(feature = "scripts")]
+    pub fn click(&mut self, node: NodeId) -> bool {
+        let Some(scripts) = self.scripts.as_mut() else {
+            return false;
+        };
+        let Some(document) = scripts.click(node) else {
+            return false;
+        };
+        self.parsed.set_document(document);
+        self.styles = StyleTree::compute_with_program(
+            self.parsed.document(),
+            &self.program,
+            DEFAULT_VIEWPORT_WIDTH,
+        );
+        true
+    }
+
+    /// What the page's scripts printed and threw, in order; empty when they
+    /// do not run.
+    #[cfg(feature = "scripts")]
+    pub fn script_output(&self) -> &[String] {
+        self.scripts
+            .as_ref()
+            .map_or(&[], crate::scripts::Scripts::output)
+    }
+
+    fn build(
+        source: Source,
+        parsed: ParsedDocument,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+    ) -> Self {
         let base_url = document_base_url(parsed.document(), source.url());
         let (stylesheets, images) =
             load_subresources(parsed.document(), &base_url, source.url(), fetcher);
@@ -75,6 +141,8 @@ impl Page {
             styles,
             images,
             text,
+            #[cfg(feature = "scripts")]
+            scripts: None,
         }
     }
 

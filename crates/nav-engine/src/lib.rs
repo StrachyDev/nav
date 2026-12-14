@@ -13,6 +13,8 @@
 
 mod loader;
 mod page;
+#[cfg(feature = "scripts")]
+mod scripts;
 mod source;
 mod subresources;
 

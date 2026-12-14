@@ -69,6 +69,12 @@ impl ParsedDocument {
         &self.document
     }
 
+    /// Replaces the document, keeping the parse errors and the quirks mode:
+    /// for a document that scripts changed after parsing.
+    pub fn set_document(&mut self, document: Document) {
+        self.document = document;
+    }
+
     /// Consumes the result and returns the parsed document.
     pub fn into_document(self) -> Document {
         self.document

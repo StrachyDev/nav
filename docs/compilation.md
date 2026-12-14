@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6e) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements ; reste : constructeurs (`new Event`), collections, styles, invalidation dans le moteur (M5), puis branchement dans le moteur, sur option tant que M2 n'est pas fait (invariant 7) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6f) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements, branchement dans le moteur et le visualiseur sur option (fonctionnalité `scripts`) ; reste : constructeurs (`new Event`), collections, styles, `fetch`, `window`, invalidation fine dans le moteur (M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2306,6 +2306,38 @@ objet (`handleEvent`), l'option `signal`, les coordonnées et touches de
 Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 (`tests/data/gen-events.js`), clic de l'embarqueur, test de mémoire.
 
+### M6v — scripts dans le moteur, sur option (étape 6f)
+
+Avec la fonctionnalité Cargo `scripts` de `nav-engine`, `nav-viewer` et
+`nav-cli` (désactivée par défaut, invariant 7 amendé),
+`PageLoader::with_scripts` fait exécuter aux pages leurs scripts
+classiques : le document est analysé avec le drapeau de scripts actif, ses
+`<script>` (en ligne, ou chargés par `src`) s'exécutent dans l'ordre du
+document dans une page `nav-dom-js`, `DOMContentLoaded` est envoyé au
+document, puis les minuteries dues aussitôt s'exécutent ; le document
+qu'ils laissent remplace celui de l'analyse pour les styles, la mise en
+page et l'affichage. La page garde son royaume : `Page::click` envoie un
+clic de confiance à un élément, puis reprend le document et le restyle en
+entier (l'invalidation fine, M5, viendra ensuite) ; le visualiseur envoie
+ainsi les clics hors des liens et refait la mise en page. Ce que les
+scripts affichent ou lèvent est rendu par `Page::script_output`, et écrit
+sur la sortie d'erreur par le visualiseur et le CLI.
+
+Limites : un navigateur exécute un script classique quand l'analyseur
+l'atteint ; ici, tous s'exécutent après l'analyse, ce qui change le
+résultat d'un script qui lit les éléments après lui ou écrit le document.
+Les modules et les blocs de données sont sautés, les attributs `async` et
+`defer` ignorés (l'ordre du document fait foi), les images et feuilles
+ajoutées par les scripts ne sont pas chargées, et il n'y a pas encore de
+`window`.
+
+Vérification : tests de `nav-engine` avec la fonctionnalité (dans
+`scripts/check.sh`) : un script change texte et classe avant le style, un
+script externe, modules et `nomodule` sautés, `DOMContentLoaded` et
+minuterie à 0 ms, une erreur qui n'arrête pas les scripts suivants, deux
+clics qui changent la page et son style, et rien sans l'option ; une page
+construite par ses scripts rendue par `nav-cli`.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2362,7 +2394,8 @@ Vérification : 21 cas identiques à Chromium 156 dans les deux interprètes
 | 2026-12-12 | `6a47fac` | M6r (6b) | Minuteries et tâches sur l'horloge virtuelle d'un royaume | 36 cas identiques à Chromium |
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
 | 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
-| 2026-12-12 | — | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
+| 2026-12-12 | `a5de4b2` | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
+| 2026-12-14 | — | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
 
 ## 8. Questions ouvertes
 

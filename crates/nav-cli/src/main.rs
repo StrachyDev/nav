@@ -279,6 +279,23 @@ impl Target {
     }
 
     fn load(&self) -> Result<Page, Box<dyn std::error::Error>> {
+        #[cfg(feature = "scripts")]
+        {
+            // The page's scripts run, and what they print goes to the
+            // standard error.
+            let page = match self {
+                Self::Path(path) => {
+                    let url = nav_engine::file_url(path).ok_or("cannot make a URL of the path")?;
+                    PageLoader::offline().with_scripts(true).load(&url)?
+                }
+                Self::Url(url) => PageLoader::new().with_scripts(true).load(url)?,
+            };
+            for line in page.script_output() {
+                eprintln!("{line}");
+            }
+            Ok(page)
+        }
+        #[cfg(not(feature = "scripts"))]
         match self {
             Self::Path(path) => Ok(Page::load(path)?),
             Self::Url(url) => Ok(PageLoader::new().load(url)?),

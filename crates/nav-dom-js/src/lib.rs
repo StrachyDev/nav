@@ -27,6 +27,12 @@ pub struct Page {
     realm: Realm,
 }
 
+impl std::fmt::Debug for Page {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Page { .. }")
+    }
+}
+
 impl Page {
     /// Parses `html`, as a browser's parser with scripting enabled would,
     /// and makes a realm for its scripts: in the typed interpreter, or with
@@ -60,6 +66,42 @@ impl Page {
             Ok(())
         });
         (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
+    /// Clicks the element at arena index `index` of the document, as a user
+    /// would. Returns whether it is an element, and the lines printed.
+    pub fn click_node(&mut self, index: usize) -> (Result<bool, Error>, Vec<String>) {
+        let (sender, receiver) = mpsc::channel();
+        let (result, output) = self.realm.run_host(move |cx| {
+            let found = dom::click_index(cx, index)?;
+            let _ = sender.send(found);
+            Ok(())
+        });
+        (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
+    /// Fires a trusted event `kind` at the document, as a browser fires
+    /// `DOMContentLoaded`; returns the lines printed and what it threw.
+    pub fn fire_at_document(
+        &mut self,
+        kind: &str,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> (Result<Value, Error>, Vec<String>) {
+        let kind = kind.to_owned();
+        self.realm
+            .run_host(move |cx| dom::fire_at_document(cx, &kind, bubbles, cancelable))
+    }
+
+    /// A copy of the document as the scripts left it; node indices are
+    /// those of the page.
+    pub fn document(&mut self) -> Option<nav_dom::Document> {
+        let (sender, receiver) = mpsc::channel();
+        let _ = self.realm.run_host(move |_| {
+            let _ = sender.send(dom::snapshot());
+            Ok(())
+        });
+        receiver.recv().ok().flatten()
     }
 
     /// The HTML of the body's children, as `document.body.innerHTML` reads
