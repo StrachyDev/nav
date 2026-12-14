@@ -39,6 +39,14 @@ pub(crate) fn to_primitive(
     if !heap::needs_script(value) {
         return Ok(value.clone());
     }
+    through_script(invoke, value, hint)
+}
+
+/// `ToPrimitive` of an object whose conversion runs the script's code (or
+/// a date's methods). Kept out of line: the interpreters inline the check
+/// above into their arithmetic, which must stay small.
+#[inline(never)]
+fn through_script(invoke: &mut dyn Invoke, value: &JsValue, hint: Hint) -> Result<JsValue, Error> {
     // `Date.prototype[Symbol.toPrimitive]` takes no preference as the
     // string hint.
     let hint = if hint == Hint::Default && super::date::has_to_primitive(value) {
