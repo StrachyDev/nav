@@ -1027,6 +1027,13 @@ pub(crate) trait Invoke {
     /// Leaves a level entered with [`Invoke::nest`].
     fn unnest(&mut self);
 
+    /// An empty vector for the arguments of a call into the script, with
+    /// room for `capacity` values: an interpreter may hand out one that a
+    /// finished call left.
+    fn arguments(&mut self, capacity: usize) -> Vec<JsValue> {
+        Vec::with_capacity(capacity)
+    }
+
     /// Resumes an async function that waited, from the continuation it
     /// left, with the value or the reason its awaited promise settled with.
     fn resume_async(
@@ -1087,6 +1094,20 @@ impl Args<'_> {
         this: JsValue,
         args: Vec<JsValue>,
     ) -> Result<JsValue, Error> {
+        self.invoke.invoke(callee, this, args, "callback")
+    }
+
+    /// Calls `callee` with `this` and `values`, in a vector of arguments
+    /// the interpreter may have kept from an earlier call: what the methods
+    /// that call a function for each element use.
+    pub(crate) fn call_with<const N: usize>(
+        &mut self,
+        callee: &JsValue,
+        this: JsValue,
+        values: [JsValue; N],
+    ) -> Result<JsValue, Error> {
+        let mut args = self.invoke.arguments(N);
+        args.extend(values);
         self.invoke.invoke(callee, this, args, "callback")
     }
 

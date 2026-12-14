@@ -14,15 +14,17 @@
 //! and the result of each expression. A mismatch is reported as an internal
 //! error, so the tests catch an unsound inference instead of a wrong result.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{ArithOp, FuncId, FunctionKind, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
-use crate::heap::{self, Callable, FunctionMeta, ObjectRef, PropertyKey};
+use crate::heap::{self, Callable, DataKey, FunctionMeta, ObjectRef, PropertyHint, PropertyKey};
 use crate::infer::SpecId;
 use crate::ir::{
-    Catch, ClassIr, DynamicOp, Expr, ExprKind, InitTarget, Place, PropKey, Spec, Stmt, Target,
+    Catch, ClassIr, DynamicOp, Expr, ExprKind, InitTarget, Place, PropKey, Spec, StaticKey, Stmt,
+    Target,
 };
 use crate::native::{self, NativeCode, NativeContext};
 use crate::runtime::{self, Counters, Flow, LoopStep, Outcome, Resume, Saved, Suspension};
@@ -72,6 +74,7 @@ fn run_values(
         globals: vec![None; entry.locals.len()],
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     if let Some(code) = native
         && code.has(0)
@@ -123,6 +126,48 @@ fn type_error(message: String) -> Error {
     Error::new(ErrorKind::Uncaught, format!("TypeError: {message}"))
 }
 
+/// The hint of the sites whose key is computed, which have none of their
+/// own: a guess shared by all of them.
+static COMPUTED_HINT: PropertyHint = PropertyHint::new();
+
+/// The key of a property access, in the forms the fast paths of the heap
+/// and the long way take.
+enum Access<'k> {
+    /// A key written in the source, compiled with the hint of its site,
+    /// and the key the long way takes, made the first time it does.
+    Static(&'k StaticKey, OnceCell<PropertyKey>),
+    /// A computed key, after `ToPropertyKey`.
+    Computed(PropertyKey),
+}
+
+impl Access<'_> {
+    /// The key the fast paths take, borrowed; `None` for a symbol, which
+    /// always takes the long way.
+    fn data(&self) -> Option<DataKey<'_>> {
+        match self {
+            Self::Static(key, _) => Some(key.data()),
+            Self::Computed(key) => key.as_data(),
+        }
+    }
+
+    /// Where the site last found its property.
+    fn hint(&self) -> &PropertyHint {
+        match self {
+            Self::Static(key, _) => &key.hint,
+            Self::Computed(_) => &COMPUTED_HINT,
+        }
+    }
+
+    /// The key the long way takes. A written key makes it only there, once
+    /// per visit of its site, so that the fast paths clone nothing.
+    fn key(&self) -> &PropertyKey {
+        match self {
+            Self::Static(key, long) => long.get_or_init(|| key.property_key()),
+            Self::Computed(key) => key,
+        }
+    }
+}
+
 /// Deepest recursion of the interpreter, statements and expressions across
 /// all calls, within the stack of the thread that runs scripts.
 const MAX_RECURSION: usize = 8_000;
@@ -148,7 +193,15 @@ struct Machine<'a> {
     /// In a realm, the cells of the script's outermost declarations, by
     /// slot, which the realm shares with its other scripts.
     realm_cells: Vec<Option<ObjectRef>>,
+    /// Empty vectors left by finished calls, which later calls take for
+    /// their arguments and slots: once warm, a call allocates nothing.
+    /// They hold no values, so they keep no object alive.
+    spare: Vec<Vec<JsValue>>,
 }
+
+/// Most vectors [`Machine::spare`] keeps, and the largest it keeps.
+const MAX_SPARE: usize = 64;
+const MAX_SPARE_CAPACITY: usize = 256;
 
 /// Runs the top-level code of a script of a realm, `specs[entry]`, whose
 /// outermost declarations live in `cells`, then the microtasks it queued.
@@ -182,6 +235,7 @@ pub(crate) fn run_realm(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells,
+        spare: Vec::new(),
     };
     let mut frame = Frame {
         spec,
@@ -213,6 +267,7 @@ pub(crate) fn run_host(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     crate::host::run(&mut machine, task)?;
     builtins::run_jobs(&mut machine)?;
@@ -241,6 +296,7 @@ pub(crate) fn run_task(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     let value = machine.call_value(callback.clone(), JsValue::Undefined, args, "callback")?;
     builtins::run_jobs(&mut machine)?;
@@ -277,6 +333,10 @@ impl Invoke for Machine<'_> {
 
     fn unnest(&mut self) {
         self.nesting -= 1;
+    }
+
+    fn arguments(&mut self, capacity: usize) -> Vec<JsValue> {
+        self.spare_vec(capacity)
     }
 
     fn construct(
@@ -350,6 +410,27 @@ impl<'a> Machine<'a> {
         let bits = result?;
         native::from_bits(spec.ret, bits)
             .ok_or_else(|| internal("native code returned from a function that never returns"))
+    }
+
+    /// An empty vector with room for `capacity` values, reused if one is
+    /// spare.
+    fn spare_vec(&mut self, capacity: usize) -> Vec<JsValue> {
+        match self.spare.pop() {
+            Some(mut values) => {
+                values.reserve(capacity);
+                values
+            }
+            None => Vec::with_capacity(capacity),
+        }
+    }
+
+    /// Empties `values`, dropping what it holds, and keeps it for a later
+    /// call.
+    fn recycle(&mut self, mut values: Vec<JsValue>) {
+        values.clear();
+        if self.spare.len() < MAX_SPARE && values.capacity() <= MAX_SPARE_CAPACITY {
+            self.spare.push(values);
+        }
     }
 
     fn set(&self, frame: &mut Frame<'_>, local: usize, value: JsValue) -> Result<(), Error> {
@@ -747,7 +828,12 @@ impl<'a> Machine<'a> {
                 }
             }
             ExprKind::Call { spec, args, extra } => {
-                let mut values = Vec::with_capacity(args.len());
+                // Room for the callee's slots: the arguments become them.
+                let slots = self
+                    .specs
+                    .get(*spec)
+                    .map_or(args.len(), |callee| callee.locals.len());
+                let mut values = self.spare_vec(slots.max(args.len()));
                 for arg in args {
                     values.push(self.eval(arg, frame)?);
                 }
@@ -814,7 +900,7 @@ impl<'a> Machine<'a> {
                 let receiver = self.eval(object, frame)?;
                 let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
+                JsValue::Boolean(heap::delete_property(&receiver, key.key(), *strict)?)
             }
             ExprKind::New { callee, args, text } => self.eval_new(callee, args, text, frame)?,
             ExprKind::Intrinsic { op, args } => self.intrinsic(op, args, frame)?,
@@ -840,8 +926,8 @@ impl<'a> Machine<'a> {
                 if plain {
                     let mut entries = Vec::with_capacity(values.len());
                     for (key, operand) in keys.iter().zip(values) {
-                        if let PropKey::Static(name) = key {
-                            entries.push((Arc::clone(name), self.eval(operand, frame)?));
+                        if let PropKey::Static(key) = key {
+                            entries.push((Arc::clone(&key.name), self.eval(operand, frame)?));
                         }
                     }
                     return self.checked(expr, JsValue::Object(heap::new_object(entries)?));
@@ -855,7 +941,7 @@ impl<'a> Machine<'a> {
                     }
                     let key = self.prop_key(key, frame)?;
                     let value = self.eval(operand, frame)?;
-                    heap::define_literal(&object, &key, *kind, value)?;
+                    heap::define_literal(&object, key.key(), *kind, value)?;
                 }
                 JsValue::Object(object)
             }
@@ -870,7 +956,7 @@ impl<'a> Machine<'a> {
                 let receiver = self.eval(object, frame)?;
                 let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                builtins::get(self, &receiver, &key)?
+                self.get_prop(&receiver, &key)?
             }
             ExprKind::SetProp {
                 object,
@@ -880,27 +966,35 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.key_value(key, frame)?;
+                let key_value = match key {
+                    PropKey::Static(_) => JsValue::Undefined,
+                    PropKey::Computed(expr) => self.eval(expr, frame)?,
+                };
                 self.counters.dynamic += 1;
                 match op {
                     // The right-hand side runs before the receiver is checked.
                     None => {
                         let result = self.eval(operand, frame)?;
-                        let property = self.value_key(&key)?;
-                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
+                        let property = self.write_key(key, &key_value)?;
+                        self.set_prop(&receiver, &property, result.clone(), *strict)?;
                         result
                     }
                     // The property is read before the right-hand side runs.
                     // The key converts once to read and again to write, after
                     // the right-hand side, which may have changed it.
                     Some(op) => {
-                        let property = self.value_key(&key)?;
-                        let old = builtins::get(self, &receiver, &property)?;
+                        let property = self.write_key(key, &key_value)?;
+                        let old = self.get_prop(&receiver, &property)?;
                         let right = self.eval(operand, frame)?;
                         let result = self.arith_any(*op, &old, &right)?;
                         self.charge_string(&result)?;
-                        let property = self.value_key(&key)?;
-                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
+                        // A written key is the same; a computed one converts
+                        // again.
+                        let property = match property {
+                            Access::Static(..) => property,
+                            Access::Computed(_) => self.write_key(key, &key_value)?,
+                        };
+                        self.set_prop(&receiver, &property, result.clone(), *strict)?;
                         result
                     }
                 }
@@ -915,10 +1009,10 @@ impl<'a> Machine<'a> {
                 let receiver = self.eval(object, frame)?;
                 let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                let old = builtins::get(self, &receiver, &key)?;
+                let old = self.get_prop(&receiver, &key)?;
                 let old = self.number_any(&old)?;
                 let new = old + delta;
-                builtins::set(self, &receiver, &key, JsValue::Number(new), *strict)?;
+                self.set_prop(&receiver, &key, JsValue::Number(new), *strict)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
         };
@@ -982,16 +1076,62 @@ impl<'a> Machine<'a> {
         value::binary_arith(op, a, b)
     }
 
-    fn prop_key(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<PropertyKey, Error> {
-        let value = self.key_value(key, frame)?;
-        self.value_key(&value)
+    /// The key of a property access: the key compiled for a written one,
+    /// or the one a computed key converts to.
+    fn prop_key<'k>(
+        &mut self,
+        key: &'k PropKey,
+        frame: &mut Frame<'a>,
+    ) -> Result<Access<'k>, Error> {
+        match key {
+            PropKey::Static(key) => Ok(Access::Static(key, OnceCell::new())),
+            PropKey::Computed(expr) => {
+                let value = self.eval(expr, frame)?;
+                Ok(Access::Computed(self.value_key(&value)?))
+            }
+        }
     }
 
-    fn key_value(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+    /// The key of a write, whose computed key was evaluated to `value`
+    /// before the right-hand side: converted now, after it.
+    fn write_key<'k>(&mut self, key: &'k PropKey, value: &JsValue) -> Result<Access<'k>, Error> {
         match key {
-            PropKey::Static(name) => Ok(JsValue::String(Arc::clone(name))),
-            PropKey::Computed(expr) => self.eval(expr, frame),
+            PropKey::Static(key) => Ok(Access::Static(key, OnceCell::new())),
+            PropKey::Computed(_) => Ok(Access::Computed(self.value_key(value)?)),
         }
+    }
+
+    /// `receiver[key]`: a data property or an element straight from the
+    /// object, anything else (a symbol key included) through
+    /// [`builtins::get`].
+    fn get_prop(&mut self, receiver: &JsValue, key: &Access<'_>) -> Result<JsValue, Error> {
+        if let Some(object) = receiver.as_object()
+            && let Some(data) = key.data()
+            && let Some(value) = heap::get_data(object, data, key.hint())
+        {
+            return Ok(value);
+        }
+        builtins::get(self, receiver, key.key())
+    }
+
+    /// `receiver[key] = value`: an existing writable data property or
+    /// element straight into the object, anything else (a symbol key
+    /// included) through [`builtins::set`].
+    fn set_prop(
+        &mut self,
+        receiver: &JsValue,
+        key: &Access<'_>,
+        value: JsValue,
+        strict: bool,
+    ) -> Result<(), Error> {
+        let value = match (receiver.as_object(), key.data()) {
+            (Some(object), Some(data)) => match heap::set_data(object, data, value, key.hint()) {
+                Ok(()) => return Ok(()),
+                Err(value) => value,
+            },
+            _ => value,
+        };
+        builtins::set(self, receiver, key.key(), value, strict)
     }
 
     fn dynamic(
@@ -1000,12 +1140,36 @@ impl<'a> Machine<'a> {
         operands: &[Expr],
         frame: &mut Frame<'a>,
     ) -> Result<JsValue, Error> {
-        let mut values = Vec::with_capacity(operands.len());
-        for operand in operands {
-            values.push(self.eval(operand, frame)?);
-        }
+        // One or two operands, kept on the stack: a vector here cost an
+        // allocation for every dynamic operation.
+        let single;
+        let pair;
+        let values: &[JsValue] = match operands {
+            [a] => {
+                single = [self.eval(a, frame)?];
+                &single
+            }
+            [a, b] => {
+                let a = self.eval(a, frame)?;
+                pair = [a, self.eval(b, frame)?];
+                &pair
+            }
+            _ => {
+                for operand in operands {
+                    self.eval(operand, frame)?;
+                }
+                return Err(internal(
+                    "a dynamic operation has the wrong number of operands",
+                ));
+            }
+        };
         self.counters.dynamic += 1;
-        Ok(match (op, values.as_slice()) {
+        Ok(match (op, values) {
+            // Two numbers, the usual case, without the conversions.
+            (DynamicOp::Add, [JsValue::Number(a), JsValue::Number(b)]) => JsValue::Number(a + b),
+            (DynamicOp::Compare(op), [JsValue::Number(a), JsValue::Number(b)]) => {
+                JsValue::Boolean(value::compare_numbers(op, *a, *b))
+            }
             (DynamicOp::Add, [a, b]) => {
                 let result = builtins::convert::add(self, a, b)?;
                 self.charge_string(&result)?;
@@ -1088,16 +1252,19 @@ impl<'a> Machine<'a> {
         if let Some(code) = self.native
             && code.has(id)
         {
-            return self.call_native(code, id, &args);
+            let result = self.call_native(code, id, &args);
+            self.recycle(args);
+            return result;
         }
+        // The parameters are the first slots: the arguments become the
+        // slots, without a second vector.
+        let mut locals = args;
+        locals.resize(spec.locals.len(), JsValue::Undefined);
         let mut frame = Frame {
             spec,
-            locals: vec![JsValue::Undefined; spec.locals.len()],
+            locals,
             closure: None,
         };
-        for (slot, arg) in frame.locals.iter_mut().zip(args) {
-            *slot = arg;
-        }
         // A derived constructor gets `new.target` where others get `this`.
         let this = if spec.derived {
             if let Some(local) = spec.new_target_local {
@@ -1145,6 +1312,7 @@ impl<'a> Machine<'a> {
         if self.verify && !spec.ret.contains(result.kind()) {
             return Err(mismatch(spec.ret, &result, "a return value"));
         }
+        self.recycle(std::mem::take(&mut frame.locals));
         Ok(result)
     }
 
@@ -1162,6 +1330,12 @@ impl<'a> Machine<'a> {
             let JsValue::Function(function) = &callee else {
                 return Err(type_error(format!("{text} is not a function")));
             };
+            // A function of the script that is no class, without cloning
+            // what it reports about itself.
+            if let Some(spec) = heap::script_spec(function) {
+                let function = function.clone();
+                return self.call(spec, args, this, Some(function));
+            }
             match heap::callable(function)? {
                 Callable::Script { spec, meta, .. } => {
                     if meta.kind.is_class() {
@@ -1211,7 +1385,7 @@ impl<'a> Machine<'a> {
                 };
                 let key = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                Ok(Some(builtins::get(self, &receiver, &key)?))
+                Ok(Some(self.get_prop(&receiver, &key)?))
             }
             ExprKind::CallMethod {
                 object,
@@ -1224,7 +1398,7 @@ impl<'a> Machine<'a> {
                     return Ok(None);
                 };
                 let key = self.prop_key(key, frame)?;
-                let callee = builtins::get(self, &receiver, &key)?;
+                let callee = self.get_prop(&receiver, &key)?;
                 if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
                     return Ok(None);
                 }
@@ -1279,11 +1453,11 @@ impl<'a> Machine<'a> {
             } => {
                 let receiver = self.eval(object, frame)?;
                 let key = self.prop_key(key, frame)?;
-                (builtins::get(self, &receiver, &key)?, receiver, args, text)
+                (self.get_prop(&receiver, &key)?, receiver, args, text)
             }
             _ => return Err(internal("not a call")),
         };
-        let mut values = Vec::with_capacity(args.len());
+        let mut values = self.spare_vec(args.len());
         for arg in args {
             values.push(self.eval(arg, frame)?);
         }
@@ -1537,7 +1711,7 @@ impl<'a> Machine<'a> {
                 call,
             } => {
                 let receiver = self.eval(this, frame)?;
-                let key = self.prop_key(key, frame)?;
+                let key = self.prop_key(key, frame)?.key().clone();
                 let class = self.eval(class, frame)?;
                 let home = if *is_static {
                     class

@@ -347,8 +347,22 @@ fn builtin_benchmark_workloads_compile() {
     for workload in nav_js::bench::workloads() {
         let program =
             compile(&workload.source).unwrap_or_else(|error| panic!("{}: {error}", workload.name));
-        // One per function at most, the closures' generic versions included.
-        assert!(program.stats().specializations <= 6, "{}", workload.name);
+        // One per function at most, the closures' generic versions
+        // included, except in the workloads that call one function with
+        // values of several kinds on purpose.
+        let polymorphic = match workload.name.as_str() {
+            "dream-add" => 1,
+            "typeof-dispatch" => 2,
+            _ => 0,
+        };
+        let stats = program.stats();
+        assert!(
+            stats.specializations <= stats.functions + polymorphic,
+            "{}: {} specialisations for {} functions",
+            workload.name,
+            stats.specializations,
+            stats.functions
+        );
     }
 }
 

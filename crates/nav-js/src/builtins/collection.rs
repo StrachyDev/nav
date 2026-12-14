@@ -875,7 +875,7 @@ fn for_each(cx: &mut Args<'_>, object: &ObjectRef, width: usize) -> Result<JsVal
     let mut meter = Meter::default();
     while let Some((key, value)) = cursor.next()? {
         meter.tick(cx)?;
-        cx.call(&function, this_arg.clone(), vec![value, key, this.clone()])?;
+        cx.call_with(&function, this_arg.clone(), [value, key, this.clone()])?;
     }
     Ok(JsValue::Undefined)
 }

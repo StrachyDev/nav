@@ -2559,9 +2559,101 @@ refusé, et les autres s'y lisent `undefined` ; un objet qui hérite de
 Vérification : 23 cas ajoutés à `tests/data/gen-dates.js` (948 en tout),
 7 à `tests/data/gen-symbols.js`, et 7 refus dans `tests/dates.rs`.
 
-### M6aa — symboles (étape 4, reprise pour YouTube)
+### M6z — chemins courts (étape 7, vitesse)
 
-(M6z est réservée aux travaux en cours sur la vitesse.)
+Neuf commits d'un agent, fusionnés après les dates (M6y) et les symboles
+(M6aa). Chaque chemin court rend exactement ce que rend le chemin long, ou
+lui laisse la main ; aucun ne refuse rien de nouveau.
+
+- **Lectures et écritures de propriétés de l'IR typé**
+  (`heap::get_data`, `heap::set_data`). Une clé écrite (`o.nom`,
+  `{nom: …}`) est convertie une fois à la compilation (`ir::StaticKey` :
+  le nom, partagé par tout le script, et son indice de tableau s'il en est
+  un) ; chaque site d'accès garde un indice (`PropertyHint`) : la place où
+  il a trouvé la propriété la dernière fois, vérifiée à chaque usage.
+  La lecture rend directement un élément présent d'un tableau, la longueur
+  d'un tableau, une propriété de données propre de tout objet, ou une
+  propriété de données trouvée en remontant une chaîne d'objets ordinaires
+  (`Class::Object`) ; l'écriture remplace un élément présent d'un tableau
+  sans propriété nommée, ou la valeur d'une propriété de données propre
+  inscriptible d'un objet ordinaire, d'une erreur, d'un tableau ou d'une
+  fonction. Tout le reste prend le chemin long (`builtins::get` et
+  `builtins::set`) : clé symbole, accesseur (propre ou hérité), propriété
+  en lecture seule, cellule d'une variable globale, propriété absente ou à
+  ajouter, élément hors du tableau, objets intégrés (`Date`, `Map`,
+  `arguments`, enveloppes de l'hôte, espaces de noms comme `Math`) au-delà
+  de leur liste propre, prototype qui n'est pas un objet ordinaire,
+  primitives, membres intégrés des fonctions (`length`, `name`,
+  `prototype` pas encore créé).
+- **Opérations dynamiques** : les opérandes restent sur la pile (plus de
+  vecteur par opération) ; `+` et les comparaisons `<`, `<=`, `>`, `>=` de
+  deux nombres se calculent sans passer par les conversions. Une date, un
+  symbole, un objet, une chaîne, `null`, `undefined` ou un booléen prend
+  toujours `convert::add` ou `convert::compare`.
+- **Appels** : une fonction du script qui n'est pas une classe est appelée
+  sans cloner ce que l'objet fonction rapporte d'elle ; les arguments
+  deviennent les cases de l'appelé sans second vecteur ; les vecteurs des
+  appels finis (vidés, ils ne gardent aucun objet en vie) servent aux
+  appels suivants, y compris aux rappels de `forEach`, `map`, `filter`,
+  `reduce`, `sort`, `Array.from` et `Map`/`Set.prototype.forEach`
+  (`Args::call_with`).
+- **`%` en code natif** : deux entiers de valeur absolue inférieure à 2^53,
+  le diviseur positif, prennent le reste entier ; le reste d'un dividende
+  négatif ou de `-0` qui tombe à zéro est `-0`. Tout autre cas (NaN,
+  infinis, fractions, diviseur nul ou négatif, grands nombres) appelle
+  `fmod` comme avant.
+- **Écriture des nombres** : un entier de valeur absolue inférieure à 2^53
+  s'écrit avec ses chiffres, sans le formatage des flottants (tout entier
+  voisin étant un nombre, ce sont exactement ses chiffres les plus courts) ;
+  `-0` s'écrit `0`.
+- **Passe des cycles** : les adresses d'objets sont hachées par une
+  multiplication au lieu du hachage à clé par défaut.
+- **Banc** : cinq charges « page » ajoutées (`records`, `markup`,
+  `emitter`, `array-methods`, `classes`).
+
+Deux corrections à la fusion, la branche datant d'avant les symboles :
+
+- `find_named` et la remontée de `get_data` comparaient la clé rangée
+  (désormais `heap::Key`, nom ou symbole) à un nom : elles ne comparent
+  plus qu'aux clés `Key::Name`. Les chemins courts prennent une clé
+  empruntée, `heap::DataKey` (un indice ou un `&Arc<str>`), qui n'a pas de
+  variante symbole : `PropertyKey::as_data` rend `None` pour un symbole, qui
+  garde ainsi les vérifications du chemin long (symboles bien connus
+  refusés sur les prototypes du DOM, membres intégrés sous un symbole).
+- `StaticKey` gardait une `PropertyKey`, dont la variante symbole tient un
+  `Rc` : le programme compilé n'était plus `Send` ni `Sync`, alors qu'il est
+  construit et exécuté sur un fil à part. Elle garde maintenant le nom et
+  son indice éventuel ; le chemin court l'emprunte sans rien cloner, et le
+  chemin long fabrique sa `PropertyKey` (un `Arc` cloné, comme avant la
+  branche) une fois par passage sur le site, seulement s'il est pris.
+
+Le test des charges du banc demandait au plus 6 spécialisations ; les
+nouvelles charges ont 8 fonctions. Il demande maintenant au plus une
+spécialisation par fonction, plus une pour `dream-add` et deux pour
+`typeof-dispatch`, qui appellent une fonction avec plusieurs sortes de
+valeurs exprès.
+
+Vérification : 116 cas calculés par Node.js (`tests/data/gen-fast-paths.js`,
+avec `TZ=UTC`) dans les trois exécutions : symboles sur les chemins des
+propriétés (y compris un symbole à la place qu'indique l'indice du site),
+accesseurs et propriétés en lecture seule en mode strict et non strict,
+`delete` puis écriture, propriétés qui changent de place, même nom lu sur
+des objets de formes différentes, tableaux à propriétés nommées, trous et
+lectures hors du tableau, `prototype` des fonctions, `arguments`, objets
+intégrés, `+`, `<`, `<=` et `==` dynamiques sur toutes les sortes de
+valeurs, `%` de 576 couples en code natif (fonction et boucle), entiers
+écrits de trois façons et sommes de contrôle sur 6 000 et 2 000 entiers,
+récursion, rappels imbriqués, exceptions au milieu d'un appel puis nouvel
+appel, rappels qui lèvent dans `forEach`, `sort` et `reduce`. Un test
+vérifie que les cas de `%` ont bien du code natif et que ceux de `+` et des
+comparaisons sont bien des opérations dynamiques ; une liste de refus
+(`tests/fast_paths.rs`) garde les cas voisins que le moteur refuse
+(`Object.defineProperty` qui redéfinit, `in` sur un tableau à trous,
+`globalThis`, `Object.is`). Les fonctions `async` sont couvertes par les
+tables existantes (`async.tsv`, `async-programs.tsv`), les générateurs
+restent refusés.
+
+### M6aa — symboles (étape 4, reprise pour YouTube)
 
 Un nouveau type primitif, `symbol` : `Symbol()`, `Symbol.for`,
 `Symbol.keyFor`, `description`, `Symbol.prototype.toString` et `valueOf`,
@@ -2701,6 +2793,7 @@ Vérification : 16 cas calculés par Chromium ajoutés à
 | 2026-12-14 | — | M6ab | Gestionnaires d'événements `on…`, symboles que le moteur ne lit pas | 37 cas identiques à Chromium ; YouTube : 14 scripts en échec, autres causes |
 | 2026-12-14 | — | M6ab | `Object.getOwnPropertyDescriptor`, prototype des fonctions du script (`setPrototypeOf`, `__proto__`), `bind` qui garde le prototype de sa cible | 31 cas identiques à Node.js |
 | 2026-12-14 | — | M6y | Fusion de `Date` avec les symboles : conversions des symboles, `Symbol.prototype[Symbol.toPrimitive]` des objets qui en héritent, receveurs symboles, `Date.prototype[Symbol.toPrimitive]` refusé | 948 cas de dates et 235 de symboles identiques à Node.js |
+| 2026-12-14 | `31d666a`…`d226a4b`, fusion | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 116 cas identiques à Node.js dans les trois exécutions |
 
 ## 8. Questions ouvertes
 

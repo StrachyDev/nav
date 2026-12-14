@@ -936,11 +936,7 @@ impl Codegen<'_, '_> {
                     ArithOp::Sub => self.builder.ins().fsub(left, right),
                     ArithOp::Mul => self.builder.ins().fmul(left, right),
                     ArithOp::Div => self.builder.ins().fdiv(left, right),
-                    ArithOp::Rem => {
-                        let fmod = self.func_ref(None)?;
-                        let call = self.builder.ins().call(fmod, &[left, right]);
-                        self.builder.inst_results(call)[0]
-                    }
+                    ArithOp::Rem => self.remainder(left, right)?,
                     _ => return Err(unsupported()),
                 }
             }
@@ -1124,6 +1120,60 @@ impl Codegen<'_, '_> {
         self.builder.switch_to_block(right_block);
         let value = self.expr_as(right, repr)?;
         self.jump(merge, value);
+        self.builder.switch_to_block(merge);
+        Ok(result)
+    }
+
+    /// `left % right`. When both are integers below 2^53 and `right` is
+    /// positive, the usual case (`i % 2`, `n % 1000003`), an integer
+    /// remainder; otherwise the `fmod` helper. Both are exact and take the
+    /// sign of the dividend, so a zero remainder of a negative dividend, or
+    /// of `-0`, is `-0`. The integer division never sees a zero divisor.
+    fn remainder(&mut self, left: ir::Value, right: ir::Value) -> Result<ir::Value, Error> {
+        let integer = self.builder.create_block();
+        let other = self.builder.create_block();
+        let merge = self.builder.create_block();
+        let result = self.builder.append_block_param(merge, types::F64);
+
+        let b = &mut self.builder;
+        let dividend = b.ins().fcvt_to_sint_sat(types::I64, left);
+        let divisor = b.ins().fcvt_to_sint_sat(types::I64, right);
+        // NaN, infinities and fractions do not come back equal; beyond 2^53
+        // a saturated conversion could, so the size is checked too.
+        let dividend_back = b.ins().fcvt_from_sint(types::F64, dividend);
+        let divisor_back = b.ins().fcvt_from_sint(types::F64, divisor);
+        let exact_dividend = b.ins().fcmp(FloatCC::Equal, dividend_back, left);
+        let exact_divisor = b.ins().fcmp(FloatCC::Equal, divisor_back, right);
+        let positive = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, divisor, 0);
+        let limit = b.ins().f64const(9_007_199_254_740_992.0);
+        let dividend_size = b.ins().fabs(left);
+        let divisor_size = b.ins().fabs(right);
+        let small_dividend = b.ins().fcmp(FloatCC::LessThan, dividend_size, limit);
+        let small_divisor = b.ins().fcmp(FloatCC::LessThan, divisor_size, limit);
+        let exact = b.ins().band(exact_dividend, exact_divisor);
+        let small = b.ins().band(small_dividend, small_divisor);
+        let fast = b.ins().band(exact, small);
+        let fast = b.ins().band(fast, positive);
+        b.ins().brif(fast, integer, &[], other, &[]);
+
+        self.builder.switch_to_block(integer);
+        let b = &mut self.builder;
+        let remainder = b.ins().srem(dividend, divisor);
+        let value = b.ins().fcvt_from_sint(types::F64, remainder);
+        let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), left);
+        let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, bits, 0);
+        let zero = b.ins().icmp_imm_s(IntCC::Equal, remainder, 0);
+        let negative_zero = b.ins().band(negative, zero);
+        let minus_zero = b.ins().f64const(-0.0);
+        let value = b.ins().select(negative_zero, minus_zero, value);
+        self.jump(merge, value);
+
+        self.builder.switch_to_block(other);
+        let fmod = self.func_ref(None)?;
+        let call = self.builder.ins().call(fmod, &[left, right]);
+        let value = self.builder.inst_results(call)[0];
+        self.jump(merge, value);
+
         self.builder.switch_to_block(merge);
         Ok(result)
     }
