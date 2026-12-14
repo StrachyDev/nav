@@ -97,15 +97,35 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
                     other => out.push_str(&primitive(other, false)),
                 },
                 'd' | 'i' => match arg {
-                    JsValue::Object(_) | JsValue::Function(_) => out.push_str("NaN"),
+                    JsValue::Object(_) | JsValue::Function(_) | JsValue::Symbol(_) => {
+                        out.push_str("NaN");
+                    }
                     other => {
                         let number = value::to_number(other)?;
                         let number = if spec == 'i' { number.trunc() } else { number };
                         out.push_str(&number_text(number));
                     }
                 },
-                'f' => out.push_str(&number_text(value::to_number(arg)?)),
-                'j' => out.push_str(&inspect_value(arg)?),
+                'f' => match arg {
+                    JsValue::Symbol(_) => out.push_str("NaN"),
+                    other => out.push_str(&number_text(value::to_number(other)?)),
+                },
+                // `JSON.stringify`, `undefined` when it gives nothing.
+                'j' => match arg {
+                    JsValue::Undefined | JsValue::Function(_) | JsValue::Symbol(_) => {
+                        out.push_str("undefined");
+                    }
+                    JsValue::Null => out.push_str("null"),
+                    JsValue::Boolean(boolean) => out.push_str(&boolean.to_string()),
+                    JsValue::Number(number) if number.is_finite() => {
+                        out.push_str(&number_to_string(*number));
+                    }
+                    JsValue::Number(_) => out.push_str("null"),
+                    JsValue::String(text) => super::json::quote(&mut out, text),
+                    JsValue::Object(_) => {
+                        return Err(unsupported("`%j` of an object is not supported yet"));
+                    }
+                },
                 'c' => {}
                 // `%o` also shows hidden properties: a regular expression's
                 // `lastIndex`.

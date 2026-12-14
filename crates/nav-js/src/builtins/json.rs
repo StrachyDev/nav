@@ -657,7 +657,7 @@ impl Stringifier<'_, '_> {
 }
 
 /// `QuoteJSONString`.
-fn quote(out: &mut String, text: &str) {
+pub(super) fn quote(out: &mut String, text: &str) {
     out.push('"');
     for ch in text.chars() {
         match ch {

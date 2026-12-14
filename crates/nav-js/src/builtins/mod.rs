@@ -343,6 +343,10 @@ builtins! {
     // The getter of `constructor` of `%IteratorPrototype%`, which gives
     // the `Iterator` the engine does not have.
     IteratorConstructorGetter => "get constructor", 0, iterator;
+    // `String.prototype[Symbol.iterator]` and
+    // `%IteratorPrototype%[Symbol.iterator]`.
+    StringIterator => "[Symbol.iterator]", 0, iterator;
+    IteratorSelf => "[Symbol.iterator]", 0, iterator;
 }
 
 /// The global names the engine provides.
@@ -817,6 +821,63 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
 /// The method a string inherits under `name`.
 pub(crate) fn string_method(name: &str) -> Option<Builtin> {
     string::method(name)
+}
+
+/// What the built-in object `global` has as its own property under
+/// `symbol`: the engine's member, or nothing; refused when V8 has one there
+/// that the engine does not provide yet, or when the engine does not know.
+pub(crate) fn namespace_symbol(
+    global: Global,
+    symbol: &crate::value::Symbol,
+) -> Result<Option<Member>, Error> {
+    use symbol::WellKnown as W;
+    let Some(which) = symbol::which(symbol) else {
+        return Ok(None);
+    };
+    let provided = match (global, which) {
+        // The same functions as `values` and `entries`, as in V8.
+        (Global::ArrayPrototype, W::Iterator) => Some(Member::Function(Builtin::ArrayValues)),
+        (Global::MapPrototype, W::Iterator) => Some(Member::Function(Builtin::MapEntries)),
+        (Global::SetPrototype, W::Iterator) => Some(Member::Function(Builtin::SetValues)),
+        (Global::StringPrototype, W::Iterator) => Some(Member::Function(Builtin::StringIterator)),
+        (Global::IteratorPrototype, W::Iterator) => Some(Member::Function(Builtin::IteratorSelf)),
+        (
+            Global::MapPrototype
+            | Global::SetPrototype
+            | Global::PromisePrototype
+            | Global::SymbolPrototype
+            | Global::Math
+            | Global::Json,
+            W::ToStringTag,
+        ) => Some(Member::String(global.tag())),
+        (global, W::ToStringTag) if global.iterator_source().is_some() => {
+            Some(Member::String(global.tag()))
+        }
+        _ => None,
+    };
+    if provided.is_some() {
+        return Ok(provided);
+    }
+    // The well-known symbols V8 has on each of them.
+    let own: &[W] = match global {
+        Global::ObjectPrototype | Global::NumberPrototype | Global::BooleanPrototype => &[],
+        global if ErrorType::of_prototype(global).is_some() => &[],
+        Global::ArrayPrototype => &[W::Iterator, W::Unscopables],
+        Global::StringPrototype => &[W::Iterator],
+        Global::MapPrototype | Global::SetPrototype => &[W::Iterator, W::ToStringTag],
+        Global::PromisePrototype | Global::Math | Global::Json => &[W::ToStringTag],
+        Global::SymbolPrototype => &[W::ToPrimitive, W::ToStringTag],
+        Global::FunctionPrototype => &[W::HasInstance],
+        Global::RegExpPrototype => &[W::Match, W::MatchAll, W::Replace, W::Search, W::Split],
+        Global::IteratorPrototype => &[W::Iterator, W::ToStringTag, W::Dispose],
+        global if global.iterator_source().is_some() => &[W::ToStringTag],
+        _ => return Err(symbol::unprovided(symbol)),
+    };
+    if own.contains(&which) {
+        Err(symbol::unprovided(symbol))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Whether the built-in object `global` has no property under a

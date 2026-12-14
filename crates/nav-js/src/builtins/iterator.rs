@@ -578,6 +578,24 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
                 "the built-in `Iterator` is not supported yet",
             ));
         }
+        // `%IteratorPrototype%[Symbol.iterator]` gives its receiver.
+        Builtin::IteratorSelf => return Ok(cx.this),
+        Builtin::StringIterator => {
+            let text = match &cx.this {
+                JsValue::Undefined | JsValue::Null => {
+                    return Err(type_error(
+                        "String.prototype[Symbol.iterator] called on null or undefined",
+                    ));
+                }
+                JsValue::String(text) => Arc::clone(text),
+                _ => {
+                    return Err(unsupported(
+                        "`String.prototype[Symbol.iterator]` of something other than a string is not supported yet",
+                    ));
+                }
+            };
+            return Ok(JsValue::Object(string_iterator(text)?));
+        }
         Builtin::ArrayIteratorNext => IterSource::Array,
         Builtin::StringIteratorNext => IterSource::String,
         Builtin::MapIteratorNext => IterSource::Map,

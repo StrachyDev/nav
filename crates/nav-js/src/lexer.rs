@@ -108,6 +108,66 @@ fn is_combining_mark(ch: char) -> bool {
 
 /// What the lexer refuses rather than guesses: Unicode escapes in names,
 /// and characters outside ASCII it cannot classify.
+/// The words whose meaning may depend on being written without escapes:
+/// the reserved words, and those that are keywords in some places only. A
+/// name written with escapes that spells one is refused.
+const KEYWORD_LIKE: &[&str] = &[
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "get",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "meta",
+    "new",
+    "null",
+    "of",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "set",
+    "static",
+    "super",
+    "switch",
+    "target",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+
 fn is_unsupported_identifier_char(ch: char) -> bool {
     ch == '\\' || (!ch.is_ascii() && !ch.is_whitespace() && !is_identifier_part(ch))
 }
@@ -173,7 +233,9 @@ impl Lexer<'_> {
                 self.number(start)?
             } else if ch == '"' || ch == '\'' {
                 self.string(ch, start)?
-            } else if is_identifier_start(ch) {
+            } else if is_identifier_start(ch)
+                || (ch == '\\' && self.source[start + 1..].starts_with('u'))
+            {
                 self.identifier(start)?
             } else if ch == '`' {
                 self.pos += 1;
@@ -251,17 +313,92 @@ impl Lexer<'_> {
     }
 
     fn identifier(&mut self, start: usize) -> Result<Token, Error> {
-        while let Some(ch) = self.peek().filter(|ch| is_identifier_part(*ch)) {
-            self.pos += ch.len_utf8();
+        let mut decoded = String::new();
+        let mut escaped = false;
+        loop {
+            match self.peek() {
+                Some('\\') => {
+                    let first = self.pos == start;
+                    let ch = self.identifier_escape(start)?;
+                    let valid = if first {
+                        is_identifier_start(ch)
+                    } else {
+                        is_identifier_part(ch)
+                    };
+                    if !valid {
+                        return Err(self.error(
+                            ErrorKind::Syntax,
+                            "Invalid or unexpected token",
+                            start,
+                        ));
+                    }
+                    decoded.push(ch);
+                    escaped = true;
+                }
+                Some(ch) if is_identifier_part(ch) => {
+                    decoded.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+                _ => break,
+            }
         }
         if self.peek().is_some_and(is_unsupported_identifier_char) {
             return Err(self.error(
                 ErrorKind::Unsupported,
-                "Unicode escapes and this character are not supported in names yet",
+                "this character is not supported in names yet",
                 start,
             ));
         }
-        Ok(Token::Ident(self.source[start..self.pos].into()))
+        if escaped && KEYWORD_LIKE.contains(&decoded.as_str()) {
+            return Err(self.error(
+                ErrorKind::Unsupported,
+                "a keyword written with escapes is not supported yet",
+                start,
+            ));
+        }
+        Ok(Token::Ident(decoded.into()))
+    }
+
+    /// `\uXXXX` or `\u{X...}` in a name, at the backslash: the character.
+    fn identifier_escape(&mut self, start: usize) -> Result<char, Error> {
+        let invalid =
+            |lexer: &Self| lexer.error(ErrorKind::Syntax, "Invalid Unicode escape sequence", start);
+        let rest = &self.source[self.pos..];
+        let Some(rest) = rest.strip_prefix("\\u") else {
+            return Err(self.error(ErrorKind::Syntax, "Invalid or unexpected token", start));
+        };
+        let (digits, length, braced) = if let Some(braced) = rest.strip_prefix('{') {
+            let Some(end) = braced.find('}') else {
+                return Err(invalid(self));
+            };
+            (&braced[..end], 2 + 1 + end + 1, true)
+        } else {
+            let digits = rest.get(..4).unwrap_or("");
+            (digits, 2 + 4, false)
+        };
+        if digits.is_empty()
+            || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || (!braced && digits.len() != 4)
+        {
+            return Err(invalid(self));
+        }
+        // Leading zeros aside, past six digits is past `U+10FFFF`.
+        let value = u32::from_str_radix(digits.trim_start_matches('0'), 16)
+            .ok()
+            .or(if digits.trim_start_matches('0').is_empty() {
+                Some(0)
+            } else {
+                None
+            });
+        let Some(value) = value.filter(|&value| value <= 0x10FFFF) else {
+            return Err(self.error(ErrorKind::Syntax, "Undefined Unicode code-point", start));
+        };
+        // A surrogate is no character of a name.
+        let Some(ch) = char::from_u32(value) else {
+            return Err(self.error(ErrorKind::Syntax, "Invalid or unexpected token", start));
+        };
+        self.pos += length;
+        Ok(ch)
     }
 
     fn number(&mut self, start: usize) -> Result<Token, Error> {

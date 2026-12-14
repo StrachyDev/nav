@@ -307,6 +307,17 @@ fn name_at(name: &Arc<str>, offset: usize) -> Expr {
     Expr::Name(Ident::new(Arc::clone(name), offset))
 }
 
+/// `function` named after the property key held in `held`, if any.
+fn named(function: Expr, held: Option<Arc<str>>, prefix: Option<&'static str>) -> Expr {
+    match held {
+        Some(held) => Expr::Intrinsic {
+            op: Intrinsic::NameFunction(prefix),
+            args: vec![function, name_at(&held, 0)],
+        },
+        None => function,
+    }
+}
+
 /// `name === undefined ? default : name`.
 fn or_default(name: &Arc<str>, default: Expr, offset: usize) -> Expr {
     Expr::Conditional {
@@ -499,6 +510,53 @@ fn iteration_text(expr: &Expr) -> Option<Arc<str>> {
     }))
 }
 
+/// A callee V8 prints in "... is not a function or its return value is not
+/// iterable": a name, `this`, properties of those, and calls of those.
+fn simple_callee(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) | Expr::This { .. } => true,
+        Expr::Member { object, key } => simple_member(object, key),
+        // Printed as their callee.
+        Expr::CallValue { callee, .. } => simple_callee(callee),
+        Expr::CallMethod { object, key, .. } => simple_member(object, key),
+        _ => false,
+    }
+}
+
+/// Whether V8 prints `object.key` as a callee.
+fn simple_member(object: &Expr, key: &Key) -> bool {
+    simple_callee(object)
+        && match key {
+            Key::Static(_) => true,
+            Key::Computed(key) => matches!(&**key, Expr::Literal(Value::String(_))),
+        }
+}
+
+/// The callee text of a call or a `new` whose result is
+/// iterated, when V8 prints it: `Some(None)` for a call it prints in a way
+/// the engine does not know; `None` for what is not a call.
+fn call_text(expr: &Expr) -> Option<Option<String>> {
+    match expr {
+        Expr::CallValue { callee, .. } | Expr::New { callee, .. } => {
+            Some(simple_callee(callee).then(|| printed_text(callee, true)))
+        }
+        Expr::CallMethod { object, key, .. } => {
+            Some(simple_member(object, key).then(|| printed_member(object, key, true)))
+        }
+        _ => None,
+    }
+}
+
+/// The text and kind of the error for iterating `expr` where V8 prints the
+/// source: `for...of` and spread in an array.
+fn iterated_text(expr: &Expr) -> (Arc<str>, IterKind) {
+    match call_text(expr) {
+        Some(Some(text)) => (Arc::from(text), IterKind::CallResult),
+        Some(None) => (Arc::from(""), IterKind::Unknown),
+        None => (Arc::from(printed_text(expr, true)), IterKind::Text),
+    }
+}
+
 /// A parameter as written: its pattern, its default, whether it is the
 /// rest one, and its tokens.
 struct Parameter {
@@ -544,7 +602,10 @@ fn spread_list(args: Vec<Expr>, kind: IterKind) -> Expr {
         .into_iter()
         .map(|arg| match arg {
             Expr::Spread(inner) => {
-                let text = Arc::from(callee_text(&inner));
+                let (text, kind) = match kind {
+                    IterKind::Text => iterated_text(&inner),
+                    kind => (Arc::from(callee_text(&inner)), kind),
+                };
                 Expr::Intrinsic {
                     op: Intrinsic::Iterate {
                         mode: IterMode::Copy,
@@ -616,9 +677,9 @@ fn flatten(stmt: Stmt) -> Vec<Stmt> {
     }
 }
 
-/// The text V8 uses for a callee in "... is not a function", so that the
-/// errors read the same.
-fn callee_text(expr: &Expr) -> String {
+/// The text V8 prints for an expression in its errors; without the `(...)`
+/// of calls in those of iterations.
+fn printed_text(expr: &Expr, iterator: bool) -> String {
     match expr {
         Expr::Name(ident) => ident.name.to_string(),
         Expr::This { .. } => "this".to_owned(),
@@ -628,10 +689,15 @@ fn callee_text(expr: &Expr) -> String {
             op: Intrinsic::RegExp { pattern, flags },
             ..
         } => format!("/{pattern}/{}", flags.text()),
-        Expr::Member { object, key } => member_text(object, key),
-        Expr::CallValue { callee, .. } => format!("{}(...)", callee_text(callee)),
-        Expr::CallMethod { object, key, .. } => format!("{}(...)", member_text(object, key)),
-        Expr::OptionalChain(inner) => callee_text(inner),
+        Expr::Member { object, key } => printed_member(object, key, iterator),
+        // V8 leaves `(...)` out of the errors of iterations.
+        Expr::CallValue { callee, .. } if iterator => printed_text(callee, iterator),
+        Expr::CallMethod { object, key, .. } if iterator => printed_member(object, key, iterator),
+        Expr::CallValue { callee, .. } => format!("{}(...)", printed_text(callee, iterator)),
+        Expr::CallMethod { object, key, .. } => {
+            format!("{}(...)", printed_member(object, key, iterator))
+        }
+        Expr::OptionalChain(inner) => printed_text(inner, iterator),
         Expr::Binary { op, left, right } => {
             let op = match op {
                 BinaryOp::Arith(op) => op.symbol(),
@@ -646,7 +712,11 @@ fn callee_text(expr: &Expr) -> String {
                 BinaryOp::In => "in",
                 BinaryOp::InstanceOf => "instanceof",
             };
-            format!("({} {op} {})", callee_text(left), callee_text(right))
+            format!(
+                "({} {op} {})",
+                printed_text(left, iterator),
+                printed_text(right, iterator)
+            )
         }
         Expr::Logical { op, left, right } => {
             let op = match op {
@@ -654,14 +724,18 @@ fn callee_text(expr: &Expr) -> String {
                 LogicalOp::Or => "||",
                 LogicalOp::Nullish => "??",
             };
-            format!("({} {op} {})", callee_text(left), callee_text(right))
+            format!(
+                "({} {op} {})",
+                printed_text(left, iterator),
+                printed_text(right, iterator)
+            )
         }
         // V8 folds a negated number literal into a literal.
         Expr::Unary {
             op: UnaryOp::Minus,
             operand,
         } if matches!(**operand, Expr::Literal(Value::Number(_))) => {
-            format!("-{}", callee_text(operand))
+            format!("-{}", printed_text(operand, iterator))
         }
         Expr::Unary { op, operand } => {
             let op = match op {
@@ -672,11 +746,14 @@ fn callee_text(expr: &Expr) -> String {
                 UnaryOp::Void => "void ",
                 UnaryOp::ToString => "",
             };
-            format!("({op}{})", callee_text(operand))
+            format!("({op}{})", printed_text(operand, iterator))
         }
         Expr::Assign { target, .. } => target.name.to_string(),
         Expr::Array(elements) => {
-            let elements: Vec<String> = elements.iter().map(callee_text).collect();
+            let elements: Vec<String> = elements
+                .iter()
+                .map(|element| printed_text(element, iterator))
+                .collect();
             format!("[{}]", elements.join(","))
         }
         Expr::Object(properties) if properties.is_empty() => "{}".to_owned(),
@@ -684,25 +761,31 @@ fn callee_text(expr: &Expr) -> String {
     }
 }
 
-fn member_text(object: &Expr, key: &Key) -> String {
+fn printed_member(object: &Expr, key: &Key, iterator: bool) -> String {
     // `a?.b` keeps its `?.` in V8's text.
     let (object, dot) = match object {
-        Expr::Optional(inner) => (callee_text(inner), "?."),
-        other => (callee_text(other), "."),
+        Expr::Optional(inner) => (printed_text(inner, iterator), "?."),
+        other => (printed_text(other, iterator), "."),
     };
     if dot == "?." {
         return match key {
             Key::Static(name) => format!("{object}?.{name}"),
-            Key::Computed(key) => format!("{object}?.[{}]", callee_text(key)),
+            Key::Computed(key) => format!("{object}?.[{}]", printed_text(key, iterator)),
         };
     }
     match key {
         Key::Static(name) => format!("{object}.{name}"),
         Key::Computed(key) => match &**key {
             Expr::Literal(Value::String(name)) => format!("{object}.{name}"),
-            key => format!("{object}[{}]", callee_text(key)),
+            key => format!("{object}[{}]", printed_text(key, iterator)),
         },
     }
+}
+
+/// The text V8 uses for a callee in "... is not a function", so that the
+/// errors read the same.
+fn callee_text(expr: &Expr) -> String {
+    printed_text(expr, false)
 }
 
 fn new_function(
@@ -2507,8 +2590,25 @@ impl Parser<'_> {
                 if !self.eat_punct("=") {
                     return Err(self.syntax("Missing initializer in destructuring declaration"));
                 }
+                let parenthesized = self.is_punct("(");
                 let value = self.assignment()?;
-                let source = Source::of(&value);
+                let mut source = Source::of(&value);
+                // V8 prints a call to a name, and a `new` of one; it shows
+                // the value a method returned, or a parenthesized call.
+                match &value {
+                    _ if parenthesized && call_text(&value).is_some() => {
+                        source.iterate = IterKind::Unknown;
+                    }
+                    Expr::CallValue { callee, .. } | Expr::New { callee, .. }
+                        if matches!(&**callee, Expr::Name(_)) =>
+                    {
+                        source.text = Some(Arc::from(callee_text(callee)));
+                        source.iterate = IterKind::CallResult;
+                    }
+                    Expr::CallMethod { .. } | Expr::OptionalChain(_) => {}
+                    _ if call_text(&value).is_some() => source.iterate = IterKind::Unknown,
+                    _ => {}
+                }
                 let mut steps = Vec::new();
                 self.destructure(pattern, value, &source, offset, &mut steps)?;
                 out.extend(self.bind_statements(steps, binding));
@@ -2590,13 +2690,13 @@ impl Parser<'_> {
         let mut init = Vec::new();
         let mut holder = None;
         if of {
-            let text = Arc::from(callee_text(&source));
+            let (text, kind) = iterated_text(&source);
             init.push(declare(
                 &list,
                 Expr::Intrinsic {
                     op: Intrinsic::Iterate {
                         mode: IterMode::Take,
-                        kind: IterKind::Text,
+                        kind,
                         count: EVERY,
                         text,
                     },
@@ -2698,14 +2798,11 @@ impl Parser<'_> {
         labels: Vec<Arc<str>>,
     ) -> Result<Stmt, Error> {
         let iterator = self.temp();
-        let text = Arc::from(callee_text(&source));
+        let (text, kind) = iterated_text(&source);
         let start = Stmt::Var(vec![(
             Ident::new(Arc::clone(&iterator), 0),
             Some(Expr::Intrinsic {
-                op: Intrinsic::Iterator {
-                    kind: IterKind::Text,
-                    text,
-                },
+                op: Intrinsic::Iterator { kind, text },
                 args: vec![source],
             }),
         )]);
@@ -4540,21 +4637,17 @@ impl Parser<'_> {
             }
             let (key, identifier) = self.property_name()?;
             if let Some(kind) = accessor {
-                let Key::Static(name) = &key else {
-                    return Err(
-                        self.unsupported("accessors with computed keys are not supported yet")
-                    );
-                };
                 let prefix = if kind == PropKind::Getter {
                     "get"
                 } else {
                     "set"
                 };
-                let func = self.function_rest(
-                    Arc::from(format!("{prefix} {name}")),
-                    FunctionKind::Method,
-                    offset,
-                )?;
+                let (key, held) = self.held_key(key);
+                let name = match &key {
+                    Key::Static(name) => Arc::from(format!("{prefix} {name}")),
+                    Key::Computed(_) => Arc::from(""),
+                };
+                let func = self.function_rest(name, FunctionKind::Method, offset)?;
                 let params = self.functions[func]
                     .as_ref()
                     .map_or(0, |function| function.params);
@@ -4575,7 +4668,7 @@ impl Parser<'_> {
                 properties.push(PropDef {
                     key,
                     kind,
-                    value: Expr::Function(func),
+                    value: named(Expr::Function(func), held, Some(prefix)),
                 });
             } else if self.eat_punct(":") {
                 let value = self.assignment()?;
@@ -4597,27 +4690,36 @@ impl Parser<'_> {
                         }
                     }
                     // The name a computed key gives is only known at run time.
-                    Key::Computed(_) if self.is_anonymous_function(&value) => {
+                    Key::Computed(_) if self.is_anonymous_function(&value) => {}
+                    Key::Computed(_) if matches!(&value, Expr::Class(class) if class.name.is_none()) =>
+                    {
                         return Err(self.error_at(
                             ErrorKind::Unsupported,
-                            "an anonymous function under a computed key is not supported yet",
+                            "an anonymous class under a computed key is not supported yet",
                             offset,
                         ));
                     }
                     Key::Computed(_) => {}
                 }
+                let (key, value) =
+                    if matches!(key, Key::Computed(_)) && self.is_anonymous_function(&value) {
+                        let (key, held) = self.held_key(key);
+                        (key, named(value, held, None))
+                    } else {
+                        (key, value)
+                    };
                 properties.push(PropDef { key, kind, value });
             } else if self.is_punct("(") {
-                let Key::Static(name) = &key else {
-                    return Err(
-                        self.unsupported("methods with computed keys are not supported yet")
-                    );
+                let (key, held) = self.held_key(key);
+                let name = match &key {
+                    Key::Static(name) => Arc::clone(name),
+                    Key::Computed(_) => Arc::from(""),
                 };
-                let func = self.function_rest(Arc::clone(name), FunctionKind::Method, offset)?;
+                let func = self.function_rest(name, FunctionKind::Method, offset)?;
                 properties.push(PropDef {
                     key,
                     kind: PropKind::Data,
-                    value: Expr::Function(func),
+                    value: named(Expr::Function(func), held, None),
                 });
             } else if let (PropertyNameKind::Identifier, Key::Static(name)) = (identifier, &key) {
                 if RESERVED.contains(&&**name) {
@@ -4686,6 +4788,26 @@ impl Parser<'_> {
                 )));
             }
         })
+    }
+
+    /// A computed key whose property key a function's name needs: the key
+    /// becomes `ToPropertyKey`, kept in a temporary the name reads.
+    fn held_key(&mut self, key: Key) -> (Key, Option<Arc<str>>) {
+        match key {
+            Key::Computed(expr) => {
+                let temp = self.temp();
+                let key = Expr::Assign {
+                    target: Ident::new(Arc::clone(&temp), 0),
+                    op: None,
+                    value: Box::new(Expr::Intrinsic {
+                        op: Intrinsic::PropertyKey,
+                        args: vec![*expr],
+                    }),
+                };
+                (Key::Computed(Box::new(key)), Some(temp))
+            }
+            key => (key, None),
+        }
     }
 
     fn is_anonymous_function(&self, value: &Expr) -> bool {

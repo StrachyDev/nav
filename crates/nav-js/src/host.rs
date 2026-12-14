@@ -289,6 +289,19 @@ thread_local! {
     static RELEASED: RefCell<Vec<HostObject>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether `object` is the prototype of a host class: the browser gives
+/// those properties under well-known symbols (`Symbol.toStringTag`,
+/// `Symbol.unscopables`...) the engine does not provide yet.
+pub(crate) fn is_prototype(object: &ObjectRef) -> bool {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .prototypes
+            .iter()
+            .any(|prototype| prototype.ptr_eq(object))
+    })
+}
+
 /// A wrapper is being freed, with its internal state `elements`: a
 /// transient object is noted for [`flush_released`]. Called while the heap
 /// frees, so it only takes note.

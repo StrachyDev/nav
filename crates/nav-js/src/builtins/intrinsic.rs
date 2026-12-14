@@ -88,6 +88,29 @@ pub(crate) fn run(
             let keys = keys.into_iter().map(JsValue::String).collect();
             Ok(JsValue::Object(heap::new_array(keys)?))
         }
+        Intrinsic::PropertyKey => Ok(match super::convert::property_key(invoke, &first)? {
+            PropertyKey::Index(index) => JsValue::String(Arc::from(index.to_string())),
+            PropertyKey::Name(name) => JsValue::String(name),
+            PropertyKey::Symbol(symbol) => JsValue::Symbol(symbol),
+        }),
+        Intrinsic::NameFunction(prefix) => {
+            let key = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+            let name = match &key {
+                JsValue::Symbol(symbol) => match symbol.description() {
+                    Some(text) => format!("[{text}]"),
+                    None => String::new(),
+                },
+                other => value::to_js_string(other)?.to_string(),
+            };
+            let name = match prefix {
+                Some(prefix) => format!("{prefix} {name}"),
+                None => name,
+            };
+            if let JsValue::Function(function) = &first {
+                heap::rename_function(function, Arc::from(name));
+            }
+            Ok(first)
+        }
         Intrinsic::ForInHas => {
             let key = args.get(1).cloned().unwrap_or(JsValue::Undefined);
             Ok(JsValue::Boolean(match &first {
@@ -208,6 +231,13 @@ fn iterate(
 fn not_iterable(value: &JsValue, kind: IterKind, text: &str) -> Error {
     match kind {
         IterKind::Text => type_error(format!("{text} is not iterable")),
+        IterKind::CallResult => type_error(format!(
+            "{text} is not a function or its return value is not iterable"
+        )),
+        IterKind::Unknown => Error::new(
+            ErrorKind::Unsupported,
+            "the error for iterating this value is not supported yet",
+        ),
         IterKind::Call => match value {
             JsValue::Undefined | JsValue::Null => type_error(format!(
                 "{text} is not iterable (cannot read property {})",
@@ -230,6 +260,8 @@ fn not_iterable(value: &JsValue, kind: IterKind, text: &str) -> Error {
                 }
                 JsValue::Object(_) => "object".to_owned(),
                 JsValue::Function(_) => "function".to_owned(),
+                // V8 shows only the type of a symbol.
+                JsValue::Symbol(_) => "symbol".to_owned(),
                 other => format!(
                     "{} {}",
                     value::type_of(other),

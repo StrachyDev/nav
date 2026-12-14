@@ -299,6 +299,17 @@ fn the_window_is_the_global_object() {
         );
         assert_eq!(run("'Proxy' in window").0, "true");
         assert_eq!(run("typeof window.Symbol").0, "\"function\"");
+        // What the browser keeps under well-known symbols is refused.
+        for script in [
+            "document.body[Symbol.toStringTag]",
+            "window[Symbol.toStringTag]",
+            "document[Symbol.unscopables]",
+            "Symbol.toStringTag in document",
+            "Object.getOwnPropertySymbols(Object.getPrototypeOf(document.body))",
+        ] {
+            assert!(run(script).0.starts_with("!! "), "{script} refused");
+        }
+        assert_eq!(run("document.body[Symbol('x')]").0, "undefined");
         page.close().expect("the page closes");
     }
 }

@@ -11,6 +11,10 @@
 const util = require("util");
 const vm = require("vm");
 const cases = [
+  // Unicode escapes in names.
+  "var \\u0061b = 1; ab", "var a\\u{62} = 2; ab", "var \\u0030a", "({\\u0069d: 1}).id", "var o = {}; o.\\u0069d = 2; o.id", "var \\u{1F600}", "var \\u00", "var x\\u",
+  "var a\\x41", "let \\u{0}", "let \\u{110000} = 1", "let \\u{61}\\u{62}\\u0063 = 3; abc", "let é\\u00e9 = 4; éé", "let a\\u200c = 5; a‌", "const \\u0024 = 6; $", "let _\\u005f = 7; __",
+  "var a; \\u0061 = 8; a", "let \\u{0000000000062} = 10; b", "let x = 1; x\\u0020", "let \\uD83D = 1", "typeof \\u0075ndefined", "let \\u{00000061} = 9; a",
   // Equality.
   "1 == '1'", "null == undefined", "null == 0", "undefined == 0", "[] == false", "[1] == 1", "[1, 2] == '1,2'", "({}) == '[object Object]'",
   "NaN == NaN", "'' == 0", "'0' == false", "true == 1", "true == '1'", "'1' != 1", "null != false", "let o = {}; o == o", "let o = {}; o == {}",

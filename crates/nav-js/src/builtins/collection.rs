@@ -588,6 +588,8 @@ pub(crate) fn not_iterable(value: &JsValue) -> Error {
         }
         JsValue::Object(_) => "object".to_owned(),
         JsValue::Function(_) => "function".to_owned(),
+        // V8 shows only the type of a symbol.
+        JsValue::Symbol(_) => "symbol".to_owned(),
         other => match value::to_js_string(other) {
             Ok(text) => format!("{} {text}", value::type_of(other)),
             Err(error) => return error,

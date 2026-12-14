@@ -63,10 +63,17 @@ fn define_properties(cx: &mut Args<'_>) -> Result<JsValue, Error> {
         return Err(type_error("Object.defineProperties called on non-object"));
     };
     let properties = cx.arg(1);
-    let keys = own_keys(&properties)?;
+    let symbols = match properties.as_object() {
+        Some(object) => heap::own_symbols(object, true),
+        None => Vec::new(),
+    };
+    let keys: Vec<PropertyKey> = own_keys(&properties)?
+        .into_iter()
+        .map(PropertyKey::from_name)
+        .chain(symbols.into_iter().map(PropertyKey::Symbol))
+        .collect();
     let mut definitions = Vec::with_capacity(keys.len());
     for key in keys {
-        let key = PropertyKey::from_name(key);
         let descriptor = cx.get(&properties, &key)?;
         definitions.push((key, to_definition(cx, &descriptor)?));
     }

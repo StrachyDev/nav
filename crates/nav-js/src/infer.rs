@@ -130,6 +130,8 @@ pub(crate) fn intrinsic_result(op: &Intrinsic) -> TypeSet {
         | Intrinsic::ForInKeys
         | Intrinsic::Spread(_) => TypeSet::OBJECT,
         Intrinsic::ForInHas | Intrinsic::IterNext => TypeSet::BOOLEAN,
+        Intrinsic::PropertyKey => TypeSet::STRING.union(TypeSet::SYMBOL),
+        Intrinsic::NameFunction(_) => TypeSet::FUNCTION,
         Intrinsic::Iterator { .. } | Intrinsic::RegExp { .. } => TypeSet::OBJECT,
         Intrinsic::RealmGet(_) | Intrinsic::RealmSet { .. } => TypeSet::ANY,
         Intrinsic::RealmTypeof(_) => TypeSet::STRING,

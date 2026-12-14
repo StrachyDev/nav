@@ -1166,7 +1166,8 @@ fn not_iterable(value: &JsValue) -> Result<Error, Error> {
         JsValue::Boolean(boolean) => format!("boolean {boolean}"),
         JsValue::Number(number) => format!("number {}", number_to_string(*number)),
         JsValue::Function(_) => "function".to_owned(),
-        JsValue::Symbol(symbol) => format!("symbol {}", symbol.descriptive()),
+        // V8 shows only the type of a symbol.
+        JsValue::Symbol(_) => "symbol".to_owned(),
         JsValue::String(_) => return Err(internal("a string is iterable")),
         // A function in V8, a namespace here.
         JsValue::Object(object)

@@ -89,6 +89,7 @@ impl TypeSet {
     pub(crate) const STRING: Self = Self(1 << 4);
     pub(crate) const OBJECT: Self = Self(1 << 5);
     pub(crate) const FUNCTION: Self = Self(1 << 6);
+    pub(crate) const SYMBOL: Self = Self(1 << 7);
     pub(crate) const ANY: Self = Self(0b1111_1111);
 
     pub(crate) fn of(kind: Kind) -> Self {

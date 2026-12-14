@@ -535,6 +535,12 @@ pub(crate) enum IterKind {
     /// An array pattern under a property of an object pattern: the text of
     /// the outermost value.
     Property,
+    /// What a call returned: the text of the callee, as in "f is not a
+    /// function or its return value is not iterable".
+    CallResult,
+    /// A value whose error V8 words in a way the engine does not know:
+    /// refused when it is not iterable.
+    Unknown,
 }
 
 /// How [`Intrinsic::Iterate`] hands over what an iterable gives.
@@ -596,6 +602,12 @@ pub(crate) enum Intrinsic {
     ForInKeys,
     /// Whether a key `for...in` is about to visit is still there.
     ForInHas,
+    /// `ToPropertyKey` of the operand: a string or a symbol.
+    PropertyKey,
+    /// Names the function of the first operand after the property key of
+    /// the second, as a computed key does (`[desc]` for a symbol), with
+    /// `get ` or `set ` before it for an accessor; gives the function.
+    NameFunction(Option<&'static str>),
     /// An array of the operands, the marked ones being arrays whose
     /// elements are spread.
     Spread(Box<[bool]>),

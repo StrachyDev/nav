@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6f) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements, branchement dans le moteur et le visualiseur sur option (fonctionnalité `scripts`), objet global (`window`) ; reste : `arguments`, `Symbol`, constructeurs (`new Event`, `Image`), collections, styles, `fetch`, mesures de mise en page, invalidation fine dans le moteur (M5) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6f) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements, branchement dans le moteur et le visualiseur sur option (fonctionnalité `scripts`), objet global (`window`), `arguments`, symboles (M6aa) ; reste : protocole `Symbol.iterator`, constructeurs (`new Event`, `Image`), collections, styles, `fetch`, mesures de mise en page, invalidation fine dans le moteur (M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2393,6 +2393,62 @@ tableau qui rappellent du code sur un `arguments`.
 Vérification : 37 cas calculés par Node.js (`tests/data/gen-arguments.js`)
 dans les trois exécutions, et les refus du lien aux paramètres.
 
+### M6aa — symboles (étape 4, reprise pour YouTube)
+
+(M6y et M6z sont réservées aux travaux en cours sur `Date` et la vitesse.)
+
+Un nouveau type primitif, `symbol` : `Symbol()`, `Symbol.for`,
+`Symbol.keyFor`, `description`, `Symbol.prototype.toString` et `valueOf`,
+`[object Symbol]`, et les quinze symboles bien connus de V8
+(`Symbol.iterator`, `toPrimitive`, `toStringTag`, `dispose`...).
+Les conversions lèvent les erreurs de V8 (« Cannot convert a Symbol value
+to a number » / « to a string ») ; seul `String(s)` donne `Symbol(desc)`.
+Le code natif ne compile aucun symbole.
+
+Clés symboles : une propriété est rangée sous un nom ou sous un symbole
+(`heap::Key`) ; les symboles viennent après les noms dans l'ordre des clés,
+comme dans la norme. `Object.keys`, `for…in`, `JSON` et
+`getOwnPropertyNames` les sautent ; `Object.assign`, l'étalement `{...o}`,
+le reste d'un motif et `Object.defineProperties` les copient ;
+`Object.getOwnPropertySymbols` les liste ; `console.log` les montre comme
+Node.js 24 (`{ a: 1, Symbol(k): 2 }`, description échappée).
+
+Les objets intégrés ont sous les symboles bien connus ce qu'ils ont dans
+V8, pour ce que le moteur fournit : `[Symbol.iterator]` des tableaux (la
+même fonction que `values`), des chaînes, de `Map` (`entries`), de `Set`
+(`values`), de `%IteratorPrototype%` (rend `this`) et d'`arguments` ;
+`[Symbol.toStringTag]` de `Math`, `JSON`, `Map`, `Set`, `Promise`, `Symbol`
+et des itérateurs. Une table dit quels symboles V8 met sur chaque objet
+intégré : ailleurs, la lecture donne `undefined` comme dans V8.
+
+Les clés calculées des méthodes et des accesseurs des littéraux nomment la
+fonction à l'exécution (`[desc]` pour un symbole, `get k`), comme une
+fonction anonyme rangée sous une clé calculée.
+
+Refusé, faute de lecteur : définir une propriété sous un symbole bien connu
+(le moteur l'ignorerait encore : `Symbol.iterator` d'un objet du script
+attend le protocole d'itération), lire les propriétés intégrées non fournies
+(`Array.prototype[Symbol.unscopables]`, `Symbol.prototype[Symbol.toPrimitive]`,
+`Function.prototype[Symbol.hasInstance]`, `Symbol.species`, les méthodes
+`Symbol.match`... des expressions régulières, tout symbole bien connu des
+prototypes du DOM), lister les symboles d'un objet intégré qui en a, les
+objets enveloppes `Object(s)`, les clés calculées des membres de classe et
+une classe anonyme sous une clé calculée. Un symbole de l'utilisateur,
+absent de tous les objets intégrés, s'y lit `undefined`.
+
+Noms écrits avec des échappements Unicode (`\u0061`, `\u{61}`), avec les
+erreurs de V8 ; un mot-clé ainsi écrit est refusé (son sens dépend de la
+place).
+
+Corrigé en chemin : les messages de V8 pour l'itération du résultat d'un
+appel (« f is not a function or its return value is not iterable », sans le
+`(...)` des appels), les cas que V8 écrit autrement étant refusés ; `%j` de
+`console.log` (du JSON, plus l'inspection ; refusé pour un objet), `%d`
+d'un symbole ; `\x0B` et les contrôles C1 échappés comme `util.inspect`.
+
+Vérification : 223 cas calculés par Node.js (`tests/data/gen-symbols.js`)
+dans les trois exécutions, et la liste des refus (`tests/symbols.rs`).
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2452,7 +2508,8 @@ dans les trois exécutions, et les refus du lien aux paramètres.
 | 2026-12-12 | `a5de4b2` | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
 | 2026-12-14 | `405e36d` | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
 | 2026-12-14 | `646eff0` | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
-| 2026-12-14 | — | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
+| 2026-12-14 | `1ca2b4e` | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
+| 2026-12-14 | `d8275ef`, suivant | M6aa | Symboles : valeurs, clés, `Symbol`, `[Symbol.iterator]` intégrés, noms calculés, échappements dans les noms, messages d'itération de V8 | 223 cas identiques à Node.js ; interprète de référence 3 à 8 % plus lent sur les bancs numériques, IR typé 0 à 5 %, natif inchangé (versions alternées) |
 
 ## 8. Questions ouvertes
 

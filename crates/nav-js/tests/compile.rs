@@ -234,9 +234,9 @@ fn programs_match_javascript() {
 fn outside_the_subset_is_unsupported() {
     let cases = [
         "let a = [1, , 2];",
-        "let o = {[1]() {}};",
-        "let o = {get [1]() { return 1; }};",
-        "let o = {[1]: () => 1};",
+        "class A { [1]() {} }",
+        "let o = {[1]: class {}};",
+        "var \\u0076ar = 1;",
         "let t = (x) => x; t`a`;",
         "new WeakMap();",
         "new.target;",

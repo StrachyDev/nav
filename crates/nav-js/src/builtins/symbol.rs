@@ -16,7 +16,9 @@ use crate::{Error, ErrorKind};
 /// The well-known symbols, properties of `Symbol`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WellKnown {
+    AsyncDispose,
     AsyncIterator,
+    Dispose,
     HasInstance,
     IsConcatSpreadable,
     Iterator,
@@ -32,8 +34,10 @@ pub(crate) enum WellKnown {
 }
 
 impl WellKnown {
-    const ALL: [WellKnown; 13] = [
+    const ALL: [WellKnown; 15] = [
+        Self::AsyncDispose,
         Self::AsyncIterator,
+        Self::Dispose,
         Self::HasInstance,
         Self::IsConcatSpreadable,
         Self::Iterator,
@@ -51,7 +55,9 @@ impl WellKnown {
     /// The name of its property on `Symbol`.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::AsyncDispose => "asyncDispose",
             Self::AsyncIterator => "asyncIterator",
+            Self::Dispose => "dispose",
             Self::HasInstance => "hasInstance",
             Self::IsConcatSpreadable => "isConcatSpreadable",
             Self::Iterator => "iterator",
@@ -90,6 +96,28 @@ pub(crate) fn well_known(which: WellKnown) -> Symbol {
         .position(|other| *other == which)
         .unwrap_or(0);
     WELL_KNOWN.with(|symbols| symbols[index].clone())
+}
+
+/// Which well-known symbol `symbol` is, if one.
+pub(crate) fn which(symbol: &Symbol) -> Option<WellKnown> {
+    WELL_KNOWN.with(|symbols| {
+        symbols
+            .iter()
+            .position(|other| other == symbol)
+            .map(|index| WellKnown::ALL[index])
+    })
+}
+
+/// The refusal of a property a built-in object has under a well-known
+/// symbol, which the engine does not provide yet.
+pub(crate) fn unprovided(symbol: &Symbol) -> Error {
+    Error::new(
+        ErrorKind::Unsupported,
+        format!(
+            "the built-in property `[{}]` is not supported yet",
+            symbol.description().map_or("", |text| &**text)
+        ),
+    )
 }
 
 /// Whether `symbol` is one of the well-known symbols.

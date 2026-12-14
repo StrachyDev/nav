@@ -1074,12 +1074,12 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
             PropertyKey::Name(name) => &**name == "length",
             PropertyKey::Symbol(_) => false,
         },
-        Class::Function | Class::Namespace(_) if matches!(name, Key::Symbol(_)) => {
-            if let Key::Symbol(symbol) = &name {
-                builtin_symbol_own(inner.class, inner.callable.as_ref(), symbol)?;
+        Class::Function | Class::Namespace(_) if matches!(name, Key::Symbol(_)) => match &name {
+            Key::Symbol(symbol) => {
+                builtin_symbol_own(inner.class, inner.callable.as_ref(), symbol)?.is_some()
             }
-            false
-        }
+            Key::Name(_) => false,
+        },
         Class::Function => match name.as_name().map_or("", |name| &**name) {
             "length" | "name" => true,
             "prototype" => {
@@ -1109,7 +1109,16 @@ pub(crate) fn has_own(object: &ObjectRef, key: &PropertyKey) -> Result<bool, Err
                 false
             }
         }
-        Class::Object | Class::Error | Class::Internal(_) | Class::Cell => false,
+        Class::Object | Class::Error | Class::Internal(_) | Class::Cell => match &name {
+            Key::Symbol(symbol) if crate::host::is_prototype(object) => {
+                refuse_well_known(symbol)?;
+                false
+            }
+            Key::Symbol(symbol) => {
+                builtin_symbol_own(inner.class, inner.callable.as_ref(), symbol)?.is_some()
+            }
+            Key::Name(_) => false,
+        },
     })
 }
 
@@ -1143,8 +1152,7 @@ pub(crate) fn has_in(key: &JsValue, object: &JsValue) -> Result<bool, Error> {
         return Ok(true);
     }
     if let PropertyKey::Symbol(symbol) = &key {
-        builtin_symbol_inherited(target.class(), symbol)?;
-        return Ok(false);
+        return Ok(builtin_symbol_inherited(target.class(), symbol)?.is_some());
     }
     let lists: &[&[&str]] = match target.class() {
         Class::Array => &[ARRAY_INHERITED, OBJECT_INHERITED],
@@ -1213,7 +1221,15 @@ pub(crate) fn delete_property(
                 });
             }
             if let Key::Symbol(symbol) = &name {
-                builtin_symbol_own(class, object.0.borrow().callable.as_ref(), symbol)?;
+                let callable = object.0.borrow().callable.clone();
+                if builtin_symbol_own(class, callable.as_ref(), symbol)?.is_some() {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        format!("deleting the built-in `[{}]` is not supported", {
+                            symbol.description().map_or("", |text| &**text)
+                        }),
+                    ));
+                }
             }
             let text = name.as_name().map_or("", |name| &**name);
             match class {
@@ -1927,6 +1943,20 @@ pub(crate) fn function_name(callable: Option<&Callable>) -> Arc<str> {
     }
 }
 
+/// Gives a new function of the script the name a computed key gives it.
+pub(crate) fn rename_function(function: &ObjectRef, name: Arc<str>) {
+    let mut inner = function.0.borrow_mut();
+    if let Some(Callable::Script { meta, .. }) = &mut inner.callable {
+        *meta = Arc::new(FunctionMeta {
+            name,
+            length: meta.length,
+            source: Arc::clone(&meta.source),
+            kind: meta.kind,
+            is_async: meta.is_async,
+        });
+    }
+}
+
 /// What `bind` needs of its target: the `length` of the new function and
 /// its name, as a number of `bound ` prefixes over a base name.
 pub(crate) fn bind_signature(function: &ObjectRef, bound: usize) -> (u32, u32, Arc<str>) {
@@ -2249,48 +2279,56 @@ fn unprovided(name: &str) -> Error {
 /// properties built-in objects have under them yet.
 fn refuse_well_known(symbol: &Symbol) -> Result<(), Error> {
     if builtins::symbol::is_well_known(symbol) {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "the built-in property `[{}]` is not supported yet",
-                symbol.description().map_or("", |text| &**text)
-            ),
-        ));
+        return Err(builtins::symbol::unprovided(symbol));
     }
     Ok(())
 }
 
-/// Refuses the own property `symbol` of a built-in object that may have
-/// one under it; a user's symbol is on none of them.
+/// The own property `symbol` of a built-in object: the engine's member, or
+/// nothing; refused where V8 has one the engine does not provide. A user's
+/// symbol is on none of them.
 fn builtin_symbol_own(
     class: Class,
     callable: Option<&Callable>,
     symbol: &Symbol,
-) -> Result<(), Error> {
+) -> Result<Option<Member>, Error> {
+    use builtins::symbol::WellKnown;
     match (class, callable) {
-        (Class::Namespace(global), _) if !builtins::has_no_symbols(global) => {
-            refuse_well_known(symbol)
+        (Class::Namespace(global), _) => builtins::namespace_symbol(global, symbol),
+        // `Symbol.species`, a getter of these constructors.
+        (Class::Function, Some(Callable::Builtin(builtin)))
+            if builtins::symbol::which(symbol) == Some(WellKnown::Species)
+                && matches!(
+                    builtin,
+                    Builtin::ArrayConstructor
+                        | Builtin::MapConstructor
+                        | Builtin::SetConstructor
+                        | Builtin::PromiseConstructor
+                        | Builtin::RegExpConstructor
+                ) =>
+        {
+            Err(builtins::symbol::unprovided(symbol))
         }
-        (Class::Function, Some(Callable::Builtin(_))) => refuse_well_known(symbol),
-        _ => Ok(()),
+        // `arguments[Symbol.iterator]`, the `values` of arrays.
+        (Class::Internal(Internal::Arguments), _)
+            if builtins::symbol::which(symbol) == Some(WellKnown::Iterator) =>
+        {
+            Ok(Some(Member::Function(Builtin::ArrayValues)))
+        }
+        _ => Ok(None),
     }
 }
 
-/// Refuses the property `symbol` inherited from the built-in prototype of
-/// `class` when that prototype may have one under it.
-fn builtin_symbol_inherited(class: Class, symbol: &Symbol) -> Result<(), Error> {
+/// The property `symbol` of the built-in prototype a chain ends at, for an
+/// object of `class` that has no prototype of its own.
+fn builtin_symbol_inherited(class: Class, symbol: &Symbol) -> Result<Option<Member>, Error> {
     match class {
-        // `Object.prototype` and the prototypes of errors have none.
-        Class::Object | Class::Error | Class::Cell => Ok(()),
-        // `Function.prototype[Symbol.hasInstance]`.
-        Class::Function => {
-            if builtins::symbol::well_known(builtins::symbol::WellKnown::HasInstance) == *symbol {
-                refuse_well_known(symbol)
-            } else {
-                Ok(())
-            }
+        Class::Array => builtins::namespace_symbol(Global::ArrayPrototype, symbol),
+        Class::Function => builtins::namespace_symbol(Global::FunctionPrototype, symbol),
+        // `Object.prototype` has none.
+        Class::Object | Class::Error | Class::Cell | Class::Namespace(_) | Class::Internal(_) => {
+            Ok(None)
         }
-        Class::Array | Class::Namespace(_) | Class::Internal(_) => refuse_well_known(symbol),
     }
 }
 
@@ -2329,10 +2367,11 @@ pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Err
             PropertyKey::Name(name) if &**name == "description" => {
                 Ok(Found::Getter(builtin_function(Builtin::SymbolDescription)?))
             }
-            // `Symbol.prototype[Symbol.toPrimitive]` and its tag.
             PropertyKey::Symbol(symbol) => {
-                refuse_well_known(symbol)?;
-                Ok(Found::Value(JsValue::Undefined))
+                match builtins::namespace_symbol(Global::SymbolPrototype, symbol)? {
+                    Some(member) => member_value(member),
+                    None => Ok(Found::Value(JsValue::Undefined)),
+                }
             }
             _ => inherited_property(
                 key,
@@ -2411,6 +2450,15 @@ fn own_lookup(
             inner.class,
             Class::Object | Class::Error | Class::Internal(_) | Class::Array | Class::Cell
         ) {
+            if let PropertyKey::Symbol(symbol) = key {
+                if crate::host::is_prototype(object) {
+                    refuse_well_known(symbol)?;
+                }
+                if let Some(member) = builtin_symbol_own(inner.class, None, symbol)? {
+                    drop(inner);
+                    return member_value(member).map(Some);
+                }
+            }
             return Ok(None);
         }
         (inner.class, inner.callable.clone())
@@ -2418,8 +2466,10 @@ fn own_lookup(
     let name = match name.get_or_insert_with(|| key.name()) {
         Key::Name(name) => &**name,
         Key::Symbol(symbol) => {
-            builtin_symbol_own(class, callable.as_ref(), symbol)?;
-            return Ok(None);
+            return match builtin_symbol_own(class, callable.as_ref(), symbol)? {
+                Some(member) => member_value(member).map(Some),
+                None => Ok(None),
+            };
         }
     };
     match class {
@@ -2530,8 +2580,16 @@ fn builtin_inherited(
         return prototype_of(&JsValue::Object(receiver.clone()));
     }
     if let PropertyKey::Symbol(symbol) = key {
-        builtin_symbol_inherited(last.class(), symbol)?;
-        return Ok(JsValue::Undefined);
+        return match builtin_symbol_inherited(last.class(), symbol)? {
+            Some(member) => match member_value(member)? {
+                Found::Value(value) => Ok(value),
+                Found::Getter(_) => Err(Error::new(
+                    ErrorKind::Internal,
+                    "a built-in getter under a symbol",
+                )),
+            },
+            None => Ok(JsValue::Undefined),
+        };
     }
     match last.class() {
         Class::Array => inherited_property(
@@ -2604,10 +2662,11 @@ fn inherited_property(
 
 fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
     match key {
-        // `String.prototype[Symbol.iterator]`.
         PropertyKey::Symbol(symbol) => {
-            refuse_well_known(symbol)?;
-            Ok(JsValue::Undefined)
+            match builtins::namespace_symbol(Global::StringPrototype, symbol)? {
+                Some(Member::Function(builtin)) => builtin_function(builtin),
+                _ => Ok(JsValue::Undefined),
+            }
         }
         PropertyKey::Name(name) if &**name == "length" => {
             Ok(JsValue::Number(text.encode_utf16().count() as f64))
@@ -2961,15 +3020,16 @@ fn object_assign(
     }
     // A setter or a read-only property up the chain.
     let text = name.as_name().map_or("", |name| &**name);
-    let mut last = object.clone();
+    // Under a symbol, the class of the last object of the chain, whose
+    // built-in prototype comes after it.
+    let mut last_class = object.class();
     let mut current = object.0.borrow().proto.clone();
     for _ in 0..MAX_PROTO_CHAIN {
         let next = match &current {
             JsValue::Object(next) | JsValue::Function(next) => next.clone(),
             JsValue::Undefined => {
-                // The built-in prototype the chain ends at.
                 if let Key::Symbol(symbol) = &name {
-                    builtin_symbol_inherited(last.class(), symbol)?;
+                    builtin_symbol_inherited(last_class, symbol)?;
                 }
                 break;
             }
@@ -2977,8 +3037,8 @@ fn object_assign(
         };
         if let Key::Symbol(symbol) = &name {
             builtin_symbol_own(next.class(), next.0.borrow().callable.as_ref(), symbol)?;
+            last_class = next.class();
         }
-        last = next.clone();
         // A getter without setter of a built-in prototype, such as
         // `RegExp.prototype.source`.
         // V8 names the receiver `[object Object]` there, regular expression
@@ -3041,6 +3101,19 @@ fn object_assign(
 /// Refuses an own `next` or `return` on an iterator object: the iteration
 /// protocol would call them, where the engine steps the iterator itself.
 fn refuse_protocol(class: Class, name: &Key) -> Result<(), Error> {
+    // The engine reads none of the well-known symbols on objects of
+    // scripts yet: one defined there would be ignored.
+    if let Key::Symbol(symbol) = name
+        && builtins::symbol::is_well_known(symbol)
+    {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "defining `[{}]` is not supported yet",
+                symbol.description().map_or("", |text| &**text)
+            ),
+        ));
+    }
     if matches!(class, Class::Internal(Internal::Iterator(_)))
         && (name.is("next") || name.is("return"))
     {
@@ -3407,7 +3480,7 @@ pub(crate) fn refuse_builtin_symbols(object: &ObjectRef) -> Result<(), Error> {
                 | Builtin::RegExpConstructor
         ),
         (Class::Internal(Internal::Arguments), _) => true,
-        _ => false,
+        _ => crate::host::is_prototype(object),
     };
     if refused {
         return Err(Error::new(
