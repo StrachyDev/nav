@@ -1002,16 +1002,19 @@ impl Dom {
     /// `new Image(width, height)`: an `img` of the document, detached,
     /// whose `width` and `height` attributes are the arguments given,
     /// converted in order; a trailing `undefined` is no argument, as Web
-    /// IDL's overload resolution drops it.
+    /// IDL's overload resolution drops it, extra arguments counted.
     fn construct_image(
         &self,
         cx: &mut HostContext<'_>,
         args: &[HostValue],
     ) -> Result<HostValue, Error> {
-        let mut given = args.len().min(2);
+        // Trailing `undefined`s go first, extra arguments included:
+        // `new Image(undefined, undefined, 3)` gives both attributes.
+        let mut given = args.len();
         while given > 0 && matches!(args[given - 1], HostValue::Undefined) {
             given -= 1;
         }
+        let given = given.min(2);
         let mut attributes = Vec::new();
         for (index, name) in ["width", "height"].into_iter().enumerate().take(given) {
             let value = image_dimension(cx, &args[index])?;
@@ -2213,28 +2216,34 @@ impl Host for Dom {
                     ("textContent", true),
                 ],
             ),
-            class(
-                "Document",
-                Some(NODE),
-                vec![
-                    ("getElementById", 1),
-                    ("querySelector", 1),
-                    ("createElement", 1),
-                    ("createElementNS", 2),
-                    ("createEvent", 1),
-                    ("createTextNode", 1),
-                    ("createComment", 1),
-                ],
-                with_handlers(
+            {
+                // `location` is the document's own property, unforgeable.
+                let mut document = class(
+                    "Document",
+                    Some(NODE),
                     vec![
-                        ("documentElement", false),
-                        ("head", false),
-                        ("body", false),
-                        ("title", true),
+                        ("getElementById", 1),
+                        ("querySelector", 1),
+                        ("createElement", 1),
+                        ("createElementNS", 2),
+                        ("createEvent", 1),
+                        ("createTextNode", 1),
+                        ("createComment", 1),
                     ],
-                    DOCUMENT_HANDLERS,
-                ),
-            ),
+                    with_handlers(
+                        vec![
+                            ("documentElement", false),
+                            ("head", false),
+                            ("body", false),
+                            ("title", true),
+                        ],
+                        DOCUMENT_HANDLERS,
+                    ),
+                );
+                document.unprovided.push("location");
+                document.unforgeable.push("location");
+                document
+            },
             class(
                 "Element",
                 Some(NODE),

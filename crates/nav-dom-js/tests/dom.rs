@@ -165,7 +165,7 @@ fn check_table(table: &str, minimum: usize) {
 #[test]
 fn interfaces_are_as_in_a_browser() {
     let _turn = turn();
-    check_table(include_str!("data/interfaces.tsv"), 36);
+    check_table(include_str!("data/interfaces.tsv"), 37);
 }
 
 /// `new Image(width, height)` and the element it makes;
@@ -635,9 +635,16 @@ fn svg_mathml_and_mouse_events_have_chromiums_members() {
             for name in members.split(' ') {
                 if interface == "SVGElement subclasses" {
                     let (result, _) = page.run_script(&format!(
-                        "o.filter((n) => Object.prototype.hasOwnProperty.call(window[n].prototype, '{name}')).length > 0"
+                        "var p = window[o.find((n) => Object.prototype.hasOwnProperty.call(window[n].prototype, '{name}'))].prototype; var d = Object.getOwnPropertyDescriptor(p, '{name}'); typeof d.value"
                     ));
-                    assert_eq!(result.expect("in").to_string(), "true", "{name}");
+                    // A constant is given; anything else is refused.
+                    if result.expect("found").to_string() == "\"number\"" {
+                        count += 1;
+                        continue;
+                    }
+                    let (result, _) = page.run_script("d.get.call(p)");
+                    let error = result.expect_err(name);
+                    assert_eq!(error.kind(), ErrorKind::Unsupported, "{interface} {name}");
                     count += 1;
                     continue;
                 }

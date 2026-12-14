@@ -114,9 +114,10 @@ pub struct HostClass {
     /// Static members of the interface object the host does not provide:
     /// reading or writing them is refused.
     pub statics: Vec<&'static str>,
-    /// Accessors among `accessors` that each object has as its own
-    /// property, enumerable and not configurable, rather than its
-    /// prototype: `[LegacyUnforgeable]`, as `isTrusted` of events.
+    /// Accessors, among `accessors` and `unprovided`, that each object has
+    /// as its own property, enumerable and not configurable, rather than
+    /// its prototype: `[LegacyUnforgeable]`, as `isTrusted` of events and
+    /// `location` of documents.
     pub unforgeable: Vec<&'static str>,
 }
 
@@ -714,6 +715,19 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
             let definition = refusing_accessor(&mut members, class_id, name)?;
             if is_global && replaceable.contains(&name) {
                 own.push((key, definition));
+            } else if class.unforgeable.contains(&name) {
+                let Definition::Accessor { get, set, .. } = definition else {
+                    continue;
+                };
+                unforgeable[index].push((
+                    key,
+                    Definition::Accessor {
+                        get,
+                        set,
+                        enumerable: true,
+                        configurable: false,
+                    },
+                ));
             } else {
                 heap::define_own(prototype, &key, definition)?;
             }

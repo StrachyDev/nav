@@ -3265,7 +3265,9 @@ Chromium 156 (`156.0.8078.129`), sur une page vide servie en HTTP.
   `new Comment(data)` : `data` absent ou `undefined` donne `""`, sinon
   `ToString` (`null` → `"null"`), un nœud détaché du document.
 - `isTrusted` est une propriété propre de chaque événement
-  (`[LegacyUnforgeable]`), absente d'`Event.prototype`.
+  (`[LegacyUnforgeable]`, accesseur sans `set`, énumérable, non
+  configurable), absente d'`Event.prototype`, et de même `location` du
+  document.
 - Le message d'une écriture en mode strict sur un accesseur sans `set` nomme
   le **détenteur** de l'accesseur : `div.tagName = 1` donne `Cannot set
   property tagName of #<Element> which has only a getter`, et de même sur
@@ -3335,7 +3337,11 @@ interfaces SVG sont sur l'interface qui les a. Constructeurs fournis :
 fenêtre de Chromium que ni le moteur ni le document n'ont (environ 900 :
 `SpeechSynthesis`, `alert` hors de `Window`, `trustedTypes`…) sont refusés
 sur l'objet global (`Host::refused_globals`), en lecture, en écriture et
-par `typeof` ; `'X' in window` est vrai, comme dans Chromium.
+par `typeof` ; `'X' in window` est vrai, comme dans Chromium. C'est un
+refus nouveau là où un script lisait `undefined` et passait outre (YouTube :
+`IntersectionObserverEntry`, `trustedTypes`), et `var` ou une fonction
+déclarés au niveau supérieur sur l'un de ces noms sont refusés, comme sur
+tout accesseur de l'objet global.
 
 **Refusé.** Construire `EventTarget`, `Document`, `UIEvent`, `MouseEvent`,
 `PointerEvent` ; construire une sous-classe d'une interface (éléments
@@ -3363,18 +3369,29 @@ niveau supérieur, même par `let`.
 global refusé) ; les tests qui plafonnaient une page à 3 000 objets pour
 vérifier que 5 000 événements ne s'accumulent pas la plafonnent à 9 000.
 
-Vérification : 36 cas calculés par Chromium dans `tests/data/interfaces.tsv`
+Vérification : 37 cas calculés par Chromium dans `tests/data/interfaces.tsv`
 (`tests/data/gen-interfaces.js` : chaque interface, ses descripteurs, ses
 constantes, ses statiques, les erreurs d'appel et de construction, la liste
 triée des noms propres de son prototype ; ce que disent d'eux-mêmes les
 éléments de 150 noms HTML et 77 noms SVG, les nœuds analysés, les
 événements, `performance` ; les constructeurs et leurs dictionnaires ; les
 messages qui nomment le détenteur ; `instanceof`), et 31 refus, dans les deux
-interprètes. Changé dans les tests existants : `typeof PerformanceTiming`,
+interprètes ; une ligne relève les propriétés propres de `document`, des
+événements, d'un élément, de `performance` et de `timing` (`location` du
+document, refusé, y est propre comme dans Chromium, alors que l'ancienne
+liste le refusait sur `Document.prototype`). Changé dans les tests existants : `typeof PerformanceTiming`,
 `instanceof PerformanceTiming`, `typeof SVGElement`, `typeof MathMLElement`,
 `document.body[Symbol.toStringTag]`, `window[Symbol.toStringTag]` et
 `Symbol.toStringTag in document` ne sont plus refusés ; les membres des
-interfaces SVG sont cherchés sur l'interface qui les a, non plus sur `g`.
+interfaces SVG sont cherchés sur l'interface qui les a, non plus sur `g`, et
+sont refusés par l'accesseur de ce prototype, ou sont des constantes ; deux
+tests plafonnent une page à 9 000 objets au lieu de 3 000. Des listes
+écrites à la main, seuls ont disparu `location` de `Document` (désormais
+propre à l'objet) et `value`, `checked`, `disabled`, `href`, `src`, `type`,
+`name` d'`HTMLElement`, absents de son prototype chez Chromium. Les listes
+de noms d'éléments HTML et SVG essayés sont écrites à la main, puis
+vérifiées par l'oracle ; un nom que Chromium connaîtrait et qu'elles
+oublient prendrait la règle des éléments personnalisés.
 
 ### M6ag — `Image`, et ce que demanderait le chargement des images (étape 6, reprise pour YouTube)
 
@@ -3393,7 +3410,8 @@ function.` `new Image(width, height)` fait un `img` détaché du document
 `[object HTMLImageElement]`, `instanceof Image` vrai), avec un attribut
 `width`, puis `height`, pour chaque argument donné ; un `undefined` final
 n'est pas un argument (`new Image(4, undefined)` n'a pas de `height`), un
-`undefined` suivi d'un autre vaut 0. Chaque argument passe par `ToNumber`,
+`undefined` suivi d'un autre argument, même au-delà du second, vaut 0
+(`new Image(undefined, undefined, 3)` a deux attributs à 0). Chaque argument passe par `ToNumber`,
 dans l'ordre, puis l'`unsigned long` de Web IDL (troncature, modulo 2^32,
 `NaN` et les infinis à 0) et la règle de HTML des `unsigned long` reflétés :
 au-delà de 2^31 − 1, l'attribut vaut 0 (`-1`, `2^31`, `4294967295`, `1e21`
@@ -3489,7 +3507,7 @@ document sur le même chemin) : tout cela reste refusé.
 
 Vérification : 5 cas calculés par Chromium dans `tests/data/image.tsv`
 (`tests/data/gen-image.js` : le constructeur et ses descripteurs, l'élément
-fait, 20 paires d'arguments, l'ordre des conversions et leurs erreurs,
+fait, 24 listes d'arguments, l'ordre des conversions et leurs erreurs,
 l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
 événements et l'ôtement, permis, dans les deux interprètes.
 
@@ -3562,7 +3580,7 @@ l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
 | 2026-12-14 | — | M6ac | `performance.timing` sur l'horloge du royaume, instants de `DOMContentLoaded` et `load` ; redirections, connexion chiffrée et `toJSON` refusés | 11 cas identiques à Chromium ; YouTube : toujours 12 scripts en échec, plus aucun sur `timing` (les trois vont plus loin et s'arrêtent sur `document.visibilityState` et deux fois `postMessage`) |
 | 2026-12-14 | — | M6ad | `createElementNS` (espaces HTML, SVG, MathML, `null` et autres ; classes `SVGElement` et `MathMLElement` ; `namespaceURI`, `prefix`, `localName`), `createEvent` (`Event` et ses alias, `MouseEvent(s)`), `initEvent`, `dispatchEvent`, `timeStamp` sur l'horloge du royaume ; préfixes, `DOMException`, options, autres interfaces d'événements et sélecteurs près d'un élément hors HTML refusés | 44 cas identiques à Chromium, 511 membres relevés, 84 refus ; YouTube : toujours 12 scripts en échec, plus aucun sur `createElementNS` ni `createEvent` (à leur place : `animate` d'`Element` et `navigator` de la fenêtre) |
 | 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
-| 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 36 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
+| 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 37 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
 
 ## 8. Questions ouvertes
