@@ -62,8 +62,8 @@ use std::fmt;
 pub use builtins::{TimeZone, open_cursors};
 pub use heap::{MemoryStats, live_objects};
 pub use host::{
-    Access, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,
-    unsupported,
+    Access, Handle, Host, HostClass, HostContext, HostObject, HostValue, Interface, Member,
+    script_error, unsupported,
 };
 pub use number::{number_to_string, string_to_number};
 pub use realm::Realm;

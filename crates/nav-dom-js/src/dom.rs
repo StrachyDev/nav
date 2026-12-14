@@ -13,9 +13,11 @@ use std::sync::Arc;
 use nav_css::SelectorList;
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_js::{
-    Access, Error, ErrorKind, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member,
-    script_error, unsupported,
+    Access, Error, ErrorKind, Handle, Host, HostClass, HostContext, HostObject, HostValue,
+    Interface, Member, script_error, unsupported,
 };
+
+use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
 // The interfaces, numbered by their place in `Dom::classes`.
 const EVENT_TARGET: u32 = 0;
@@ -34,40 +36,153 @@ const PERFORMANCE: u32 = 12;
 const PERFORMANCE_TIMING: u32 = 13;
 const SVG_ELEMENT: u32 = 14;
 const MATHML_ELEMENT: u32 = 15;
+const HTML_DOCUMENT: u32 = 16;
+const UI_EVENT: u32 = 17;
+const POINTER_EVENT: u32 = 18;
+const WINDOW_PROPERTIES: u32 = 19;
+/// The first of the interfaces of HTML and SVG elements made from
+/// [`interfaces::INTERFACES`], in its order.
+const FIRST_GENERATED: u32 = 20;
+
+/// The interface of Chromium named `name`.
+fn chromium(name: &str) -> Option<&'static Chromium> {
+    INTERFACES.iter().find(|interface| interface.name == name)
+}
+
+/// The interfaces below `HTMLElement` and `SVGElement`, each a class of its
+/// own, numbered from [`FIRST_GENERATED`].
+fn generated() -> impl Iterator<Item = &'static Chromium> {
+    INTERFACES.iter().filter(|interface| {
+        (interface.name.starts_with("HTML") || interface.name.starts_with("SVG"))
+            && !matches!(
+                interface.name,
+                "HTMLElement" | "SVGElement" | "HTMLDocument"
+            )
+    })
+}
+
+/// The class of the interface named `name`.
+fn class_index(name: &str) -> Option<u32> {
+    CLASS_INDEX.with(|index| index.get(name).copied())
+}
+
+thread_local! {
+    /// The classes by name.
+    static CLASS_INDEX: HashMap<&'static str, u32> = {
+        let fixed = [
+            "EventTarget", "Node", "Document", "Element", "HTMLElement", "CharacterData",
+            "Text", "Comment", "DocumentType", "Event", "MouseEvent", "Window", "Performance",
+            "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
+            "PointerEvent", "WindowProperties",
+        ];
+        let mut index: HashMap<&'static str, u32> = fixed
+            .iter()
+            .zip(0..)
+            .map(|(name, class)| (*name, class))
+            .collect();
+        for (interface, class) in generated().zip(FIRST_GENERATED..) {
+            index.insert(interface.name, class);
+        }
+        index
+    };
+    /// The classes of HTML elements by name, and of SVG elements.
+    static TAG_CLASSES: (HashMap<&'static str, u32>, HashMap<&'static str, u32>) = {
+        let html = HTML_TAGS
+            .iter()
+            .filter_map(|(tag, interface)| Some((*tag, class_index(interface)?)))
+            .chain(HTML_PLAIN.iter().map(|tag| (*tag, HTML_ELEMENT)))
+            .collect();
+        let svg = SVG_TAGS
+            .iter()
+            .filter_map(|(tag, interface)| Some((*tag, class_index(interface)?)))
+            .collect();
+        (html, svg)
+    };
+}
+
+/// A class of the document, provided as far as `methods` and `accessors`
+/// go: the other own members Chromium gives its prototype are refused, and
+/// its constants, statics and interface object are Chromium's.
+fn class(
+    name: &'static str,
+    parent: Option<u32>,
+    methods: Vec<(&'static str, u32)>,
+    accessors: Vec<(&'static str, bool)>,
+) -> HostClass {
+    let found = chromium(name);
+    let provided = |member: &str| {
+        methods.iter().any(|(name, _)| *name == member)
+            || accessors.iter().any(|(name, _)| *name == member)
+    };
+    let unprovided = found
+        .map(|interface| {
+            interface
+                .members
+                .split(' ')
+                .filter(|member| !member.is_empty() && !provided(member))
+                .collect()
+        })
+        .unwrap_or_default();
+    HostClass {
+        name,
+        parent,
+        methods,
+        accessors,
+        unprovided,
+        transient: false,
+        interface: found.map_or(Interface::Illegal, |interface| interface.interface),
+        constants: found
+            .map(|interface| interface.constants.to_vec())
+            .unwrap_or_default(),
+        statics: found
+            .map(|interface| interface.statics.split_whitespace().collect())
+            .unwrap_or_default(),
+        unforgeable: Vec::new(),
+    }
+}
+
+/// Whether `name` is a valid custom element name, as Chromium 156 takes
+/// it: an ASCII lowercase letter first, a hyphen, no ASCII uppercase, and
+/// not one of the names SVG and MathML reserved.
+fn custom_element_name(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && name.contains('-')
+        && !name.chars().any(|ch| ch.is_ascii_uppercase())
+        && !matches!(
+            name,
+            "annotation-xml"
+                | "color-profile"
+                | "font-face"
+                | "font-face-src"
+                | "font-face-uri"
+                | "font-face-format"
+                | "font-face-name"
+                | "missing-glyph"
+        )
+}
+
+/// The class of an HTML element named `name`.
+fn html_class(name: &str) -> u32 {
+    if let Some(class) = TAG_CLASSES.with(|(html, _)| html.get(name).copied()) {
+        return class;
+    }
+    if custom_element_name(name) {
+        HTML_ELEMENT
+    } else {
+        class_index("HTMLUnknownElement").unwrap_or(HTML_ELEMENT)
+    }
+}
+
+/// The class of an SVG element named `name`.
+fn svg_class(name: &str) -> u32 {
+    TAG_CLASSES
+        .with(|(_, svg)| svg.get(name).copied())
+        .unwrap_or(SVG_ELEMENT)
+}
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
-
-/// The members of `SVGElement` and `MathMLElement` the engine does not
-/// provide, besides their event handlers, in Chromium 156's order; those of
-/// `SVGElement` come first.
-const SVG_ELEMENT_MEMBERS: &[&str] = &[
-    "className",
-    "ownerSVGElement",
-    "viewportElement",
-    "dataset",
-    "nonce",
-    "autofocus",
-    "tabIndex",
-    "style",
-    "attributeStyleMap",
-    "blur",
-    "focus",
-    "focusGroup",
-    "focusGroupStart",
-];
-
-/// The interfaces `document.createEvent` gives for the names it takes, in
-/// ASCII lowercase, as far as the engine has them: Chromium 156 takes more,
-/// which are refused, and throws a `DOMException` for the rest.
-fn event_interface(name: &str) -> Option<u32> {
-    match name.to_ascii_lowercase().as_str() {
-        "event" | "events" | "htmlevents" | "svgevents" => Some(EVENT),
-        "mouseevent" | "mouseevents" => Some(MOUSE_EVENT),
-        _ => None,
-    }
-}
 
 /// The attributes of `PerformanceTiming`, in Chromium's order.
 const TIMING_ATTRIBUTES: [&str; 21] = [
@@ -94,263 +209,67 @@ const TIMING_ATTRIBUTES: [&str; 21] = [
     "loadEventEnd",
 ];
 
-/// The members of the interfaces of SVG elements below `SVGElement`, in
-/// Chromium 156 (`tests/data/members.tsv`): Nav does not have them, and
-/// refuses them on every SVG element.
-const SVG_SUBCLASS_MEMBERS: &[&str] = &[
-    "LENGTHADJUST_SPACING",
-    "LENGTHADJUST_SPACINGANDGLYPHS",
-    "LENGTHADJUST_UNKNOWN",
-    "SVG_CHANNEL_A",
-    "SVG_CHANNEL_B",
-    "SVG_CHANNEL_G",
-    "SVG_CHANNEL_R",
-    "SVG_CHANNEL_UNKNOWN",
-    "SVG_EDGEMODE_DUPLICATE",
-    "SVG_EDGEMODE_NONE",
-    "SVG_EDGEMODE_UNKNOWN",
-    "SVG_EDGEMODE_WRAP",
-    "SVG_FEBLEND_MODE_COLOR",
-    "SVG_FEBLEND_MODE_COLOR_BURN",
-    "SVG_FEBLEND_MODE_COLOR_DODGE",
-    "SVG_FEBLEND_MODE_DARKEN",
-    "SVG_FEBLEND_MODE_DIFFERENCE",
-    "SVG_FEBLEND_MODE_EXCLUSION",
-    "SVG_FEBLEND_MODE_HARD_LIGHT",
-    "SVG_FEBLEND_MODE_HUE",
-    "SVG_FEBLEND_MODE_LIGHTEN",
-    "SVG_FEBLEND_MODE_LUMINOSITY",
-    "SVG_FEBLEND_MODE_MULTIPLY",
-    "SVG_FEBLEND_MODE_NORMAL",
-    "SVG_FEBLEND_MODE_OVERLAY",
-    "SVG_FEBLEND_MODE_SATURATION",
-    "SVG_FEBLEND_MODE_SCREEN",
-    "SVG_FEBLEND_MODE_SOFT_LIGHT",
-    "SVG_FEBLEND_MODE_UNKNOWN",
-    "SVG_FECOLORMATRIX_TYPE_HUEROTATE",
-    "SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA",
-    "SVG_FECOLORMATRIX_TYPE_MATRIX",
-    "SVG_FECOLORMATRIX_TYPE_SATURATE",
-    "SVG_FECOLORMATRIX_TYPE_UNKNOWN",
-    "SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE",
-    "SVG_FECOMPONENTTRANSFER_TYPE_GAMMA",
-    "SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY",
-    "SVG_FECOMPONENTTRANSFER_TYPE_LINEAR",
-    "SVG_FECOMPONENTTRANSFER_TYPE_TABLE",
-    "SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN",
-    "SVG_FECOMPOSITE_OPERATOR_ARITHMETIC",
-    "SVG_FECOMPOSITE_OPERATOR_ATOP",
-    "SVG_FECOMPOSITE_OPERATOR_IN",
-    "SVG_FECOMPOSITE_OPERATOR_OUT",
-    "SVG_FECOMPOSITE_OPERATOR_OVER",
-    "SVG_FECOMPOSITE_OPERATOR_UNKNOWN",
-    "SVG_FECOMPOSITE_OPERATOR_XOR",
-    "SVG_MARKERUNITS_STROKEWIDTH",
-    "SVG_MARKERUNITS_UNKNOWN",
-    "SVG_MARKERUNITS_USERSPACEONUSE",
-    "SVG_MARKER_ORIENT_ANGLE",
-    "SVG_MARKER_ORIENT_AUTO",
-    "SVG_MARKER_ORIENT_UNKNOWN",
-    "SVG_MORPHOLOGY_OPERATOR_DILATE",
-    "SVG_MORPHOLOGY_OPERATOR_ERODE",
-    "SVG_MORPHOLOGY_OPERATOR_UNKNOWN",
-    "SVG_SPREADMETHOD_PAD",
-    "SVG_SPREADMETHOD_REFLECT",
-    "SVG_SPREADMETHOD_REPEAT",
-    "SVG_SPREADMETHOD_UNKNOWN",
-    "SVG_STITCHTYPE_NOSTITCH",
-    "SVG_STITCHTYPE_STITCH",
-    "SVG_STITCHTYPE_UNKNOWN",
-    "SVG_TURBULENCE_TYPE_FRACTALNOISE",
-    "SVG_TURBULENCE_TYPE_TURBULENCE",
-    "SVG_TURBULENCE_TYPE_UNKNOWN",
-    "SVG_ZOOMANDPAN_DISABLE",
-    "SVG_ZOOMANDPAN_MAGNIFY",
-    "SVG_ZOOMANDPAN_UNKNOWN",
-    "TEXTPATH_METHODTYPE_ALIGN",
-    "TEXTPATH_METHODTYPE_STRETCH",
-    "TEXTPATH_METHODTYPE_UNKNOWN",
-    "TEXTPATH_SIDETYPE_LEFT",
-    "TEXTPATH_SIDETYPE_RIGHT",
-    "TEXTPATH_SIDETYPE_UNKNOWN",
-    "TEXTPATH_SPACINGTYPE_AUTO",
-    "TEXTPATH_SPACINGTYPE_EXACT",
-    "TEXTPATH_SPACINGTYPE_UNKNOWN",
-    "amplitude",
-    "animatedPoints",
-    "animationsPaused",
-    "async",
-    "azimuth",
-    "baseFrequencyX",
-    "baseFrequencyY",
-    "beginElement",
-    "beginElementAt",
-    "bias",
-    "checkEnclosure",
-    "checkIntersection",
-    "clipPathUnits",
-    "createSVGAngle",
-    "createSVGLength",
-    "createSVGMatrix",
-    "createSVGNumber",
-    "createSVGPoint",
-    "createSVGRect",
-    "createSVGTransform",
-    "createSVGTransformFromMatrix",
-    "crossOrigin",
-    "currentScale",
-    "currentTranslate",
-    "cx",
-    "cy",
-    "decode",
-    "decoding",
-    "deselectAll",
-    "diffuseConstant",
-    "disabled",
-    "divisor",
-    "download",
-    "dx",
-    "dy",
-    "edgeMode",
-    "elevation",
-    "endElement",
-    "endElementAt",
-    "exponent",
-    "farthestViewportElement",
-    "filterUnits",
-    "forceRedraw",
-    "fr",
-    "fx",
-    "fy",
-    "getBBox",
-    "getCTM",
-    "getCharNumAtPosition",
-    "getComputedTextLength",
-    "getCurrentTime",
-    "getElementById",
-    "getEnclosureList",
-    "getEndPositionOfChar",
-    "getExtentOfChar",
-    "getIntersectionList",
-    "getNumberOfChars",
-    "getPointAtLength",
-    "getRotationOfChar",
-    "getScreenCTM",
-    "getSimpleDuration",
-    "getStartPositionOfChar",
-    "getStartTime",
-    "getSubStringLength",
-    "getTotalLength",
-    "gradientTransform",
-    "gradientUnits",
-    "height",
-    "href",
-    "hreflang",
-    "in1",
-    "in2",
-    "intercept",
-    "interestForElement",
-    "isPointInFill",
-    "isPointInStroke",
-    "k1",
-    "k2",
-    "k3",
-    "k4",
-    "kernelMatrix",
-    "kernelUnitLengthX",
-    "kernelUnitLengthY",
-    "lengthAdjust",
-    "limitingConeAngle",
-    "markerHeight",
-    "markerUnits",
-    "markerWidth",
-    "maskContentUnits",
-    "maskUnits",
-    "media",
-    "method",
-    "mode",
-    "nearestViewportElement",
-    "numOctaves",
-    "offset",
-    "onbegin",
-    "onend",
-    "onrepeat",
-    "operator",
-    "orderX",
-    "orderY",
-    "orientAngle",
-    "orientType",
-    "pathLength",
-    "patternContentUnits",
-    "patternTransform",
-    "patternUnits",
-    "pauseAnimations",
-    "ping",
-    "points",
-    "pointsAtX",
-    "pointsAtY",
-    "pointsAtZ",
-    "preserveAlpha",
-    "preserveAspectRatio",
-    "primitiveUnits",
-    "r",
-    "radiusX",
-    "radiusY",
-    "refX",
-    "refY",
-    "referrerPolicy",
-    "rel",
-    "relList",
-    "requiredExtensions",
-    "result",
-    "rotate",
-    "rx",
-    "ry",
-    "scale",
-    "seed",
-    "selectSubString",
-    "setCurrentTime",
-    "setOrientToAngle",
-    "setOrientToAuto",
-    "setStdDeviation",
-    "sheet",
-    "slope",
-    "spacing",
-    "specularConstant",
-    "specularExponent",
-    "spreadMethod",
-    "startOffset",
-    "stdDeviationX",
-    "stdDeviationY",
-    "stitchTiles",
-    "surfaceScale",
-    "suspendRedraw",
-    "systemLanguage",
-    "tableValues",
-    "target",
-    "targetElement",
-    "targetX",
-    "targetY",
-    "textLength",
-    "title",
-    "transform",
-    "type",
-    "unpauseAnimations",
-    "unsuspendRedraw",
-    "unsuspendRedrawAll",
-    "values",
-    "viewBox",
-    "width",
-    "x",
-    "x1",
-    "x2",
-    "xChannelSelector",
-    "y",
-    "y1",
-    "y2",
-    "yChannelSelector",
-    "z",
-    "zoomAndPan",
+/// The interfaces `document.createEvent` gives for the names it takes, in
+/// ASCII lowercase, as far as the engine has them: Chromium 156 takes more,
+/// which are refused, and throws a `DOMException` for the rest.
+fn event_interface(name: &str) -> Option<u32> {
+    match name.to_ascii_lowercase().as_str() {
+        "event" | "events" | "htmlevents" | "svgevents" => Some(EVENT),
+        "mouseevent" | "mouseevents" => Some(MOUSE_EVENT),
+        _ => None,
+    }
+}
+
+/// Members of the window Chromium has as its own properties, which the
+/// engine does not provide yet.
+const WINDOW_UNPROVIDED: &[&str] = &[
+    "location",
+    "history",
+    "navigator",
+    "localStorage",
+    "sessionStorage",
+    "outerWidth",
+    "outerHeight",
+    "screen",
+    "screenX",
+    "screenY",
+    "screenLeft",
+    "screenTop",
+    "matchMedia",
+    "getComputedStyle",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "scroll",
+    "scrollTo",
+    "scrollBy",
+    "open",
+    "close",
+    "alert",
+    "confirm",
+    "prompt",
+    "print",
+    "postMessage",
+    "fetch",
+    "crypto",
+    "indexedDB",
+    "caches",
+    "customElements",
+    "visualViewport",
+    "origin",
+    "isSecureContext",
+    "opener",
+    "frameElement",
+    "length",
+    "closed",
+    "name",
+    "status",
+    "getSelection",
+    "atob",
+    "btoa",
+    "structuredClone",
+    "reportError",
 ];
 
 /// The members of the window that are its own properties, as Chromium 156
@@ -1037,7 +956,64 @@ fn truthy(value: &HostValue) -> bool {
     }
 }
 
+/// A `DOMString` argument of a constructor: `ToString`, but a symbol
+/// throws with the constructor's name, as V8's bindings say.
+fn dom_string(
+    cx: &mut HostContext<'_>,
+    value: &HostValue,
+    interface: &str,
+) -> Result<Arc<str>, Error> {
+    if cx.is_symbol(value) {
+        return Err(script_error(
+            "TypeError",
+            &format!(
+                "Failed to construct '{interface}': Cannot convert a Symbol value to a string"
+            ),
+        ));
+    }
+    cx.to_string(value)
+}
+
 impl Dom {
+    /// `new Event(type, eventInitDict)`: an event as `createEvent` and
+    /// `initEvent` make one, not trusted, with the members of the
+    /// dictionary read in their order, `bubbles`, `cancelable`, `composed`,
+    /// after the type is converted.
+    fn construct_event(
+        &self,
+        cx: &mut HostContext<'_>,
+        args: &[HostValue],
+    ) -> Result<HostValue, Error> {
+        let Some(kind) = args.first() else {
+            return Err(script_error(
+                "TypeError",
+                "Failed to construct 'Event': 1 argument required, but only 0 present.",
+            ));
+        };
+        let kind = dom_string(cx, kind, "Event")?;
+        let init = args.get(1).cloned().unwrap_or(HostValue::Undefined);
+        let (bubbles, cancelable, composed) = match &init {
+            HostValue::Undefined | HostValue::Null => (false, false, false),
+            HostValue::Object(_) | HostValue::Script(_) if !cx.is_symbol(&init) => {
+                let bubbles = truthy(&cx.get(&init, "bubbles")?);
+                let cancelable = truthy(&cx.get(&init, "cancelable")?);
+                let composed = truthy(&cx.get(&init, "composed")?);
+                (bubbles, cancelable, composed)
+            }
+            _ => {
+                return Err(script_error(
+                    "TypeError",
+                    "Failed to construct 'Event': The provided value is not of type 'EventInit'.",
+                ));
+            }
+        };
+        let (id, handle) = self.make_event(cx, EVENT, &kind, false, bubbles, cancelable, true)?;
+        if let Some(state) = self.events.borrow_mut().get_mut(&id) {
+            state.composed = composed;
+        }
+        Ok(HostValue::Script(handle))
+    }
+
     /// Reads the `capture` flag, and for `addEventListener` the `once` and
     /// `passive` flags, of a listener's options: a boolean, or an object.
     fn listener_options(
@@ -1109,7 +1085,7 @@ impl Dom {
                 kind: Arc::from(kind),
                 bubbles,
                 cancelable,
-                composed: class == MOUSE_EVENT && initialized,
+                composed: matches!(class, MOUSE_EVENT | POINTER_EVENT) && initialized,
                 trusted,
                 target: None,
                 current: None,
@@ -1132,12 +1108,12 @@ impl Dom {
         if !self.clicking.borrow_mut().insert(node) {
             return Ok(());
         }
-        let result =
-            self.new_event(cx, MOUSE_EVENT, "click", trusted)
-                .and_then(|(event, handle)| {
-                    self.dispatch(cx, Target::Node(node), event, handle)
-                        .map(|_| ())
-                });
+        let result = self
+            .new_event(cx, POINTER_EVENT, "click", trusted)
+            .and_then(|(event, handle)| {
+                self.dispatch(cx, Target::Node(node), event, handle)
+                    .map(|_| ())
+            });
         self.clicking.borrow_mut().remove(&node);
         result
     }
@@ -1266,7 +1242,7 @@ impl Dom {
             return Err(arguments_needed("dispatchEvent", "EventTarget", 1, 0));
         };
         let event = match cx.host_object(value) {
-            Some(object) if object.class == EVENT || object.class == MOUSE_EVENT => object,
+            Some(object) if is_event_class(object.class) => object,
             _ => {
                 return Err(script_error(
                     "TypeError",
@@ -1781,10 +1757,10 @@ fn node_id(object: HostObject) -> Option<NodeId> {
 /// The class of the wrapper of `node`.
 fn class_of(document: &Document, node: NodeId) -> u32 {
     match document.node(node).map(nav_dom::Node::data) {
-        Some(NodeData::Document) => DOCUMENT,
+        Some(NodeData::Document) => HTML_DOCUMENT,
         Some(NodeData::Element(element)) => match element.namespace() {
-            HTML_NAMESPACE => HTML_ELEMENT,
-            SVG_NAMESPACE => SVG_ELEMENT,
+            HTML_NAMESPACE => html_class(element.name()),
+            SVG_NAMESPACE => svg_class(element.name()),
             MATHML_NAMESPACE => MATHML_ELEMENT,
             _ => ELEMENT,
         },
@@ -1945,20 +1921,27 @@ fn node_argument(
     }
 }
 
+/// Whether objects of `class` are events.
+fn is_event_class(class: u32) -> bool {
+    matches!(class, EVENT | UI_EVENT | MOUSE_EVENT | POINTER_EVENT)
+}
+
 /// Whether objects of `class` are nodes.
 fn is_node_class(class: u32) -> bool {
-    matches!(
-        class,
-        NODE | DOCUMENT
-            | ELEMENT
-            | HTML_ELEMENT
-            | CHARACTER_DATA
-            | TEXT
-            | COMMENT
-            | DOCUMENT_TYPE
-            | SVG_ELEMENT
-            | MATHML_ELEMENT
-    )
+    class >= FIRST_GENERATED
+        || matches!(
+            class,
+            NODE | DOCUMENT
+                | HTML_DOCUMENT
+                | ELEMENT
+                | HTML_ELEMENT
+                | CHARACTER_DATA
+                | TEXT
+                | COMMENT
+                | DOCUMENT_TYPE
+                | SVG_ELEMENT
+                | MATHML_ELEMENT
+        )
 }
 
 fn arguments_needed(op: &str, interface: &str, needed: usize, given: usize) -> Error {
@@ -2124,30 +2107,28 @@ fn check_insertion(
 
 impl Host for Dom {
     fn classes(&self) -> Vec<HostClass> {
-        vec![
-            HostClass {
-                name: "EventTarget",
-                parent: None,
-                methods: vec![
+        let mut classes = vec![
+            class(
+                "EventTarget",
+                None,
+                vec![
                     ("addEventListener", 2),
                     ("removeEventListener", 2),
                     ("dispatchEvent", 1),
                 ],
-                accessors: vec![],
-                unprovided: vec![],
-                transient: false,
-            },
-            HostClass {
-                name: "Node",
-                parent: Some(EVENT_TARGET),
-                methods: vec![
+                vec![],
+            ),
+            class(
+                "Node",
+                Some(EVENT_TARGET),
+                vec![
                     ("appendChild", 1),
                     ("removeChild", 1),
                     ("insertBefore", 2),
                     ("contains", 1),
                     ("hasChildNodes", 0),
                 ],
-                accessors: vec![
+                vec![
                     ("nodeType", false),
                     ("nodeName", false),
                     ("parentNode", false),
@@ -2158,29 +2139,11 @@ impl Host for Dom {
                     ("nextSibling", false),
                     ("textContent", true),
                 ],
-                unprovided: vec![
-                    "childNodes",
-                    "ownerDocument",
-                    "isConnected",
-                    "nodeValue",
-                    "baseURI",
-                    "cloneNode",
-                    "replaceChild",
-                    "normalize",
-                    "isEqualNode",
-                    "isSameNode",
-                    "compareDocumentPosition",
-                    "getRootNode",
-                    "lookupPrefix",
-                    "lookupNamespaceURI",
-                    "isDefaultNamespace",
-                ],
-                transient: false,
-            },
-            HostClass {
-                name: "Document",
-                parent: Some(NODE),
-                methods: vec![
+            ),
+            class(
+                "Document",
+                Some(NODE),
+                vec![
                     ("getElementById", 1),
                     ("querySelector", 1),
                     ("createElement", 1),
@@ -2189,7 +2152,7 @@ impl Host for Dom {
                     ("createTextNode", 1),
                     ("createComment", 1),
                 ],
-                accessors: with_handlers(
+                with_handlers(
                     vec![
                         ("documentElement", false),
                         ("head", false),
@@ -2198,66 +2161,11 @@ impl Host for Dom {
                     ],
                     DOCUMENT_HANDLERS,
                 ),
-                unprovided: vec![
-                    "getElementsByTagName",
-                    "getElementsByClassName",
-                    "getElementsByName",
-                    "querySelectorAll",
-                    "createDocumentFragment",
-                    "createAttribute",
-                    "createRange",
-                    "createTreeWalker",
-                    "importNode",
-                    "adoptNode",
-                    "write",
-                    "writeln",
-                    "open",
-                    "close",
-                    "hasFocus",
-                    "elementFromPoint",
-                    "elementsFromPoint",
-                    "getSelection",
-                    "cookie",
-                    "URL",
-                    "documentURI",
-                    "location",
-                    "domain",
-                    "referrer",
-                    "lastModified",
-                    "readyState",
-                    "defaultView",
-                    "activeElement",
-                    "forms",
-                    "images",
-                    "links",
-                    "scripts",
-                    "children",
-                    "childElementCount",
-                    "firstElementChild",
-                    "lastElementChild",
-                    "append",
-                    "prepend",
-                    "replaceChildren",
-                    "doctype",
-                    "characterSet",
-                    "charset",
-                    "contentType",
-                    "compatMode",
-                    "visibilityState",
-                    "hidden",
-                    "styleSheets",
-                    "fonts",
-                    "implementation",
-                    "currentScript",
-                    "dir",
-                    "designMode",
-                ],
-                transient: false,
-            },
-            HostClass {
-                name: "Element",
-                parent: Some(NODE),
-                methods: vec![
+            ),
+            class(
+                "Element",
+                Some(NODE),
+                vec![
                     ("getAttribute", 1),
                     ("setAttribute", 2),
                     ("removeAttribute", 1),
@@ -2266,7 +2174,7 @@ impl Host for Dom {
                     ("matches", 1),
                     ("closest", 1),
                 ],
-                accessors: with_handlers(
+                with_handlers(
                     vec![
                         ("namespaceURI", false),
                         ("prefix", false),
@@ -2283,339 +2191,130 @@ impl Host for Dom {
                     ],
                     ELEMENT_HANDLERS,
                 ),
-                unprovided: vec![
-                    "outerHTML",
-                    "children",
-                    "classList",
-                    "attributes",
-                    "slot",
-                    "shadowRoot",
-                    "attachShadow",
-                    "getAttributeNames",
-                    "getAttributeNode",
-                    "getAttributeNS",
-                    "setAttributeNS",
-                    "removeAttributeNS",
-                    "hasAttributeNS",
-                    "hasAttributes",
-                    "toggleAttribute",
-                    "querySelectorAll",
-                    "getElementsByTagName",
-                    "getElementsByClassName",
-                    "insertAdjacentHTML",
-                    "insertAdjacentElement",
-                    "insertAdjacentText",
-                    "append",
-                    "prepend",
-                    "before",
-                    "after",
-                    "remove",
-                    "replaceWith",
-                    "replaceChildren",
-                    "getBoundingClientRect",
-                    "getClientRects",
-                    "scrollIntoView",
-                    "scroll",
-                    "scrollTo",
-                    "scrollBy",
-                    "scrollTop",
-                    "scrollLeft",
-                    "scrollWidth",
-                    "scrollHeight",
-                    "clientTop",
-                    "clientLeft",
-                    "clientWidth",
-                    "clientHeight",
-                    "animate",
-                    "requestFullscreen",
-                ],
-                transient: false,
-            },
+            ),
+            class(
+                "HTMLElement",
+                Some(ELEMENT),
+                vec![("click", 0)],
+                with_handlers(vec![], HTML_ELEMENT_HANDLERS),
+            ),
+            class(
+                "CharacterData",
+                Some(NODE),
+                vec![],
+                vec![("data", true), ("length", false)],
+            ),
+            class("Text", Some(CHARACTER_DATA), vec![], vec![]),
+            class("Comment", Some(CHARACTER_DATA), vec![], vec![]),
+            class("DocumentType", Some(NODE), vec![], vec![("name", false)]),
             HostClass {
-                name: "HTMLElement",
-                parent: Some(ELEMENT),
-                methods: vec![("click", 0)],
-                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
-                unprovided: vec![
-                    "style",
-                    "dataset",
-                    "hidden",
-                    "title",
-                    "lang",
-                    "dir",
-                    "tabIndex",
-                    "innerText",
-                    "outerText",
-                    "offsetParent",
-                    "offsetTop",
-                    "offsetLeft",
-                    "offsetWidth",
-                    "offsetHeight",
-                    "focus",
-                    "blur",
-                    "contentEditable",
-                    "isContentEditable",
-                    "draggable",
-                    "value",
-                    "checked",
-                    "disabled",
-                    "href",
-                    "src",
-                    "type",
-                    "name",
-                ],
-                transient: false,
-            },
-            HostClass {
-                name: "CharacterData",
-                parent: Some(NODE),
-                methods: vec![],
-                accessors: vec![("data", true), ("length", false)],
-                unprovided: vec![
-                    "appendData",
-                    "deleteData",
-                    "insertData",
-                    "replaceData",
-                    "substringData",
-                    "before",
-                    "after",
-                    "remove",
-                    "replaceWith",
-                    "previousElementSibling",
-                    "nextElementSibling",
-                ],
-                transient: false,
-            },
-            HostClass {
-                name: "Text",
-                parent: Some(CHARACTER_DATA),
-                methods: vec![],
-                accessors: vec![],
-                unprovided: vec!["splitText", "wholeText", "assignedSlot"],
-                transient: false,
-            },
-            HostClass {
-                name: "Comment",
-                parent: Some(CHARACTER_DATA),
-                methods: vec![],
-                accessors: vec![],
-                unprovided: vec![],
-                transient: false,
-            },
-            HostClass {
-                name: "DocumentType",
-                parent: Some(NODE),
-                methods: vec![],
-                accessors: vec![("name", false)],
-                unprovided: vec![
-                    "publicId",
-                    "systemId",
-                    "before",
-                    "after",
-                    "remove",
-                    "replaceWith",
-                ],
-                transient: false,
-            },
-            HostClass {
-                name: "Event",
-                parent: None,
-                methods: vec![
-                    ("initEvent", 1),
-                    ("preventDefault", 0),
-                    ("stopPropagation", 0),
-                    ("stopImmediatePropagation", 0),
-                ],
-                accessors: vec![
-                    ("type", false),
-                    ("target", false),
-                    ("srcElement", false),
-                    ("currentTarget", false),
-                    ("eventPhase", false),
-                    ("bubbles", false),
-                    ("cancelable", false),
-                    ("composed", false),
-                    ("isTrusted", false),
-                    ("defaultPrevented", false),
-                    ("timeStamp", false),
-                ],
-                unprovided: vec!["composedPath", "cancelBubble", "returnValue"],
                 transient: true,
-            },
-            HostClass {
-                name: "MouseEvent",
-                parent: Some(EVENT),
-                methods: vec![],
-                accessors: vec![],
-                unprovided: vec![
-                    "clientX",
-                    "clientY",
-                    "screenX",
-                    "screenY",
-                    "pageX",
-                    "pageY",
-                    "offsetX",
-                    "offsetY",
-                    "x",
-                    "y",
-                    "movementX",
-                    "movementY",
-                    "button",
-                    "buttons",
-                    "altKey",
-                    "ctrlKey",
-                    "shiftKey",
-                    "metaKey",
-                    "relatedTarget",
-                    "detail",
-                    "view",
-                    "which",
-                    "getModifierState",
-                    "fromElement",
-                    "toElement",
-                    "layerX",
-                    "layerY",
-                    "initMouseEvent",
-                    "sourceCapabilities",
-                    "initUIEvent",
-                    "pseudoTarget",
-                ],
-                transient: true,
-            },
-            HostClass {
-                name: "Window",
-                parent: Some(EVENT_TARGET),
-                methods: vec![],
-                accessors: with_handlers(
+                unforgeable: vec!["isTrusted"],
+                ..class(
+                    "Event",
+                    None,
                     vec![
-                        ("document", false),
-                        ("window", false),
-                        ("self", false),
-                        ("frames", false),
-                        ("parent", false),
-                        ("top", false),
-                        ("performance", false),
-                        ("innerWidth", false),
-                        ("innerHeight", false),
-                        ("scrollX", false),
-                        ("scrollY", false),
-                        ("pageXOffset", false),
-                        ("pageYOffset", false),
-                        ("devicePixelRatio", false),
+                        ("initEvent", 1),
+                        ("preventDefault", 0),
+                        ("stopPropagation", 0),
+                        ("stopImmediatePropagation", 0),
                     ],
-                    WINDOW_HANDLERS,
-                ),
-                unprovided: vec![
-                    "location",
-                    "history",
-                    "navigator",
-                    "localStorage",
-                    "sessionStorage",
-                    "outerWidth",
-                    "outerHeight",
-                    "screen",
-                    "screenX",
-                    "screenY",
-                    "screenLeft",
-                    "screenTop",
-                    "matchMedia",
-                    "getComputedStyle",
-                    "requestAnimationFrame",
-                    "cancelAnimationFrame",
-                    "requestIdleCallback",
-                    "cancelIdleCallback",
-                    "scroll",
-                    "scrollTo",
-                    "scrollBy",
-                    "open",
-                    "close",
-                    "alert",
-                    "confirm",
-                    "prompt",
-                    "print",
-                    "postMessage",
-                    "fetch",
-                    "crypto",
-                    "indexedDB",
-                    "caches",
-                    "customElements",
-                    "visualViewport",
-                    "origin",
-                    "isSecureContext",
-                    "opener",
-                    "frameElement",
-                    "length",
-                    "closed",
-                    "name",
-                    "status",
-                    "getSelection",
-                    "atob",
-                    "btoa",
-                    "structuredClone",
-                    "reportError",
-                ],
-                transient: false,
+                    vec![
+                        ("type", false),
+                        ("target", false),
+                        ("srcElement", false),
+                        ("currentTarget", false),
+                        ("eventPhase", false),
+                        ("bubbles", false),
+                        ("cancelable", false),
+                        ("composed", false),
+                        ("isTrusted", false),
+                        ("defaultPrevented", false),
+                        ("timeStamp", false),
+                    ],
+                )
             },
             HostClass {
-                name: "Performance",
-                parent: Some(EVENT_TARGET),
-                methods: vec![("now", 0)],
-                accessors: vec![("timing", false)],
-                unprovided: vec![
-                    "timeOrigin",
-                    "navigation",
-                    "memory",
-                    "eventCounts",
-                    "mark",
-                    "measure",
-                    "clearMarks",
-                    "clearMeasures",
-                    "clearResourceTimings",
-                    "getEntries",
-                    "getEntriesByName",
-                    "getEntriesByType",
-                    "setResourceTimingBufferSize",
-                    "toJSON",
-                ],
-                transient: false,
+                transient: true,
+                ..class("MouseEvent", Some(UI_EVENT), vec![], vec![])
             },
-            HostClass {
-                name: "PerformanceTiming",
-                parent: None,
-                methods: vec![],
-                accessors: TIMING_ATTRIBUTES
+            {
+                let mut window = class(
+                    "Window",
+                    Some(WINDOW_PROPERTIES),
+                    vec![],
+                    with_handlers(
+                        vec![
+                            ("document", false),
+                            ("window", false),
+                            ("self", false),
+                            ("frames", false),
+                            ("parent", false),
+                            ("top", false),
+                            ("performance", false),
+                            ("innerWidth", false),
+                            ("innerHeight", false),
+                            ("scrollX", false),
+                            ("scrollY", false),
+                            ("pageXOffset", false),
+                            ("pageYOffset", false),
+                            ("devicePixelRatio", false),
+                        ],
+                        WINDOW_HANDLERS,
+                    ),
+                );
+                // Chromium has them on the window itself, `[Global]`; the
+                // others are refused as globals.
+                window.unprovided.extend_from_slice(WINDOW_UNPROVIDED);
+                window
+            },
+            class(
+                "Performance",
+                Some(EVENT_TARGET),
+                vec![("now", 0)],
+                vec![("timing", false)],
+            ),
+            // `toJSON`, refused, reads `redirectStart`, `redirectEnd` and
+            // `secureConnectionStart`, which are refused too.
+            class(
+                "PerformanceTiming",
+                None,
+                vec![],
+                TIMING_ATTRIBUTES
                     .iter()
                     .map(|name| (*name, false))
                     .collect(),
-                // It lists `redirectStart`, `redirectEnd` and
-                // `secureConnectionStart`, which are refused.
-                unprovided: vec!["toJSON"],
-                transient: false,
-            },
-            // One class for every SVG element: `SVGElement`'s members,
-            // then those of the interfaces below it, which are refused.
+            ),
+            class(
+                "SVGElement",
+                Some(ELEMENT),
+                vec![],
+                with_handlers(vec![], HTML_ELEMENT_HANDLERS),
+            ),
+            class(
+                "MathMLElement",
+                Some(ELEMENT),
+                vec![],
+                with_handlers(vec![], HTML_ELEMENT_HANDLERS),
+            ),
+            class("HTMLDocument", Some(DOCUMENT), vec![], vec![]),
             HostClass {
-                name: "SVGElement",
-                parent: Some(ELEMENT),
-                methods: vec![],
-                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
-                unprovided: SVG_ELEMENT_MEMBERS
-                    .iter()
-                    .chain(SVG_SUBCLASS_MEMBERS)
-                    .copied()
-                    .collect(),
-                transient: false,
+                transient: true,
+                ..class("UIEvent", Some(EVENT), vec![], vec![])
             },
             HostClass {
-                name: "MathMLElement",
-                parent: Some(ELEMENT),
-                methods: vec![],
-                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
-                // `SVGElement`'s, less its first three.
-                unprovided: SVG_ELEMENT_MEMBERS[3..].to_vec(),
-                transient: false,
+                transient: true,
+                ..class("PointerEvent", Some(MOUSE_EVENT), vec![], vec![])
             },
-        ]
+            class("WindowProperties", Some(EVENT_TARGET), vec![], vec![]),
+        ];
+        // The interfaces of HTML and SVG elements below `HTMLElement` and
+        // `SVGElement`, whose own members are all refused.
+        for interface in generated() {
+            let parent = class_index(interface.parent);
+            classes.push(class(interface.name, parent, vec![], vec![]));
+        }
+        classes
     }
 
     fn release(&self, object: HostObject) {
@@ -2628,6 +2327,38 @@ impl Host for Dom {
 
     fn global(&self) -> Option<HostObject> {
         Some(THE_WINDOW)
+    }
+
+    fn refused_globals(&self) -> Vec<&'static str> {
+        crate::interfaces::WINDOW_NAMES.split(' ').collect()
+    }
+
+    fn construct(
+        &self,
+        cx: &mut HostContext<'_>,
+        name: &'static str,
+        args: Vec<HostValue>,
+    ) -> Result<HostValue, Error> {
+        match name {
+            "Event" => self.construct_event(cx, &args),
+            // `optional DOMString data = ""`.
+            "Text" | "Comment" => {
+                let data = match args.first() {
+                    None | Some(HostValue::Undefined) => Arc::from(""),
+                    Some(value) => dom_string(cx, value, name)?,
+                };
+                let mut document = self.document.borrow_mut();
+                let node = if name == "Text" {
+                    document.create_text(&*data)
+                } else {
+                    document.create_comment(&*data)
+                };
+                Ok(wrap(&document, Some(node)))
+            }
+            _ => Err(unsupported(format!(
+                "constructing `{name}` is not supported yet"
+            ))),
+        }
     }
 
     fn replaceable(&self) -> Vec<&'static str> {

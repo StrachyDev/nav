@@ -159,6 +159,71 @@ fn check_table(table: &str, minimum: usize) {
     assert!(count >= minimum, "only {count} cases");
 }
 
+/// The interface objects of the document's classes, and what the objects
+/// Nav makes say of themselves; `tests/data/gen-interfaces.js` generates
+/// the table.
+#[test]
+fn interfaces_are_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/interfaces.tsv"), 36);
+}
+
+/// What the interface objects cannot do exactly is refused: constructors
+/// the engine does not have, subclasses, `var` and functions declared over
+/// them, the window's globals the engine lacks, and the well-known symbols
+/// besides the tags.
+#[test]
+fn what_interfaces_cannot_do_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><p id=p>x</p></body></html>";
+    for script in [
+        "new EventTarget()",
+        "new Document()",
+        "new UIEvent('x')",
+        "new MouseEvent('click')",
+        "new PointerEvent('click')",
+        "class X extends HTMLElement {} new X()",
+        "class X extends Node {} new X()",
+        "class X extends Event {} new X('x')",
+        "class X extends Text {} new X()",
+        "var Text;",
+        "function Comment() {}",
+        "var HTMLDivElement = 1;",
+        "Node[Symbol.hasInstance]",
+        "Document.parseHTMLUnsafe",
+        "Document.parseHTML('')",
+        "HTMLScriptElement.supports('module')",
+        "typeof SpeechSynthesis",
+        "window.SpeechSynthesis",
+        "SpeechSynthesis = 1",
+        "window.alert",
+        "typeof requestResize",
+        "performance.interactionCount",
+        "performance.onresourcetimingbufferfull",
+        "document.childNodes",
+        "document.createElement('div').align",
+        "document.createElement('a').href",
+        "document.createElement('img').src",
+        "document.createEvent('MouseEvents').detail",
+        "document.body.onload",
+        "Object.getOwnPropertySymbols(Node.prototype)",
+        "Object.getPrototypeOf(Window.prototype)[Symbol.unscopables]",
+    ] {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+}
+
 /// What a browser answers with a `DOMException` is refused, not answered
 /// differently, and so are selectors the engine does not match exactly.
 #[test]
@@ -252,7 +317,7 @@ fn events_do_not_pile_up() {
     let _turn = turn();
     let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
     let limits = Limits {
-        max_objects: 3_000,
+        max_objects: 9_000,
         ..Limits::default()
     };
     for reference in [false, true] {
@@ -311,13 +376,19 @@ fn the_window_is_the_global_object() {
         );
         assert_eq!(run("'Proxy' in window").0, "true");
         assert_eq!(run("typeof window.Symbol").0, "\"function\"");
-        // What the browser keeps under well-known symbols is refused.
+        // The tags of the prototypes are given; what else the browser
+        // keeps under well-known symbols is refused.
+        assert_eq!(
+            run("[document.body[Symbol.toStringTag], window[Symbol.toStringTag], Symbol.toStringTag in document].join()").0,
+            "\"HTMLBodyElement,Window,true\""
+        );
         for script in [
-            "document.body[Symbol.toStringTag]",
-            "window[Symbol.toStringTag]",
             "document[Symbol.unscopables]",
-            "Symbol.toStringTag in document",
+            "document.body[Symbol.iterator]",
             "Object.getOwnPropertySymbols(Object.getPrototypeOf(document.body))",
+            "Object.defineProperty(document.body, Symbol.toStringTag, {value: 'x'})",
+            "document.body[Symbol.toStringTag] = 'x'",
+            "delete HTMLElement.prototype[Symbol.toStringTag]",
         ] {
             assert!(run(script).0.starts_with("!! "), "{script} refused");
         }
@@ -436,9 +507,6 @@ fn performance_timing_refuses_what_the_page_does_not_know() {
         "typeof performance.timing.toJSON",
         "JSON.stringify(performance.timing)",
         "const t = performance.timing; for (const k in t) t[k];",
-        "typeof PerformanceTiming",
-        "performance.timing instanceof PerformanceTiming",
-        "performance.timing[Symbol.toStringTag]",
         "Object.getOwnPropertySymbols(Object.getPrototypeOf(performance.timing))",
         "performance.timeOrigin",
         "performance.navigation",
@@ -475,10 +543,12 @@ fn scripts_make_and_dispatch_events_as_in_a_browser() {
     check_table(include_str!("data/create-event.tsv"), 24);
 }
 
-/// The members of the interfaces one class stands in for, as Chromium 156
+/// The members of the interfaces one class stood in for, as Chromium 156
 /// lists them in `tests/data/members.tsv` (`tests/data/gen-members.js`):
 /// each is on the object, and is refused, but for the event handlers,
-/// which read `null`.
+/// which read `null`. The members of the interfaces below `SVGElement` are
+/// on the prototype of the interface that has them, since each SVG element
+/// has its own interface: `tests/data/interfaces.tsv` checks each list.
 #[test]
 fn svg_mathml_and_mouse_events_have_chromiums_members() {
     let _turn = turn();
@@ -488,8 +558,9 @@ fn svg_mathml_and_mouse_events_have_chromiums_members() {
     for line in table.lines().filter(|line| !line.is_empty()) {
         let (interface, members) = line.split_once('\t').expect("a tab");
         let object = match interface {
-            "SVGElement" | "SVGElement subclasses" => {
-                "document.createElementNS('http://www.w3.org/2000/svg', 'g')"
+            "SVGElement" => "document.createElementNS('http://www.w3.org/2000/svg', 'g')",
+            "SVGElement subclasses" => {
+                "Object.getOwnPropertyNames(window).filter((n) => /^SVG.*Element$/.test(n))"
             }
             "MathMLElement" => {
                 "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi')"
@@ -503,6 +574,14 @@ fn svg_mathml_and_mouse_events_have_chromiums_members() {
                 .0
                 .expect("makes the object");
             for name in members.split(' ') {
+                if interface == "SVGElement subclasses" {
+                    let (result, _) = page.run_script(&format!(
+                        "o.filter((n) => Object.prototype.hasOwnProperty.call(window[n].prototype, '{name}')).length > 0"
+                    ));
+                    assert_eq!(result.expect("in").to_string(), "true", "{name}");
+                    count += 1;
+                    continue;
+                }
                 let (result, _) = page.run_script(&format!("'{name}' in o"));
                 assert_eq!(
                     result.expect("in").to_string(),
@@ -582,9 +661,6 @@ fn what_namespaces_and_created_events_cannot_answer_is_refused() {
         "document.getElementById('s').className".to_owned(),
         "document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi').focus()".to_owned(),
         // Interfaces the engine does not have.
-        "typeof SVGElement".to_owned(),
-        "document.getElementById('s') instanceof SVGElement".to_owned(),
-        "typeof MathMLElement".to_owned(),
         "typeof DOMException".to_owned(),
         // Selectors near an element outside HTML.
         "document.querySelector('svg')".to_owned(),
@@ -701,7 +777,7 @@ fn created_events_do_not_pile_up() {
     let _turn = turn();
     let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
     let limits = Limits {
-        max_objects: 3_000,
+        max_objects: 9_000,
         ..Limits::default()
     };
     for reference in [false, true] {

@@ -439,7 +439,11 @@ const ENGINE_GLOBALS: &[&str] = &[
 
 /// Makes the global object: the host's, or a plain object, with the
 /// engine's globals and `globalThis` as properties, not enumerable.
-fn make_global(host_global: Option<ObjectRef>) -> Result<(), Error> {
+fn make_global(
+    host_global: Option<ObjectRef>,
+    interfaces: Vec<(&'static str, JsValue)>,
+    refused: Vec<&'static str>,
+) -> Result<(), Error> {
     let browser = host_global.is_some();
     let global = match host_global {
         Some(global) => global,
@@ -469,17 +473,33 @@ fn make_global(host_global: Option<ObjectRef>) -> Result<(), Error> {
             configurable: true,
         },
     )?;
+    // The interface objects of the host, as Web IDL defines them.
+    for (name, value) in interfaces {
+        heap::define_own(
+            &global,
+            &global_key(name),
+            heap::Definition::Data {
+                value,
+                enumerable: false,
+                writable: true,
+                configurable: true,
+            },
+        )?;
+    }
     // The globals the engine lacks are accessors that refuse, rather than
     // properties that read `undefined`: the standard's always, and in a
-    // window those of browsers its class does not declare.
+    // window those of browsers its class does not declare, and those the
+    // host names.
     let missing: Vec<&str> = if browser {
         crate::parser::UNSUPPORTED_GLOBALS
             .iter()
             .copied()
             .filter(|name| !NODE_ONLY.contains(name))
+            .chain(refused)
+            .filter(|name| !matches!(*name, "undefined" | "NaN" | "Infinity"))
             .collect()
     } else {
-        STANDARD_MISSING.to_vec()
+        STANDARD_MISSING.iter().copied().chain(refused).collect()
     };
     for name in missing {
         if heap::has_in(&JsValue::string(name), &JsValue::Object(global.clone()))? {
@@ -516,6 +536,17 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
                 ErrorKind::Unsupported,
                 format!(
                     "declaring `{}`, a global of the host, is not supported yet",
+                    declaration.name
+                ),
+            ));
+        }
+        // A `var` or a function over an interface object would change its
+        // property; a lexical declaration shadows it, as in browsers.
+        if !declaration.kind.is_lexical() && crate::host::is_interface_name(&declaration.name) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "declaring `{}`, an interface of the host, with `var` or `function` is not supported yet",
                     declaration.name
                 ),
             ));
@@ -567,9 +598,9 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
 /// Installs the host: its classes, then its globals, as bindings scripts
 /// may read but not declare or assign.
 fn install_host(host: std::rc::Rc<dyn crate::Host>) -> Result<(), Error> {
-    let (globals, global) = crate::host::install(host)?;
-    make_global(global)?;
-    for (name, value) in globals {
+    let setup = crate::host::install(host)?;
+    make_global(setup.global, setup.interfaces, setup.refused)?;
+    for (name, value) in setup.globals {
         let cell = heap::new_cell(Some(value))?;
         BINDINGS.with(|bindings| {
             bindings.borrow_mut().insert(
@@ -720,7 +751,7 @@ impl Realm {
                 CLOCK.with(|clock| clock.borrow_mut().origin = Some(origin));
                 let ready = match host {
                     Some(factory) => install_host(factory()),
-                    None => make_global(None),
+                    None => make_global(None, Vec::new(), Vec::new()),
                 };
                 let failed = ready.is_err();
                 if reply.send(Reply::Ready(ready)).is_err() || failed {

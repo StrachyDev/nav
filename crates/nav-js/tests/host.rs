@@ -54,6 +54,7 @@ impl Host for Counters {
                 accessors: vec![],
                 unprovided: vec!["dispatchEvent"],
                 transient: false,
+                ..HostClass::default()
             },
             HostClass {
                 name: "Counter",
@@ -62,6 +63,7 @@ impl Host for Counters {
                 accessors: vec![("value", true), ("label", false)],
                 unprovided: vec![],
                 transient: false,
+                ..HostClass::default()
             },
         ]
     }

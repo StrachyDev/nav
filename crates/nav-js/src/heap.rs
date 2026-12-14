@@ -989,6 +989,9 @@ pub(crate) fn class_own_names(function: &ObjectRef) -> Option<Vec<Arc<str>>> {
     let inner = function.0.borrow();
     match &inner.callable {
         Some(Callable::Script { meta, .. }) if meta.kind.is_class() => {}
+        // A function of the host: its interface objects keep their
+        // properties in the list.
+        Some(Callable::Host { .. }) => {}
         _ => return None,
     }
     let stored = inner
@@ -1225,6 +1228,11 @@ pub(crate) fn delete_property(
                 });
             }
             if let Key::Symbol(symbol) = &name {
+                // The tag of a prototype of the host, which
+                // `Object.prototype.toString` reads.
+                if crate::host::is_prototype(object) && builtins::symbol::is_well_known(symbol) {
+                    return Err(builtins::symbol::unprovided(symbol));
+                }
                 let callable = object.0.borrow().callable.clone();
                 if builtin_symbol_own(class, callable.as_ref(), symbol)?.is_some() {
                     return Err(Error::new(
@@ -1467,7 +1475,7 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
                 return Ok(meta.kind.is_constructor() && !meta.is_async);
             }
             Some(Callable::Builtin(builtin)) => return Ok(is_constructor(builtin)),
-            Some(Callable::Host { .. }) => return Ok(false),
+            Some(Callable::Host { member, .. }) => return Ok(crate::host::is_constructor(member)),
             Some(Callable::Bound { .. }) => match bound_parts(&function)?.0 {
                 JsValue::Function(target) => function = target,
                 _ => return Ok(false),
@@ -1559,6 +1567,16 @@ pub(crate) fn make_class(
         drop(previous);
     }
     Ok(prototype)
+}
+
+/// Makes the function `function` inherit from the function `parent`, as an
+/// interface object of the host inherits from its parent's.
+pub(crate) fn set_function_parent(function: &ObjectRef, parent: &ObjectRef) {
+    let previous = std::mem::replace(
+        &mut function.0.borrow_mut().proto,
+        JsValue::Function(parent.clone()),
+    );
+    drop(previous);
 }
 
 /// Defines a method (`Data`) or an accessor of a class on `target`: not
@@ -1710,6 +1728,60 @@ pub(crate) fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::RegExpConstructor
             | Builtin::DateConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
+}
+
+/// The `Symbol.toStringTag` an object has or inherits as data, as the
+/// prototypes of the host's classes have it; scripts cannot define one
+/// yet, and the engine's own objects tag by their class.
+pub(crate) fn string_tag(object: &ObjectRef) -> Option<Arc<str>> {
+    let mut current = object.clone();
+    for _ in 0..MAX_PROTO_CHAIN {
+        let next = {
+            let inner = current.0.borrow();
+            let found = inner
+                .properties
+                .iter()
+                .find_map(|property| match &property.key {
+                    Key::Symbol(symbol)
+                        if builtins::symbol::which(symbol)
+                            == Some(builtins::symbol::WellKnown::ToStringTag) =>
+                    {
+                        Some(match &property.slot {
+                            Slot::Data(JsValue::String(text)) => Some(Arc::clone(text)),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                });
+            if let Some(found) = found {
+                return found;
+            }
+            match &inner.proto {
+                JsValue::Object(next) | JsValue::Function(next) => next.clone(),
+                _ => return None,
+            }
+        };
+        current = next;
+    }
+    None
+}
+
+/// Gives a prototype of the host its `Symbol.toStringTag`, read-only, not
+/// enumerable, configurable, as Web IDL does; scripts may not define one.
+pub(crate) fn define_string_tag(object: &ObjectRef, tag: &str) {
+    let previous = put_property(
+        &mut object.0.borrow_mut().properties,
+        Property {
+            key: Key::Symbol(builtins::symbol::well_known(
+                builtins::symbol::WellKnown::ToStringTag,
+            )),
+            slot: Slot::Data(JsValue::string(tag)),
+            enumerable: false,
+            writable: false,
+            configurable: true,
+        },
+    );
+    drop(previous);
 }
 
 /// The tag `Object.prototype.toString` shows for an object.
@@ -2961,14 +3033,15 @@ pub(crate) fn own_descriptor(
             }))
         }
         (Class::Function, _) => match (&callable, name.as_name().map(|name| &**name)) {
-            (Some(Callable::Script { .. } | Callable::Bound { .. }), Some("length" | "name")) => {
-                Ok(Some(Definition::Data {
-                    value: get(&JsValue::Function(object.clone()), key)?,
-                    enumerable: false,
-                    writable: false,
-                    configurable: true,
-                }))
-            }
+            (
+                Some(Callable::Script { .. } | Callable::Bound { .. } | Callable::Host { .. }),
+                Some("length" | "name"),
+            ) => Ok(Some(Definition::Data {
+                value: get(&JsValue::Function(object.clone()), key)?,
+                enumerable: false,
+                writable: false,
+                configurable: true,
+            })),
             (Some(Callable::Script { .. }), Some("prototype")) => {
                 if !has_own(object, key)? {
                     return Ok(None);
@@ -2977,7 +3050,9 @@ pub(crate) fn own_descriptor(
                 get(&JsValue::Function(object.clone()), key)?;
                 own_descriptor(object, key)
             }
-            (Some(Callable::Script { .. } | Callable::Bound { .. }), _) => Ok(None),
+            (Some(Callable::Script { .. } | Callable::Bound { .. } | Callable::Host { .. }), _) => {
+                Ok(None)
+            }
             _ => refuse("a property of a built-in function"),
         },
         (Class::Namespace(_), _) => refuse("a property of a built-in object"),
@@ -3078,6 +3153,9 @@ fn describe_target(object: &ObjectRef) -> String {
         Class::Array => "[object Array]".to_owned(),
         Class::Function => format!("function '{}'", function_source(object)),
         Class::Internal(_) => format!("object '{}'", internal_text(object)),
+        Class::Object if crate::host::is_prototype(object) => {
+            format!("object '{}'", internal_text(object))
+        }
         _ => "object '#<Object>'".to_owned(),
     }
 }
@@ -3251,8 +3329,15 @@ fn object_assign(
             .find(|property| property.key == name)
             .map(|property| (property.slot.clone(), property.writable));
         match found {
+            // V8 names the holder of the accessor in its error: done for
+            // the prototypes of the host, `#<Element>` for `tagName`.
             Some((Slot::Accessor { set, .. }, _)) => {
-                return accessor_write(object, &name, set, strict);
+                let holder = if crate::host::is_prototype(&next) {
+                    &next
+                } else {
+                    object
+                };
+                return accessor_write(holder, &name, set, strict);
             }
             Some((Slot::Data(_) | Slot::Cell(_), false)) => {
                 return read_only(describe_target(object));
@@ -3335,6 +3420,7 @@ fn accessor_write(
             return Err(type_error(format!(
                 "Cannot set property {name} of {} which has only a getter",
                 match object.class() {
+                    Class::Object if crate::host::is_prototype(object) => internal_text(object),
                     Class::Object | Class::Error => "#<Object>".to_owned(),
                     Class::Internal(_) => internal_text(object),
                     _ => describe_target(object),
@@ -3785,6 +3871,7 @@ pub(crate) fn define_literal(
 }
 
 /// A property to define.
+#[derive(Clone)]
 pub(crate) enum Definition {
     Data {
         value: JsValue,
@@ -4079,6 +4166,14 @@ fn append_object(
             return check_length(text);
         }
         Conversion::Class => {}
+    }
+    if matches!(object.class(), Class::Object | Class::Internal(_))
+        && let Some(tag) = string_tag(object)
+    {
+        text.push_str("[object ");
+        text.push_str(&tag);
+        text.push(']');
+        return check_length(text);
     }
     match object.class() {
         Class::Object | Class::Error | Class::Function | Class::Cell => {

@@ -1839,8 +1839,14 @@ impl<'a> Machine<'a> {
                     self.depth -= 1;
                     return result;
                 }
-                Callable::Host { .. } => {
-                    return Err(type_error(format!("{text} is not a constructor")));
+                Callable::Host { member, .. } => {
+                    self.limits.tick(&mut self.steps)?;
+                    self.limits.check_depth(self.depth)?;
+                    self.depth += 1;
+                    let result =
+                        crate::host::construct(self, member, function, args, &new_target, text);
+                    self.depth -= 1;
+                    return result;
                 }
                 Callable::Bound { .. } => {
                     let (target, _, mut bound_args) = heap::bound_parts(function)?;

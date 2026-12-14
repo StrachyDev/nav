@@ -3209,6 +3209,173 @@ Ce n'est pas petit : déplacer le chargement des sous-ressources avant les
 scripts, un crochet `Send` qui porte la cascade et la mise en page,
 l'invalidation par génération. `clientWidth` reste donc refusé.
 
+### M6af — objets d'interface des classes de l'hôte (étape 6, reprise pour YouTube)
+
+Les classes de l'hôte n'avaient pas d'objet d'interface : `typeof Document`
+lisait `"undefined"` sans refus, `Object.prototype.toString.call(x)` et
+`String(x)` donnaient `[object Object]`, `x.constructor` était `Object`, le
+message d'une écriture en mode strict sur un accesseur sans `set` nommait
+`#<Object>`, et `performance.interactionCount` ou
+`performance.onresourcetimingbufferfull` lisaient `undefined`. Relevé dans
+Chromium 156 (`156.0.8078.129`), sur une page vide servie en HTTP.
+
+**Ce que fait Chromium.**
+
+- Chaque interface a un objet d'interface, propriété propre de la fenêtre
+  `{writable, configurable}` non énumérable : une fonction (`typeof`
+  `"function"`), de `name` l'interface, de `length` 0 (1 pour `Event`,
+  `UIEvent`, `MouseEvent`, `PointerEvent`), dont le `prototype` (ni
+  modifiable, ni énumérable, ni configurable) est le prototype de ses
+  objets, qui a en retour un `constructor` `{writable, configurable}` ;
+  l'objet d'interface hérite de celui du parent (`Object.getPrototypeOf(HTMLElement) === Element`),
+  ou de `Function.prototype` ; `Function.prototype.toString` donne
+  `function Document() { [native code] }` ; `Symbol.hasInstance` n'est pas
+  propre.
+- Chaque prototype a un `Symbol.toStringTag` propre, le nom de l'interface,
+  en lecture seule, non énumérable, configurable : `Object.prototype.toString`
+  et `String(x)` le lisent par la chaîne (`[object HTMLElement]` pour
+  `HTMLElement.prototype` et pour `Object.create(HTMLElement.prototype)`).
+- Les constantes (`Node.ELEMENT_NODE`, `Event.AT_TARGET`, `Window.TEMPORARY`,
+  celles de `HTMLMediaElement`, du SVG…) sont sur l'objet d'interface et sur
+  le prototype, `{enumerable}` seulement.
+- Appeler une interface sans constructeur lève `TypeError: Illegal
+  constructor`, la construire `Failed to construct 'Node': Illegal
+  constructor`. Les interfaces des éléments HTML (`[HTMLConstructor]`) et
+  celles qui ont un constructeur lèvent à l'appel `Failed to construct 'X':
+  Please use the 'new' operator, this DOM object constructor cannot be
+  called as a function.` ; construire un élément HTML sans élément
+  personnalisé lève `Illegal constructor`. Ont un constructeur :
+  `EventTarget`, `Document`, `Text`, `Comment`, `Event`, `UIEvent`,
+  `MouseEvent`, `PointerEvent` (et `Image`, constructeur nommé, M6ag).
+- **L'interface dépend de l'objet, pas seulement de la classe de Nav** :
+  `document` est un `HTMLDocument` (sous `Document`, sans membre propre),
+  un `div` un `HTMLDivElement`, un `<svg>` un `SVGSVGElement` (sous
+  `SVGGraphicsElement`), l'événement de `click()` un `PointerEvent`, et
+  `MouseEvent` hérite d'`UIEvent`. Entre `Window.prototype` et
+  `EventTarget.prototype` se tient `WindowProperties`, sans objet
+  d'interface ni `constructor`, d'étiquette `WindowProperties`.
+- `new Event(type, init)` : `type` par `ToString` (un symbole lève `Failed to
+  construct 'Event': Cannot convert a Symbol value to a string`), puis le
+  dictionnaire, `undefined` ou `null` pour rien, un objet (fonction et
+  tableau compris) dont `bubbles`, `cancelable`, `composed` sont lus dans cet
+  ordre, par `ToBoolean` ; un nombre, une chaîne, un booléen ou un symbole
+  lève `The provided value is not of type 'EventInit'.` L'événement est
+  initialisé, non sûr (`isTrusted` faux, aussi dans les écouteurs),
+  `timeStamp` l'instant de sa création. `new Text(data)` et
+  `new Comment(data)` : `data` absent ou `undefined` donne `""`, sinon
+  `ToString` (`null` → `"null"`), un nœud détaché du document.
+- `isTrusted` est une propriété propre de chaque événement
+  (`[LegacyUnforgeable]`), absente d'`Event.prototype`.
+- Le message d'une écriture en mode strict sur un accesseur sans `set` nomme
+  le **détenteur** de l'accesseur : `div.tagName = 1` donne `Cannot set
+  property tagName of #<Element> which has only a getter`, et de même sur
+  `Object.create(div)` ; `p.ELEMENT_NODE = 5` donne `… read only property
+  'ELEMENT_NODE' of object '#<HTMLParagraphElement>'`.
+- Le nom d'un élément HTML donne son interface par une table (`a` →
+  `HTMLAnchorElement`, `listing` et `xmp` → `HTMLPreElement`, `layer`,
+  `nolayer`, `b`, `nav`… → `HTMLElement`, `applet`, `blink`, `image`,
+  `menuitem`, `portal`, `svg`, `math` → `HTMLUnknownElement`) ; hors table,
+  un nom d'élément personnalisé valide donne `HTMLElement`, avec la règle
+  assouplie de Chromium 156 : une minuscule ASCII d'abord, un tiret, pas de
+  majuscule ASCII, hors des huit noms réservés (`annotation-xml`,
+  `font-face`…) : `a-`, `a-é`, `a-;`, `a-:b`, `a.b-c` sont des `HTMLElement` ;
+  `aé`, `a_b`, `a.b` des `HTMLUnknownElement`. En SVG, la casse compte
+  (`feblend`, `SVG` sont des `SVGElement`).
+- La fenêtre de Chromium a 1 225 propriétés propres, dont 960 interfaces.
+
+**Mécanisme (`nav-js`).** `HostClass` gagne `interface` (`Interface::Hidden`,
+`Illegal`, `Html` ou `Constructor(length)`), `constants`, `statics` (membres
+statiques refusés) et `unforgeable` ; `Host` gagne `named_constructors`,
+`construct(cx, nom, args)` et `refused_globals`. `host::install` fait les
+prototypes dans l'ordre des parents (une classe peut désormais venir avant
+son parent dans la liste), leur pose l'étiquette (`heap::define_string_tag`,
+le seul chemin qui pose un symbole bien connu ; `refuse_protocol` refuse
+toujours qu'un script en définisse), les constantes, puis un objet
+d'interface par classe non cachée : une fonction `Callable::Host` dont le
+membre est marqué interface, qui hérite de l'objet d'interface de l'ancêtre
+le plus proche (`heap::set_function_parent`). Le royaume les pose sur l'objet
+global avant les globaux refusés. Les trois exécutions passent par les
+mêmes chemins : l'appel par `host::call` (qui lève l'erreur de
+l'interface), la construction par `host::construct`, appelé par l'IR typé
+(`exec`, dont le code natif hérite pour tout ce qui n'est pas numérique) et
+par l'interprète de référence ; `heap::is_constructor_value` reconnaît ces
+fonctions, si bien que `class X extends HTMLElement {}` se définit, et
+construire une sous-classe est refusé. `Object.prototype.toString` et la
+conversion des objets en chaîne lisent l'étiquette par la chaîne
+(`heap::string_tag`) ; `Object.getOwnPropertyDescriptor` donne `name` et
+`length` d'une fonction de l'hôte, `Object.getOwnPropertyNames` les noms
+d'un objet d'interface ; le message d'un accesseur sans `set` nomme le
+prototype de l'hôte qui le détient, et une écriture refusée sur un
+prototype de l'hôte le nomme `#<Node>`.
+
+**Ce que Nav fournit (`nav-dom-js`).** Les objets d'interface de toutes ses
+classes, et des classes nouvelles pour être exact objet par objet :
+`HTMLDocument`, `UIEvent`, `PointerEvent` (l'événement de `click()`),
+`WindowProperties` (cachée), et les 148 interfaces `HTML…Element` et
+`SVG…Element` de la fenêtre de Chromium (dont les abstraites
+`HTMLMediaElement`, `SVGGraphicsElement`, `SVGGeometryElement`…), chacune
+sous son parent. `src/interfaces.rs` donne pour chaque interface de
+Chromium son parent, les membres propres de son prototype, ses constantes,
+ses statiques et ce que font l'appel et la construction ; les noms des
+éléments HTML et SVG qui ont une interface à eux ; les propriétés propres
+de la fenêtre. Chaque classe fournit ce qu'elle fournissait, et **tous les
+autres membres propres de Chromium sont refusés**, calculés par différence
+au lieu des listes écrites à la main (ce qui ajoute `interactionCount` et
+`onresourcetimingbufferfull` à `Performance`, `when` à `EventTarget`,
+`ATTRIBUTE_NODE`… sont fournis comme constantes). L'élément prend la classe
+de son nom (table, puis la règle des éléments personnalisés, sinon
+`HTMLUnknownElement`) : `[object HTMLDivElement]`, jamais `[object
+HTMLElement]` pour un `div`. Les membres que l'ancienne classe
+`HTMLElement` refusait pour tous (`value`, `href`, `src`, `type`, `name`,
+`checked`, `disabled`) ne sont plus sur `HTMLElement.prototype`, où
+Chromium ne les a pas : `div.value` lit `undefined` comme dans Chromium, et
+`a.href` est refusé par `HTMLAnchorElement`. De même les membres des
+interfaces SVG sont sur l'interface qui les a. Constructeurs fournis :
+`Event(type, init)`, `Text(data)`, `Comment(data)`. Les globaux de la
+fenêtre de Chromium que ni le moteur ni le document n'ont (environ 900 :
+`SpeechSynthesis`, `alert` hors de `Window`, `trustedTypes`…) sont refusés
+sur l'objet global (`Host::refused_globals`), en lecture, en écriture et
+par `typeof` ; `'X' in window` est vrai, comme dans Chromium.
+
+**Refusé.** Construire `EventTarget`, `Document`, `UIEvent`, `MouseEvent`,
+`PointerEvent` ; construire une sous-classe d'une interface (éléments
+personnalisés compris) ; `var` et les fonctions déclarées au niveau
+supérieur sur le nom d'une interface (Chromium garde la propriété ou la
+redéfinit ; `let` la masque, comme dans Chromium) ; les statiques
+(`Document.parseHTML`, `HTMLScriptElement.supports`) ; supprimer
+l'étiquette d'un prototype ; les autres symboles bien connus des prototypes
+(`Symbol.unscopables`, la liste des symboles propres) ;
+`Function.prototype[Symbol.hasInstance]`, comme avant ; `DOMException`.
+
+**Écarts gardés.** Les membres de la fenêtre restent sur `Window.prototype`
+(Chromium les a propres, M6ae) : la table compare les noms propres de
+`Window.prototype` hors de ceux-là. Un membre refusé est un accesseur, même
+là où Chromium a une méthode ou une donnée (déjà le cas). `UNSUPPORTED_GLOBALS`
+garde les noms désormais fournis (`Event`, `Node`, `Element`, `HTMLElement`,
+`EventTarget`, `PerformanceTiming`, `SVGElement`, `MathMLElement`,
+`Image`) : dans une page, l'objet global les a et ils se lisent ; la liste
+ne joue plus que pour un royaume sans hôte (où `typeof Event` doit rester
+refusé : Node l'a, une page aussi) et pour refuser leur déclaration au
+niveau supérieur, même par `let`.
+
+**Coût.** Une page fait désormais environ 5 500 objets au démarrage
+(prototypes, objets d'interface, deux fonctions par membre refusé, une par
+global refusé) ; les tests qui plafonnaient une page à 3 000 objets pour
+vérifier que 5 000 événements ne s'accumulent pas la plafonnent à 9 000.
+
+Vérification : 36 cas calculés par Chromium dans `tests/data/interfaces.tsv`
+(`tests/data/gen-interfaces.js` : chaque interface, ses descripteurs, ses
+constantes, ses statiques, les erreurs d'appel et de construction, la liste
+triée des noms propres de son prototype ; ce que disent d'eux-mêmes les
+éléments de 150 noms HTML et 77 noms SVG, les nœuds analysés, les
+événements, `performance` ; les constructeurs et leurs dictionnaires ; les
+messages qui nomment le détenteur ; `instanceof`), et 31 refus, dans les deux
+interprètes. Changé dans les tests existants : `typeof PerformanceTiming`,
+`instanceof PerformanceTiming`, `typeof SVGElement`, `typeof MathMLElement`,
+`document.body[Symbol.toStringTag]`, `window[Symbol.toStringTag]` et
+`Symbol.toStringTag in document` ne sont plus refusés ; les membres des
+interfaces SVG sont cherchés sur l'interface qui les a, non plus sur `g`.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3278,6 +3445,7 @@ l'invalidation par génération. `clientWidth` reste donc refusé.
 | 2026-12-14 | — | M6ac | `performance.timing` sur l'horloge du royaume, instants de `DOMContentLoaded` et `load` ; redirections, connexion chiffrée et `toJSON` refusés | 11 cas identiques à Chromium ; YouTube : toujours 12 scripts en échec, plus aucun sur `timing` (les trois vont plus loin et s'arrêtent sur `document.visibilityState` et deux fois `postMessage`) |
 | 2026-12-14 | — | M6ad | `createElementNS` (espaces HTML, SVG, MathML, `null` et autres ; classes `SVGElement` et `MathMLElement` ; `namespaceURI`, `prefix`, `localName`), `createEvent` (`Event` et ses alias, `MouseEvent(s)`), `initEvent`, `dispatchEvent`, `timeStamp` sur l'horloge du royaume ; préfixes, `DOMException`, options, autres interfaces d'événements et sélecteurs près d'un élément hors HTML refusés | 44 cas identiques à Chromium, 511 membres relevés, 84 refus ; YouTube : toujours 12 scripts en échec, plus aucun sur `createElementNS` ni `createEvent` (à leur place : `animate` d'`Element` et `navigator` de la fenêtre) |
 | 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
+| 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 36 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 
 ## 8. Questions ouvertes
 

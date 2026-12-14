@@ -441,7 +441,10 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 JsValue::Boolean(_) => "Boolean".to_owned(),
                 JsValue::Symbol(_) => "Symbol".to_owned(),
                 JsValue::Function(_) => "Function".to_owned(),
-                JsValue::Object(object) => heap::tag(object).to_owned(),
+                JsValue::Object(object) => match heap::string_tag(object) {
+                    Some(tag) => tag.to_string(),
+                    None => heap::tag(object).to_owned(),
+                },
             };
             JsValue::String(Arc::from(format!("[object {tag}]")))
         }

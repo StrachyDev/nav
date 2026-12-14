@@ -67,8 +67,28 @@ pub enum HostValue {
     Script(Handle),
 }
 
+/// What a class's interface object, the global of its name, does when a
+/// script calls or constructs it, as Web IDL and Chromium make it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Interface {
+    /// No interface object: no global, and no `constructor` on the
+    /// prototype, as `WindowProperties`.
+    Hidden,
+    /// No constructor: calling it throws `TypeError: Illegal constructor`,
+    /// constructing it `Failed to construct 'X': Illegal constructor`.
+    #[default]
+    Illegal,
+    /// `[HTMLConstructor]`, the interfaces of HTML elements: calling it
+    /// throws that `new` is needed; constructing it, without a custom
+    /// element, `Failed to construct 'X': Illegal constructor`.
+    Html,
+    /// A constructor of `length`: calling it throws that `new` is needed;
+    /// constructing it asks [`Host::construct`].
+    Constructor(u32),
+}
+
 /// A class of host objects: what its prototype provides.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HostClass {
     pub name: &'static str,
     /// The class whose prototype this one's inherits from; without one, it
@@ -86,6 +106,18 @@ pub struct HostClass {
     /// are not kept, the host makes each once with [`HostContext::wrap`],
     /// and [`Host::release`] tells it when the scripts let go of one.
     pub transient: bool,
+    /// Its interface object, a global of its name.
+    pub interface: Interface,
+    /// Constants, on the interface object and on the prototype: read-only,
+    /// enumerable, not configurable, as Web IDL makes them.
+    pub constants: Vec<(&'static str, f64)>,
+    /// Static members of the interface object the host does not provide:
+    /// reading or writing them is refused.
+    pub statics: Vec<&'static str>,
+    /// Accessors among `accessors` that each object has as its own
+    /// property, enumerable and not configurable, rather than its
+    /// prototype: `[LegacyUnforgeable]`, as `isTrusted` of events.
+    pub unforgeable: Vec<&'static str>,
 }
 
 /// What a script asks of a member of a host class.
@@ -126,6 +158,34 @@ pub trait Host {
     /// listed here is refused still.
     fn replaceable(&self) -> Vec<&'static str> {
         Vec::new()
+    }
+
+    /// Named constructors, as `Image`: a global of the name, whose
+    /// `prototype` is the prototype of the class given, with the `length`
+    /// given; constructing it asks [`Host::construct`] with its name.
+    fn named_constructors(&self) -> Vec<(&'static str, u32, u32)> {
+        Vec::new()
+    }
+
+    /// Globals browsers have that the engine and the host do not provide:
+    /// the global object refuses them, read or written, rather than not
+    /// having them.
+    fn refused_globals(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// `new name(...args)`, for an interface with a constructor or a named
+    /// constructor: the object made. What it returns as an error is thrown.
+    fn construct(
+        &self,
+        cx: &mut HostContext<'_>,
+        name: &'static str,
+        args: Vec<HostValue>,
+    ) -> Result<HostValue, Error> {
+        let _ = (cx, args);
+        Err(unsupported(format!(
+            "constructing `{name}` is not supported yet"
+        )))
     }
 
     /// Runs `member` on `this`, an object of its class or of a subclass:
@@ -214,6 +274,11 @@ impl HostContext<'_> {
     /// Whether `handle` is a function.
     pub fn is_function(&self, handle: Handle) -> bool {
         matches!(handle_value(handle), Ok(JsValue::Function(_)))
+    }
+
+    /// Whether `value` is a symbol.
+    pub fn is_symbol(&self, value: &HostValue) -> bool {
+        matches!(value, HostValue::Script(handle) if matches!(handle_value(*handle), Ok(JsValue::Symbol(_))))
     }
 
     /// Whether two handles hold the same value, as `===` says.
@@ -314,6 +379,8 @@ struct Installed {
     /// The setter of a `[Replaceable]` member: it defines a data property
     /// on its receiver.
     replaceable: bool,
+    /// An interface object or a named constructor, named `member.name`.
+    interface: Option<Interface>,
 }
 
 #[derive(Default)]
@@ -322,6 +389,11 @@ struct State {
     classes: Vec<HostClass>,
     prototypes: Vec<ObjectRef>,
     members: Vec<Installed>,
+    /// The names of the interface objects and named constructors.
+    interfaces: Vec<&'static str>,
+    /// The own properties each object of a class gets, its ancestors'
+    /// included.
+    unforgeable: Vec<Vec<(PropertyKey, Definition)>>,
     wrappers: HashMap<HostObject, ObjectRef>,
     handles: Vec<Option<JsValue>>,
     free: Vec<u32>,
@@ -399,37 +471,143 @@ fn missing_host() -> Error {
     Error::new(ErrorKind::Internal, "the realm has no host")
 }
 
-/// Installs `host` in the realm of this thread: a prototype for each class,
-/// then its globals. Returns the globals, as script values.
-/// What installing a host gives the realm: the globals it defines as
-/// bindings, and the wrapper of its global object, if it has one.
-pub(crate) type HostSetup = (Vec<(&'static str, JsValue)>, Option<ObjectRef>);
+/// What installing a host gives the realm.
+pub(crate) struct HostSetup {
+    /// The globals it defines as bindings.
+    pub(crate) globals: Vec<(&'static str, JsValue)>,
+    /// The wrapper of its global object, if it has one.
+    pub(crate) global: Option<ObjectRef>,
+    /// The interface objects and named constructors, by name, which the
+    /// global object has as properties.
+    pub(crate) interfaces: Vec<(&'static str, JsValue)>,
+    /// The globals the global object refuses.
+    pub(crate) refused: Vec<&'static str>,
+}
 
+/// The prototypes of the classes, each made after its parent's, whatever
+/// their order in the list.
+fn make_prototypes(classes: &[HostClass]) -> Result<Vec<ObjectRef>, Error> {
+    let mut prototypes: Vec<Option<ObjectRef>> = vec![None; classes.len()];
+    let mut left = classes.len();
+    while left > 0 {
+        let mut progress = false;
+        for (index, class) in classes.iter().enumerate() {
+            if prototypes[index].is_some() {
+                continue;
+            }
+            // A class without parent inherits from `Object.prototype`.
+            let prototype = match class.parent.map(|parent| parent as usize) {
+                None => heap::new_object(Vec::new())?,
+                Some(parent) => match prototypes.get(parent) {
+                    Some(Some(parent)) => {
+                        heap::new_object_with_proto(&JsValue::Object(parent.clone()))?
+                    }
+                    Some(None) => continue,
+                    None => {
+                        return Err(Error::new(
+                            ErrorKind::Internal,
+                            "a host class has an unknown parent",
+                        ));
+                    }
+                },
+            };
+            prototypes[index] = Some(prototype);
+            left -= 1;
+            progress = true;
+        }
+        if !progress {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "the host classes inherit from each other in a cycle",
+            ));
+        }
+    }
+    Ok(prototypes.into_iter().flatten().collect())
+}
+
+/// An accessor that refuses a member the host does not provide, read or
+/// written.
+fn refusing_accessor(
+    members: &mut Vec<Installed>,
+    class: u32,
+    name: &'static str,
+) -> Result<Definition, Error> {
+    let mut accessor = |access: Access, label: String| -> Result<JsValue, Error> {
+        let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+        members.push(Installed {
+            member: Member {
+                class,
+                name,
+                access,
+            },
+            unprovided: true,
+            replaceable: false,
+            interface: None,
+        });
+        Ok(JsValue::Function(heap::new_function(
+            Callable::Host {
+                member,
+                name: Arc::from(label),
+                length: u32::from(access == Access::Set),
+            },
+            Vec::new(),
+        )?))
+    };
+    let get = accessor(Access::Get, format!("get {name}"))?;
+    let set = accessor(Access::Set, format!("set {name}"))?;
+    Ok(Definition::Accessor {
+        get: Some(get),
+        set: Some(set),
+        enumerable: true,
+        configurable: true,
+    })
+}
+
+/// A constant of Web IDL: read-only, enumerable, not configurable.
+fn define_constant(target: &ObjectRef, name: &str, value: f64) -> Result<(), Error> {
+    heap::define_own(
+        target,
+        &PropertyKey::from_name(Arc::from(name)),
+        Definition::Data {
+            value: JsValue::Number(value),
+            enumerable: true,
+            writable: false,
+            configurable: false,
+        },
+    )
+}
+
+/// `prototype` of an interface object or a named constructor.
+fn define_prototype(function: &ObjectRef, prototype: &ObjectRef) -> Result<(), Error> {
+    heap::define_own(
+        function,
+        &PropertyKey::from_name(Arc::from("prototype")),
+        Definition::Data {
+            value: JsValue::Object(prototype.clone()),
+            enumerable: false,
+            writable: false,
+            configurable: false,
+        },
+    )
+}
+
+/// Installs `host` in the realm of this thread: a prototype for each class,
+/// with its members, its tag and its constants, the interface objects and
+/// the named constructors, then its globals.
 pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
     let classes = host.classes();
     let global = host.global();
     let replaceable = host.replaceable();
-    let mut prototypes: Vec<ObjectRef> = Vec::with_capacity(classes.len());
+    let prototypes = make_prototypes(&classes)?;
     let mut members = Vec::new();
     // The members the global object has as its own properties, defined on
     // it once its wrapper is made.
     let mut own: Vec<(PropertyKey, Definition)> = Vec::new();
+    let mut unforgeable: Vec<Vec<(PropertyKey, Definition)>> = vec![Vec::new(); classes.len()];
     for (index, class) in classes.iter().enumerate() {
         let class_id = u32::try_from(index).unwrap_or(u32::MAX);
         let is_global = global.is_some_and(|global| global.class == class_id);
-        // A class without parent inherits from `Object.prototype`.
-        let prototype = match class.parent.map(|parent| parent as usize) {
-            Some(parent) if parent < index => {
-                heap::new_object_with_proto(&JsValue::Object(prototypes[parent].clone()))?
-            }
-            Some(_) => {
-                return Err(Error::new(
-                    ErrorKind::Internal,
-                    "a host class must come after its parent",
-                ));
-            }
-            None => heap::new_object(Vec::new())?,
-        };
+        let prototype = &prototypes[index];
         for &(name, length) in &class.methods {
             let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
             members.push(Installed {
@@ -440,6 +618,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                 },
                 unprovided: false,
                 replaceable: false,
+                interface: None,
             });
             let function = heap::new_function(
                 Callable::Host {
@@ -450,7 +629,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                 Vec::new(),
             )?;
             heap::define_own(
-                &prototype,
+                prototype,
                 &PropertyKey::from_name(Arc::from(name)),
                 Definition::Data {
                     value: JsValue::Function(function),
@@ -471,6 +650,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                 },
                 unprovided: false,
                 replaceable: false,
+                interface: None,
             });
             let get = heap::new_function(
                 Callable::Host {
@@ -490,6 +670,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                     },
                     unprovided: false,
                     replaceable: replaces,
+                    interface: None,
                 });
                 Some(JsValue::Function(heap::new_function(
                     Callable::Host {
@@ -511,55 +692,169 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
             };
             if replaces {
                 own.push((key, definition));
+            } else if class.unforgeable.contains(&name) {
+                let Definition::Accessor { get, set, .. } = definition else {
+                    continue;
+                };
+                unforgeable[index].push((
+                    key,
+                    Definition::Accessor {
+                        get,
+                        set,
+                        enumerable: true,
+                        configurable: false,
+                    },
+                ));
             } else {
-                heap::define_own(&prototype, &key, definition)?;
+                heap::define_own(prototype, &key, definition)?;
             }
         }
         for &name in &class.unprovided {
-            let mut accessor = |access: Access, label: String| -> Result<JsValue, Error> {
-                let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
-                members.push(Installed {
-                    member: Member {
-                        class: class_id,
-                        name,
-                        access,
-                    },
-                    unprovided: true,
-                    replaceable: false,
-                });
-                Ok(JsValue::Function(heap::new_function(
-                    Callable::Host {
-                        member,
-                        name: Arc::from(label),
-                        length: u32::from(access == Access::Set),
-                    },
-                    Vec::new(),
-                )?))
-            };
-            let get = accessor(Access::Get, format!("get {name}"))?;
-            let set = accessor(Access::Set, format!("set {name}"))?;
             let key = PropertyKey::from_name(Arc::from(name));
-            let definition = Definition::Accessor {
-                get: Some(get),
-                set: Some(set),
-                enumerable: true,
-                configurable: true,
-            };
+            let definition = refusing_accessor(&mut members, class_id, name)?;
             if is_global && replaceable.contains(&name) {
                 own.push((key, definition));
             } else {
-                heap::define_own(&prototype, &key, definition)?;
+                heap::define_own(prototype, &key, definition)?;
             }
         }
-        prototypes.push(prototype);
+    }
+    // The tags, the constants, and the interface objects.
+    let mut functions: Vec<Option<ObjectRef>> = vec![None; classes.len()];
+    let mut interfaces: Vec<(&'static str, JsValue)> = Vec::new();
+    for (index, class) in classes.iter().enumerate() {
+        let class_id = u32::try_from(index).unwrap_or(u32::MAX);
+        let prototype = &prototypes[index];
+        heap::define_string_tag(prototype, class.name);
+        for &(name, value) in &class.constants {
+            define_constant(prototype, name, value)?;
+        }
+        if class.interface == Interface::Hidden {
+            continue;
+        }
+        let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+        members.push(Installed {
+            member: Member {
+                class: class_id,
+                name: class.name,
+                access: Access::Call,
+            },
+            unprovided: false,
+            replaceable: false,
+            interface: Some(class.interface),
+        });
+        let length = match class.interface {
+            Interface::Constructor(length) => length,
+            _ => 0,
+        };
+        let function = heap::new_function(
+            Callable::Host {
+                member,
+                name: Arc::from(class.name),
+                length,
+            },
+            Vec::new(),
+        )?;
+        define_prototype(&function, prototype)?;
+        for &(name, value) in &class.constants {
+            define_constant(&function, name, value)?;
+        }
+        for &name in &class.statics {
+            let definition = refusing_accessor(&mut members, class_id, name)?;
+            heap::define_own(
+                &function,
+                &PropertyKey::from_name(Arc::from(name)),
+                definition,
+            )?;
+        }
+        heap::define_own(
+            prototype,
+            &PropertyKey::from_name(Arc::from("constructor")),
+            Definition::Data {
+                value: JsValue::Function(function.clone()),
+                enumerable: false,
+                writable: true,
+                configurable: true,
+            },
+        )?;
+        interfaces.push((class.name, JsValue::Function(function.clone())));
+        functions[index] = Some(function);
+    }
+    // An interface object inherits from its parent's, the nearest one
+    // that has one, or from `Function.prototype`.
+    for (index, function) in functions.iter().enumerate() {
+        let Some(function) = function else {
+            continue;
+        };
+        let mut parent = classes[index].parent;
+        for _ in 0..=classes.len() {
+            let Some(next) = parent else {
+                break;
+            };
+            if let Some(Some(parent_function)) = functions.get(next as usize) {
+                heap::set_function_parent(function, parent_function);
+                break;
+            }
+            parent = classes.get(next as usize).and_then(|class| class.parent);
+        }
+    }
+    for (name, class, length) in host.named_constructors() {
+        let Some(prototype) = prototypes.get(class as usize) else {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "a named constructor of an unknown host class",
+            ));
+        };
+        let member = u32::try_from(members.len()).unwrap_or(u32::MAX);
+        members.push(Installed {
+            member: Member {
+                class,
+                name,
+                access: Access::Call,
+            },
+            unprovided: false,
+            replaceable: false,
+            interface: Some(Interface::Constructor(length)),
+        });
+        let function = heap::new_function(
+            Callable::Host {
+                member,
+                name: Arc::from(name),
+                length,
+            },
+            Vec::new(),
+        )?;
+        define_prototype(&function, prototype)?;
+        interfaces.push((name, JsValue::Function(function)));
+    }
+    // Each class's own properties of its objects, its ancestors' first.
+    let mut inherited: Vec<Vec<(PropertyKey, Definition)>> = Vec::with_capacity(classes.len());
+    for (index, _) in classes.iter().enumerate() {
+        let mut chain = vec![index];
+        let mut parent = classes[index].parent;
+        while let Some(next) = parent {
+            if chain.len() > classes.len() {
+                break;
+            }
+            chain.push(next as usize);
+            parent = classes.get(next as usize).and_then(|class| class.parent);
+        }
+        let mut all = Vec::new();
+        for class in chain.into_iter().rev() {
+            all.extend(unforgeable.get(class).cloned().unwrap_or_default());
+        }
+        inherited.push(all);
     }
     let globals = host.globals();
+    let refused = host.refused_globals();
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.host = Some(host);
         state.classes = classes;
         state.prototypes = prototypes;
         state.members = members;
+        state.interfaces = interfaces.iter().map(|(name, _)| *name).collect();
+        state.unforgeable = inherited;
     });
     let mut values = Vec::with_capacity(globals.len());
     for (name, value) in globals {
@@ -575,7 +870,103 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
         }
         None => None,
     };
-    Ok((values, global))
+    Ok(HostSetup {
+        globals: values,
+        global,
+        interfaces,
+        refused,
+    })
+}
+
+/// Whether `name` is the name of an interface object or a named
+/// constructor of the host.
+pub(crate) fn is_interface_name(name: &str) -> bool {
+    STATE.with(|state| state.borrow().interfaces.contains(&name))
+}
+
+/// Whether a function made by [`install`] for member `member` may be
+/// constructed: an interface object or a named constructor.
+pub(crate) fn is_constructor(member: u32) -> bool {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .members
+            .get(member as usize)
+            .is_some_and(|installed| installed.interface.is_some())
+    })
+}
+
+/// The error calling or constructing an interface object without a
+/// constructor throws, and calling one with a constructor.
+fn interface_error(name: &str, interface: Interface, constructing: bool) -> Error {
+    match (interface, constructing) {
+        (Interface::Illegal, false) => script_error("TypeError", "Illegal constructor"),
+        (Interface::Illegal | Interface::Html | Interface::Hidden, true) => script_error(
+            "TypeError",
+            &format!("Failed to construct '{name}': Illegal constructor"),
+        ),
+        _ => script_error(
+            "TypeError",
+            &format!(
+                "Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function."
+            ),
+        ),
+    }
+}
+
+/// `new callee(...args)` for a function made by [`install`]: an interface
+/// object or a named constructor constructs as Web IDL says; any other is
+/// not a constructor. Constructing a subclass of one, a custom element for
+/// instance, is refused.
+pub(crate) fn construct(
+    invoke: &mut dyn Invoke,
+    member: u32,
+    callee: &ObjectRef,
+    args: Vec<JsValue>,
+    new_target: &JsValue,
+    text: &str,
+) -> Result<JsValue, Error> {
+    let (host, installed) = STATE.with(|state| {
+        let state = state.borrow();
+        let installed = state
+            .members
+            .get(member as usize)
+            .and_then(|installed| installed.interface.map(|kind| (installed.member, kind)));
+        (state.host.clone(), installed)
+    });
+    let Some((member, interface)) = installed else {
+        return Err(script_error(
+            "TypeError",
+            &format!("{text} is not a constructor"),
+        ));
+    };
+    let Some(host) = host else {
+        return Err(missing_host());
+    };
+    if !matches!(new_target, JsValue::Function(target) if target.ptr_eq(callee)) {
+        return Err(unsupported(format!(
+            "constructing a subclass of `{}` is not supported yet",
+            member.name
+        )));
+    }
+    if !matches!(interface, Interface::Constructor(_)) {
+        return Err(interface_error(member.name, interface, true));
+    }
+    let mut cx = HostContext {
+        invoke,
+        temporary: Vec::new(),
+    };
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        values.push(cx.host_value(arg)?);
+    }
+    let result = host.construct(&mut cx, member.name, values);
+    let temporary = std::mem::take(&mut cx.temporary);
+    let result = result.and_then(to_script);
+    for handle in temporary {
+        release(handle);
+    }
+    result
 }
 
 /// Lets go of everything the host and its wrappers hold, as the realm ends.
@@ -615,6 +1006,17 @@ fn wrapper(object: HostObject) -> Result<ObjectRef, Error> {
     let wrapper = heap::new_internal_object(Internal::Host, &prototype)?;
     heap::set_internal_slot(&wrapper, 0, JsValue::Number(f64::from(object.class)));
     heap::set_internal_slot(&wrapper, 1, JsValue::Number(object.id as f64));
+    let own = STATE.with(|state| {
+        state
+            .borrow()
+            .unforgeable
+            .get(object.class as usize)
+            .cloned()
+            .unwrap_or_default()
+    });
+    for (key, definition) in own {
+        heap::define_own(&wrapper, &key, definition)?;
+    }
     if !transient {
         STATE.with(|state| {
             state.borrow_mut().wrappers.insert(object, wrapper.clone());
@@ -763,21 +1165,32 @@ pub(crate) fn call(
         },
         _ => this,
     };
-    let (host, member, allowed, unprovided, replaceable) = STATE.with(|state| {
+    let (host, member, allowed, unprovided, replaceable, interface) = STATE.with(|state| {
         let state = state.borrow();
         let installed = state.members.get(member as usize);
         let unprovided = installed.is_some_and(|installed| installed.unprovided);
         let replaceable = installed.is_some_and(|installed| installed.replaceable);
+        let interface = installed.and_then(|installed| installed.interface);
         let member = installed.map(|installed| installed.member);
         let allowed = match (member, unwrap(this)) {
             (Some(member), Some(object)) => is_a(&state.classes, object.class, member.class),
             _ => false,
         };
-        (state.host.clone(), member, allowed, unprovided, replaceable)
+        (
+            state.host.clone(),
+            member,
+            allowed,
+            unprovided,
+            replaceable,
+            interface,
+        )
     });
     let (Some(host), Some(member)) = (host, member) else {
         return Err(missing_host());
     };
+    if let Some(interface) = interface {
+        return Err(interface_error(member.name, interface, false));
+    }
     if unprovided {
         let class = STATE.with(|state| {
             state

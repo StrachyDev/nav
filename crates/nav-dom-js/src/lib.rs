@@ -17,6 +17,7 @@
 //! realm's thread; [`Page`] reads it there.
 
 mod dom;
+mod interfaces;
 
 use std::sync::mpsc;
 
