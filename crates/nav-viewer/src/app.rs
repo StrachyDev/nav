@@ -275,6 +275,54 @@ impl ViewerApp {
             .map_or(0.0, |layout| (layout.content_height() - viewport).max(0.0))
     }
 
+    /// The loader of the next page: its scripts see the viewport now, the
+    /// new document at its top.
+    fn page_loader(&self) -> PageLoader {
+        let loader = self.loader.clone();
+        #[cfg(feature = "scripts")]
+        if let Some(viewport) = self.script_viewport() {
+            return loader.with_viewport(nav_engine::Viewport {
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                ..viewport
+            });
+        }
+        loader
+    }
+
+    /// The viewport the page's scripts see: the page area in CSS pixels,
+    /// the scrollbar painted over the page and taking no room; the window's
+    /// scale factor as `devicePixelRatio` at 100 %, and none at another
+    /// zoom, whose ratio Chromium computes in its own precision.
+    #[cfg(feature = "scripts")]
+    fn script_viewport(&self) -> Option<nav_engine::Viewport> {
+        let window = self.window.as_ref()?;
+        let (width, height) = self.viewport();
+        Some(nav_engine::Viewport {
+            width: f64::from(width as f32 / self.zoom),
+            height: f64::from(height as f32 / self.zoom),
+            scroll_x: 0.0,
+            scroll_y: f64::from(self.scroll_y),
+            device_pixel_ratio: (self.zoom == self.base_zoom).then(|| window.scale_factor()),
+        })
+    }
+
+    /// Tells the page's scripts the viewport and the scroll position before
+    /// they may run; `resize` listeners may change the page. Returns
+    /// whether it changed.
+    #[cfg(feature = "scripts")]
+    fn sync_viewport(&mut self) -> bool {
+        let Some(viewport) = self.script_viewport() else {
+            return false;
+        };
+        let printed = self.page.script_output().len();
+        let changed = self.page.set_viewport(viewport);
+        for line in &self.page.script_output()[printed..] {
+            eprintln!("{line}");
+        }
+        changed
+    }
+
     fn set_scroll_y(&mut self, scroll_y: f32) {
         let clamped = scroll_y.clamp(0.0, self.max_scroll_y());
         if clamped != self.scroll_y {
@@ -322,7 +370,9 @@ impl ViewerApp {
 
         let request = Request { url, kind };
         if request.url.as_str() == START_URL {
-            let page = self.loader.load_html(request.url.clone(), start_page());
+            let page = self
+                .page_loader()
+                .load_html(request.url.clone(), start_page());
             self.finish_load(request, Ok(page));
             return;
         }
@@ -336,7 +386,7 @@ impl ViewerApp {
         if !self.address.is_focused() {
             self.address.set_text(address_text(&request.url));
         }
-        let loader = self.loader.clone();
+        let loader = self.page_loader();
         let proxy = self.proxy.clone();
         thread::spawn(move || {
             let outcome = loader.load(&request.url).map_err(|error| error.to_string());
@@ -354,7 +404,7 @@ impl ViewerApp {
         self.loading = None;
         let page = outcome.unwrap_or_else(|reason| {
             eprintln!("nav-viewer: {reason}");
-            self.loader.load_html(
+            self.page_loader().load_html(
                 request.url.clone(),
                 error_page(request.url.as_str(), &reason),
             )
@@ -825,6 +875,12 @@ impl ViewerApp {
         let Some(node) = current else {
             return;
         };
+        // The listeners read the scroll position as it is now.
+        if self.sync_viewport() {
+            self.layout = None;
+            self.page_canvas = None;
+            self.request_redraw();
+        }
         let printed = self.page.script_output().len();
         if self.page.click(node) {
             for line in &self.page.script_output()[printed..] {
@@ -1023,6 +1079,10 @@ impl ViewerApp {
         if self.layout.is_some() && self.layout_key == key {
             return;
         }
+        // The scripts see the new size first, as `resize` listeners may
+        // change the page laid out here.
+        #[cfg(feature = "scripts")]
+        self.sync_viewport();
         let layout = self
             .page
             .layout_with_viewport(viewport.0 as f32 / self.zoom, viewport.1 as f32 / self.zoom);

@@ -353,6 +353,27 @@ const SVG_SUBCLASS_MEMBERS: &[&str] = &[
     "zoomAndPan",
 ];
 
+/// The members of the window that are its own properties, as Chromium 156
+/// has them, and `[Replaceable]`: the viewport, the scroll position, the
+/// screen. Those not in the class's accessors are refused.
+const WINDOW_REPLACEABLE: &[&str] = &[
+    "innerWidth",
+    "innerHeight",
+    "scrollX",
+    "scrollY",
+    "pageXOffset",
+    "pageYOffset",
+    "devicePixelRatio",
+    "outerWidth",
+    "outerHeight",
+    "screenX",
+    "screenY",
+    "screenLeft",
+    "screenTop",
+    "screen",
+    "visualViewport",
+];
+
 /// The window, the realm's global object.
 const THE_WINDOW: HostObject = HostObject {
     class: WINDOW,
@@ -803,6 +824,13 @@ pub(crate) struct Dom {
     clicking: RefCell<HashSet<NodeId>>,
     /// The moments of the page's life `performance.timing` reports.
     milestones: RefCell<Milestones>,
+    /// The viewport the embedder gave, if it gave one.
+    viewport: Cell<Option<crate::Viewport>>,
+    /// Whether the embedder fired the event being dispatched, as a user's
+    /// click or the end of parsing: no script runs below its listeners.
+    embedder: Cell<bool>,
+    /// How many dispatches are under way, one inside another.
+    depth: Cell<u32>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -907,7 +935,7 @@ pub(crate) fn click_index(cx: &mut HostContext<'_>, index: usize) -> Result<bool
     if !is_element(&dom.document.borrow(), node) {
         return Ok(false);
     }
-    dom.click(cx, node, true)?;
+    dom.as_embedder(|| dom.click(cx, node, true))?;
     Ok(true)
 }
 
@@ -928,7 +956,7 @@ pub(crate) fn fire_at_document(
     }
     let root = dom.document.borrow().root();
     let (event, handle) = dom.new_event_with(cx, EVENT, kind, true, bubbles, cancelable)?;
-    dom.dispatch(cx, Target::Node(root), event, handle)?;
+    dom.as_embedder(|| dom.dispatch(cx, Target::Node(root), event, handle))?;
     Ok(())
 }
 
@@ -942,8 +970,30 @@ pub(crate) fn fire_at_window(cx: &mut HostContext<'_>, kind: &str) -> Result<(),
         dom.milestones.borrow_mut().start(event, cx.now());
     }
     let (event, handle) = dom.new_event_with(cx, EVENT, kind, true, false, false)?;
-    dom.dispatch(cx, Target::Window, event, handle)?;
+    dom.as_embedder(|| dom.dispatch(cx, Target::Window, event, handle))?;
     Ok(())
+}
+
+/// Gives the page its viewport. When its size changes, `resize` fires at
+/// the window; returns whether the window listens for it, so that the
+/// embedder knows the document may have changed.
+pub(crate) fn set_viewport(
+    cx: &mut HostContext<'_>,
+    viewport: crate::Viewport,
+) -> Result<bool, Error> {
+    let Some(dom) = DOM.with(|dom| dom.borrow().clone()) else {
+        return Ok(false);
+    };
+    let previous = dom.viewport.replace(Some(viewport));
+    let resized = previous.is_some_and(|previous| {
+        previous.width != viewport.width || previous.height != viewport.height
+    });
+    if !resized {
+        return Ok(false);
+    }
+    let listened = dom.listens(Target::Window, "resize");
+    fire_at_window(cx, "resize")?;
+    Ok(listened)
 }
 
 /// Notes the end of `event`, after its listeners and their microtasks.
@@ -970,7 +1020,7 @@ pub(crate) fn click(cx: &mut HostContext<'_>, selectors: &str) -> Result<bool, E
     };
     match found {
         Some(node) => {
-            dom.click(cx, node, true)?;
+            dom.as_embedder(|| dom.click(cx, node, true))?;
             Ok(true)
         }
         None => Ok(false),
@@ -1098,6 +1148,52 @@ impl Dom {
     /// bubbles, the others back up. Returns whether the event was not
     /// canceled.
     fn dispatch(
+        &self,
+        cx: &mut HostContext<'_>,
+        target: Target,
+        event: u64,
+        handle: Handle,
+    ) -> Result<bool, Error> {
+        self.depth.set(self.depth.get() + 1);
+        let result = self.dispatch_along(cx, target, event, handle);
+        self.depth.set(self.depth.get() - 1);
+        result
+    }
+
+    /// A microtask checkpoint after a listener that gave `result`. Whether
+    /// Chromium reports what the listener threw before or after its
+    /// microtasks run, and what it does with an exception or an unhandled
+    /// rejection of one of them, is not checked: those are refused.
+    fn checkpoint(
+        &self,
+        cx: &mut HostContext<'_>,
+        result: &Result<HostValue, Error>,
+    ) -> Result<(), Error> {
+        if !cx.has_microtasks() {
+            return Ok(());
+        }
+        if matches!(result, Err(error) if error.kind() == ErrorKind::Uncaught) {
+            return Err(unsupported(
+                "an exception from a listener of an event the browser fires, with microtasks queued, is not supported yet",
+            ));
+        }
+        match cx.run_microtasks() {
+            Err(error) if error.kind() == ErrorKind::Uncaught => Err(unsupported(
+                "an exception or an unhandled rejection in the microtasks between the listeners of an event the browser fires is not supported yet",
+            )),
+            other => other,
+        }
+    }
+
+    /// Runs `fire`, a dispatch the embedder starts, with no script below.
+    fn as_embedder<T>(&self, fire: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        let previous = self.embedder.replace(true);
+        let result = fire();
+        self.embedder.set(previous);
+        result
+    }
+
+    fn dispatch_along(
         &self,
         cx: &mut HostContext<'_>,
         target: Target,
@@ -1255,6 +1351,11 @@ impl Dom {
                 listener.callback
             };
             let result = cx.call(callback, this.clone(), vec![HostValue::Script(handle)]);
+            // Once a listener of an event the embedder fired returns, no
+            // script runs: the microtasks it queued run, before the next.
+            if self.embedder.get() && self.depth.get() == 1 {
+                self.checkpoint(cx, &result)?;
+            }
             if let Some(state) = self.events.borrow_mut().get_mut(&event) {
                 state.in_passive = false;
             }
@@ -1474,6 +1575,45 @@ impl Dom {
             .is_some_and(|list| list.iter().any(|listener| *listener.kind == *kind))
     }
 
+    /// A member of the window that reads the viewport the embedder gave:
+    /// its size in CSS pixels, the document's scroll position, the ratio of
+    /// device pixels to CSS pixels. Without a viewport, or for a size that
+    /// is not a whole number of CSS pixels, whose rounding is not checked
+    /// against Chromium, it is refused.
+    fn viewport_member(&self, name: &str) -> Result<HostValue, Error> {
+        let Some(viewport) = self.viewport.get() else {
+            return Err(unsupported(format!(
+                "`{name}` of `Window` is not supported yet: the embedder gave the page no viewport"
+            )));
+        };
+        let whole = |value: f64| {
+            if value.fract() == 0.0 && value >= 0.0 {
+                Ok(HostValue::Number(value))
+            } else {
+                Err(unsupported(format!(
+                    "`{name}` of `Window` is not supported yet: the viewport is not a whole number of CSS pixels"
+                )))
+            }
+        };
+        match name {
+            "innerWidth" => whole(viewport.width),
+            "innerHeight" => whole(viewport.height),
+            "scrollX" | "pageXOffset" => Ok(HostValue::Number(viewport.scroll_x)),
+            "scrollY" | "pageYOffset" => Ok(HostValue::Number(viewport.scroll_y)),
+            "devicePixelRatio" => viewport
+                .device_pixel_ratio
+                .map(HostValue::Number)
+                .ok_or_else(|| {
+                    unsupported(
+                        "`devicePixelRatio` of `Window` is not supported yet: the embedder did not give it",
+                    )
+                }),
+            _ => Err(unsupported(format!(
+                "`{name}` of `Window` is not supported yet"
+            ))),
+        }
+    }
+
     /// An attribute of `performance.timing`: whole milliseconds since the
     /// epoch on the realm's clock, or 0 for what has not come.
     ///
@@ -1623,6 +1763,9 @@ impl Dom {
             next_event: Cell::new(0),
             clicking: RefCell::new(HashSet::new()),
             milestones: RefCell::new(Milestones::default()),
+            viewport: Cell::new(None),
+            embedder: Cell::new(false),
+            depth: Cell::new(0),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2352,6 +2495,13 @@ impl Host for Dom {
                         ("parent", false),
                         ("top", false),
                         ("performance", false),
+                        ("innerWidth", false),
+                        ("innerHeight", false),
+                        ("scrollX", false),
+                        ("scrollY", false),
+                        ("pageXOffset", false),
+                        ("pageYOffset", false),
+                        ("devicePixelRatio", false),
                     ],
                     WINDOW_HANDLERS,
                 ),
@@ -2361,18 +2511,13 @@ impl Host for Dom {
                     "navigator",
                     "localStorage",
                     "sessionStorage",
-                    "innerWidth",
-                    "innerHeight",
                     "outerWidth",
                     "outerHeight",
-                    "devicePixelRatio",
-                    "scrollX",
-                    "scrollY",
-                    "pageXOffset",
-                    "pageYOffset",
                     "screen",
                     "screenX",
                     "screenY",
+                    "screenLeft",
+                    "screenTop",
                     "matchMedia",
                     "getComputedStyle",
                     "requestAnimationFrame",
@@ -2485,6 +2630,10 @@ impl Host for Dom {
         Some(THE_WINDOW)
     }
 
+    fn replaceable(&self) -> Vec<&'static str> {
+        WINDOW_REPLACEABLE.to_vec()
+    }
+
     fn invoke(
         &self,
         cx: &mut HostContext<'_>,
@@ -2532,6 +2681,9 @@ impl Host for Dom {
                     class: PERFORMANCE,
                     id: 0,
                 })),
+                (name, Access::Get) if WINDOW_REPLACEABLE.contains(&name) => {
+                    self.viewport_member(name)
+                }
                 (name, Access::Get) if handler_kind(name).is_some() => {
                     self.get_handler(Target::Window, handler_kind(name).unwrap_or(""))
                 }

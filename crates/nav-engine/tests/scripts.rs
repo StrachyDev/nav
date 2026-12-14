@@ -6,7 +6,7 @@
 
 #![cfg(feature = "scripts")]
 
-use nav_engine::{Display, Document, NodeData, NodeId, Page, PageLoader, Url, file_url};
+use nav_engine::{Display, Document, NodeData, NodeId, Page, PageLoader, Url, Viewport, file_url};
 
 fn load(html: &str) -> Page {
     PageLoader::offline()
@@ -121,4 +121,44 @@ fn scripts_stay_off_by_default() {
     let document = page.document();
     assert_eq!(text(document, by_id(document, "p")), "old");
     assert!(page.script_output().is_empty());
+}
+
+#[test]
+fn scripts_see_the_viewport_the_embedder_gives() {
+    let viewport = Viewport {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        device_pixel_ratio: Some(1.0),
+    };
+    let html = "<style>.wide { display: none }</style><p id=p></p>\
+         <script>const p = document.getElementById('p'); p.textContent = innerWidth + 'x' + innerHeight + '@' + devicePixelRatio; addEventListener('resize', () => { p.textContent = innerWidth + 'x' + innerHeight; p.className = innerWidth > 1000 ? 'wide' : ''; });</script>";
+    let mut page = PageLoader::offline()
+        .with_scripts(true)
+        .with_viewport(viewport)
+        .load_html(Url::parse("about:blank").expect("a URL"), html);
+    let p = by_id(page.document(), "p");
+    assert_eq!(text(page.document(), p), "800x600@1");
+    assert!(page.script_output().is_empty());
+    // Scrolling fires nothing.
+    assert!(!page.set_viewport(Viewport {
+        scroll_y: 40.0,
+        ..viewport
+    }));
+    // A resize runs the listeners, and the page is styled again.
+    assert!(page.set_viewport(Viewport {
+        width: 1200.0,
+        ..viewport
+    }));
+    assert_eq!(text(page.document(), p), "1200x600");
+    assert_eq!(page.style(p).expect("styled").display, Display::None);
+    // Without a viewport, the window refuses its size.
+    let page = load("<script>innerWidth</script>");
+    assert_eq!(
+        page.script_output(),
+        [
+            "nav-js: Unsupported: `innerWidth` of `Window` is not supported yet: the embedder gave the page no viewport"
+        ]
+    );
 }

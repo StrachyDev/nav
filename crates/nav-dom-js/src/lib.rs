@@ -22,6 +22,24 @@ use std::sync::mpsc;
 
 use nav_js::{Error, ErrorKind, Limits, Realm, Value};
 
+/// The viewport of a page, as its embedder shows it: what the window gives
+/// scripts as `innerWidth`, `innerHeight`, `scrollX`, `scrollY` and
+/// `devicePixelRatio`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    /// The width of the viewport in CSS pixels, a scrollbar that takes room
+    /// included, as `innerWidth` counts it.
+    pub width: f64,
+    /// Its height in CSS pixels, as `innerHeight` counts it.
+    pub height: f64,
+    /// How far the document is scrolled, in CSS pixels.
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    /// Device pixels per CSS pixel, when the embedder knows the value
+    /// Chromium would give; `devicePixelRatio` is refused without it.
+    pub device_pixel_ratio: Option<f64>,
+}
+
 /// A document and the realm whose scripts change it.
 pub struct Page {
     realm: Realm,
@@ -151,6 +169,23 @@ impl Page {
             .run_host(move |cx| dom::fire_at_window(cx, &kind));
         self.end_life_event(life);
         (self.checked(result), output)
+    }
+
+    /// Gives the page its viewport, before its scripts run and whenever it
+    /// changes. Until then, the window refuses what depends on it. A change
+    /// of size fires `resize` at the window, as a browser does when it
+    /// next updates the rendering, then the microtasks its listeners
+    /// queued; returns whether the window listens for `resize`, in which
+    /// case the document may have changed, and the lines printed.
+    pub fn set_viewport(&mut self, viewport: Viewport) -> (Result<bool, Error>, Vec<String>) {
+        let (sender, receiver) = mpsc::channel();
+        let (result, output) = self.realm.run_host(move |cx| {
+            let listened = dom::set_viewport(cx, viewport)?;
+            let _ = sender.send(listened);
+            Ok(())
+        });
+        let result = self.checked(result);
+        (result.map(|_| receiver.recv().unwrap_or(false)), output)
     }
 
     /// A copy of the document as the scripts left it; node indices are

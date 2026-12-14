@@ -66,6 +66,11 @@ pub(crate) struct Microtasks {
 }
 
 impl Microtasks {
+    /// Whether jobs are queued.
+    pub(crate) fn has_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     /// An empty queue, for the heap's thread-local.
     pub(crate) const fn new() -> Self {
         Self {

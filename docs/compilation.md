@@ -3007,6 +3007,208 @@ les gestionnaires), le `timeStamp` sous l'horloge virtuelle, `isTrusted`
 d'un `load` du moteur réinitialisé ou renvoyé, 5 000 événements faits sans
 s'accumuler, et 84 refus, dans les deux interprètes.
 
+### M6ae — la taille de la fenêtre, et ce que demanderait `clientWidth` (étape 6, reprise pour YouTube)
+
+Deux scripts de YouTube s'arrêtaient sur `innerWidth` de la fenêtre, puis
+sur `clientWidth` d'`Element`. Relevé dans Chromium 156 (`156.0.8078.129`),
+sur une page vide servie en HTTP par `python -m http.server`, chaque cas
+dans un cadre `srcdoc` sans bordure dont le cas fixe la taille : c'est la
+fenêtre de son document, si bien qu'aucune valeur ne dépend de la fenêtre du
+navigateur.
+
+**Ce que fait Chromium.**
+
+- `innerWidth`, `innerHeight`, `outerWidth`, `outerHeight`,
+  `devicePixelRatio`, `screenX`, `screenY`, `screenLeft`, `screenTop`,
+  `scrollX`, `scrollY`, `pageXOffset`, `pageYOffset`, `screen` et
+  `visualViewport` sont des propriétés **propres** de la fenêtre, absentes
+  de `Window.prototype` (Web IDL place ainsi les membres d'une interface
+  `[Global]`) : accesseurs `get innerWidth` (longueur 0) et `set innerWidth`
+  (longueur 1), énumérables et configurables. `document` y est propre aussi,
+  sans `set` et non configurable ; `addEventListener` reste sur
+  `EventTarget.prototype`.
+- Les nombres sont des entiers (`typeof` `number`) ; `screen` et
+  `visualViewport` des objets. Dans un cadre de 300 × 200, `innerWidth` vaut
+  300 et `innerHeight` 200, et le restent quand le document déborde : ils
+  comptent la barre de défilement. Avec la barre classique de Windows
+  (15 px), `document.documentElement.clientWidth` vaut alors 285 (relevé à
+  part, hors de la table). Un cadre de 300,5 × 200,7 donne 301 × 201 : c'est
+  l'arrondi de la taille du cadre, pas une règle pour une fenêtre
+  fractionnaire.
+- `[Replaceable]` : écrire l'un de ces membres, en mode strict ou non, le
+  remplace par une propriété de données `{value, writable, enumerable,
+  configurable}` toutes vraies, de la valeur écrite sans conversion (`'a'`,
+  `{}`, `null`, `undefined`) ; les membres sont indépendants (`scrollY = 7`
+  laisse `pageYOffset` à 0). `delete window.innerWidth`, avant ou après un
+  remplacement, l'enlève : `'innerWidth' in window` devient faux, et lire
+  `innerWidth` seul lève `ReferenceError`. L'accesseur appelé sur `{}` ou
+  `document` lève `TypeError: Illegal invocation` ; sur `undefined` ou
+  `null`, il agit sur la fenêtre (`set.call(null)` sans argument met
+  `undefined`). `var innerWidth;` garde 300, `var innerHeight = 9` passe par
+  le `set` et remplace.
+- `resize` : un `Event` envoyé à la fenêtre seule (pas au document),
+  `bubbles` et `cancelable` faux, `isTrusted` vrai, `eventPhase` 2, d'abord
+  les écouteurs puis `onresize` dans l'ordre où ils ont été posés ; il vient
+  à la mise à jour du rendu qui suit le changement de taille (un onglet
+  caché la retarde : le générateur attend 1,5 s), pour la hauteur seule
+  aussi ; les microtâches d'un écouteur passent avant l'écouteur suivant ;
+  un `innerWidth` remplacé le reste.
+- `devicePixelRatio`, `outerWidth`, `screenX`… sont des valeurs de la
+  fenêtre du navigateur : la table ne les relève pas.
+
+**Ce que Nav fournit.** `innerWidth`, `innerHeight`, `scrollX`, `scrollY`,
+`pageXOffset`, `pageYOffset` et `devicePixelRatio`, propres à la fenêtre,
+avec le remplacement de `[Replaceable]`. `nav-js` gagne pour cela
+`Host::replaceable` : ces membres de la classe de l'objet global sont posés
+sur l'objet global lui-même, et leur `set` y définit la propriété de données
+sans appeler l'hôte (refusé si le script a rendu la propriété non
+configurable). Les autres membres de la fenêtre restent sur son prototype
+(écart déjà là, non corrigé : `document`, `self`, `frames`, `parent`, `top`,
+`performance`, les gestionnaires `on…` ; `self`, `frames`, `parent` et `top`
+sont `[Replaceable]` chez Chromium et en lecture seule ici). Un membre de
+l'hôte appelé sur `undefined` ou `null` agit sur l'objet global, comme le
+veut Web IDL, pour toutes les classes (sur une autre que la fenêtre, c'est
+donc toujours « Illegal invocation »).
+
+Les valeurs viennent de l'embarqueur : `nav_dom_js::Viewport` (largeur et
+hauteur en pixels CSS, position de défilement du document, et
+`devicePixelRatio` quand il le connaît), donné par `Page::set_viewport`
+avant les scripts puis à chaque changement ; `nav-engine` le reçoit par
+`PageLoader::with_viewport` et `Page::set_viewport`.
+
+- `nav-cli` donne la fenêtre de `--width` × `--height`, défilée en haut, et
+  `devicePixelRatio` 1 : l'image a un pixel par pixel CSS.
+- `nav-viewer` donne la zone de la page divisée par le zoom, à chaque
+  chargement (le fil de chargement prend la taille du moment, le nouveau
+  document en haut), puis à chaque
+  nouvelle mise en page (redimensionnement, zoom) et avant chaque clic, avec
+  la position de défilement ; `devicePixelRatio` est le facteur d'échelle de
+  la fenêtre à 100 %, et refusé à un autre zoom, dont Chromium calcule le
+  rapport dans sa propre précision. Le défilement horizontal du document
+  n'existe pas dans le visualiseur : `scrollX` vaut 0.
+- La barre de défilement de Nav est peinte par-dessus la page et ne prend
+  pas de place (`nav-engine`, `render_layout`) : la largeur mise en page est
+  toute la fenêtre, et `innerWidth`, qui compte la barre chez Chromium, vaut
+  donc la largeur donnée, dans les deux embarqueurs.
+
+`resize` part de `Page::set_viewport` quand la taille change (pas la
+première fois, pas pour un défilement), à la fenêtre, comme `load`. Le
+moteur reprend alors le document et le restyle, comme après un clic, si la
+fenêtre l'écoute. Chromium regroupe les changements par image ; Nav envoie
+un `resize` par appel, et le visualiseur appelle une fois par mise en page.
+Non fait, signalé : le visualiseur donne la position de défilement avant
+de la borner à la nouvelle mise en page, si bien qu'un écouteur de
+`resize` peut lire un `scrollY` que la mise en page réduira ensuite ;
+`scroll` n'est jamais envoyé ; les minuteries ne tournent pas dans le
+visualiseur après le chargement (déjà le cas avant).
+
+**Microtâches entre écouteurs.** Un événement que l'embarqueur envoie
+(`resize`, mais aussi les clics de l'utilisateur, `DOMContentLoaded` et
+`load`) a ses écouteurs appelés sans script en dessous : HTML fait alors un
+point de contrôle des microtâches après chacun. Nav ne les faisait qu'à la
+fin de l'envoi ; `HostContext::run_microtasks` les fait désormais après
+chaque écouteur d'un tel envoi (pas pour `dispatchEvent` ou `click()`
+appelés par un script, ni pour un envoi imbriqué). Relevé avec `resize` ;
+pour les clics, `DOMContentLoaded` et `load`, c'est la même règle de HTML,
+non relevée à nouveau ici. Ce qui n'a pas pu être relevé est refusé : un
+écouteur qui lève après avoir mis des microtâches en file (son exception
+est-elle signalée avant ou après elles ?), et une exception ou un rejet non
+traité dans ces microtâches (un second relevé, avec ces deux cas, n'a pas
+eu lieu : l'onglet du navigateur intégré, caché, ne mettait plus à jour son
+rendu, donc plus de `resize`). Un écouteur qui lève sans microtâche en
+file est signalé et le suivant s'exécute ; un rejet sans microtâche reste
+signalé à la fin de l'envoi, comme avant.
+
+**Refusé.** Sans `Viewport` (une `Page` nue, les tests) : tous les membres
+fournis ; `nav-js` seul les refuse aussi (`UNSUPPORTED_GLOBALS`, comme
+`screen`, ce qui refuse aussi leur déclaration au niveau supérieur d'un
+script). Une taille qui n'est pas un nombre entier de pixels CSS (le
+visualiseur à 125 % avec une fenêtre de 1001 pixels) : `innerWidth` et
+`innerHeight`, dont l'arrondi par Chromium n'est pas relevé.
+`devicePixelRatio` quand l'embarqueur ne le donne pas. `outerWidth`,
+`outerHeight`, `screenX`, `screenY`, `screenLeft`, `screenTop` (ajoutés à
+la liste, qui ne les avait pas), `screen`, `visualViewport` : Nav n'a pas de
+valeur honnête. `var` et les fonctions déclarées sur l'un de ces noms (déjà
+refusés sur un accesseur propre de l'objet global), et `let`/`const` au
+niveau supérieur ; lire le nom seul après `delete window.innerWidth`
+(Chromium lève `ReferenceError`). Les écarts communs aux classes de l'hôte
+(`toString`, `constructor`) restent.
+
+Vérification : 16 cas calculés par Chromium dans `tests/data/viewport.tsv`
+(`tests/data/gen-viewport.js` : valeurs, descripteurs, remplacements,
+`delete`, receveurs, `resize` et ses microtâches), les valeurs données par
+l'embarqueur (défilement, `devicePixelRatio`, `resize` qui change le
+document), 27 refus et 2 refus du point de contrôle des microtâches, plus
+le remplacement d'un membre rendu non configurable, dans les deux
+interprètes ; `nav-js` seul, `nav-engine`
+(restyle après `resize`) et `nav-cli` (`--width 640 --height 480`).
+
+**`clientWidth` : conception, non faite.** `clientWidth` est la largeur de
+la boîte de remplissage moins la barre de défilement, arrondie, au moment
+où le script la demande. Relevé dans Chromium 156 (hors table) : un bloc de
+`width: 100px`, `padding: 5px 7px`, `border: 3px` donne 114 × 30
+(`offsetWidth` 120, `clientTop`/`clientLeft` 3) ; `display: none` et un
+élément en ligne (`<span>`) donnent 0 ; la racine donne la fenêtre moins la
+barre (285 pour 300 avec débordement), `body` 285 ; `width: 100.6px` en
+`border-box` avec 2 px de bordure de chaque côté donne 97 (la boîte de
+remplissage de 96,6 px arrondie). Ce qu'il faudrait :
+
+- **Qui peut calculer.** La cascade et la mise en page demandent les
+  feuilles de style compilées (`StyleProgram`), les images décodées, le
+  moteur de texte et la fenêtre : `nav-engine` seul les a. Mais
+  `Page::from_source_with_scripts` exécute les scripts *avant* `build`, qui
+  charge les feuilles et les images : pendant les scripts du chargement,
+  il n'y a encore aucune feuille d'auteur. Il faudrait d'abord charger les
+  sous-ressources avant les scripts (ce que fait un navigateur : un script
+  classique attend les feuilles qui le précèdent), un changement d'ordre du
+  pipeline en soi.
+- **Direction des dépendances.** `nav-dom-js` ne doit pas dépendre de
+  `nav-layout` (elle reste un client du moteur, l'invariant 7 garde les
+  scripts en option). La forme est un crochet fourni par l'embarqueur :
+
+  ```rust
+  /// Lays out `document` as the embedder would show it and answers for
+  /// `node`; `None` when the node has no box.
+  pub trait LayoutQuery: Send {
+      fn boxes(&mut self, document: &nav_dom::Document, node: NodeId) -> Option<BoxMetrics>;
+  }
+  /// Rectangles as `[x, y, width, height]` in CSS pixels, so that
+  /// nav-dom-js needs no type of nav-layout.
+  pub struct BoxMetrics { pub border: [f32; 4], pub padding: [f32; 4], pub content: [f32; 4], pub scrollbar: (f32, f32) }
+  ```
+
+  donné à `Page::set_layout_query(Box<dyn LayoutQuery>)` ; `nav-engine`
+  l'implémente avec son `StyleProgram`, ses images (en `Arc`), son
+  `TextEngine` et la fenêtre (`Viewport`). Il doit être `Send` : le royaume
+  vit sur son propre fil, avec sa propre copie du document.
+- **Invalidation.** Le crochet garde la dernière mise en page avec une
+  génération du document ; `nav-dom-js` incrémente la génération à chaque
+  mutation (arbre, attributs, `textContent`, `innerHTML`…) et à chaque
+  changement de `Viewport`. Une lecture refait cascade et mise en page
+  complètes si la génération a changé : c'est la « mise en page forcée »
+  de Chromium, mais entière (Nav ne sait pas encore invalider une partie,
+  invariant 6), soit pour YouTube de l'ordre d'une cascade plus une mise en
+  page à chaque lecture qui suit une mutation.
+- **Réentrance.** La requête se fait depuis `Host::invoke`, sans emprunt du
+  document tenu pendant l'appel au crochet (il reçoit une référence au
+  document, pas au royaume) ; le crochet n'appelle pas de script.
+- **Exactitude.** La valeur rendue est « ce que ce navigateur a mis en
+  page » : la définition honnête, puisque la mise en page de Nav diffère de
+  celle de Chromium sur bien des pages. Les cas d'oracle se limiteraient à
+  ceux que CSS 2.1 fixe exactement (largeurs fixes, `padding`, `border`,
+  `box-sizing`, `display: none`, en ligne), avec l'arrondi des unités de
+  mise en page de Chromium (1/64 px) relevé à part ; la racine demanderait
+  en plus le mode quirks et `display: none` sur la racine ; tableaux et
+  éléments remplacés seraient refusés jusqu'à leur propre relevé.
+- **Ce que cela ouvre.** `clientHeight`, `clientTop`/`clientLeft`,
+  `offsetWidth`/`offsetHeight`/`offsetTop`/`offsetLeft`/`offsetParent`,
+  `getBoundingClientRect`, `getClientRects`, `scrollWidth`/`scrollHeight`,
+  et, avec le style calculé seul (sans mise en page), `getComputedStyle`.
+
+Ce n'est pas petit : déplacer le chargement des sous-ressources avant les
+scripts, un crochet `Send` qui porte la cascade et la mise en page,
+l'invalidation par génération. `clientWidth` reste donc refusé.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3075,6 +3277,7 @@ s'accumuler, et 84 refus, dans les deux interprètes.
 | 2026-12-14 | `31d666a`…`d226a4b`, `1eb7f93` | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 118 cas identiques à Node.js dans les trois exécutions ; IR typé `fib` 44 → 32 ms, `library` 27 → 15 ms, `closures` 34–35 → 24 ms, `union-loop` 75 → 52 ms ; natif `collatz` 2,2 → 1,6 ms ; interprète de référence 4 à 9 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée (versions alternées) |
 | 2026-12-14 | — | M6ac | `performance.timing` sur l'horloge du royaume, instants de `DOMContentLoaded` et `load` ; redirections, connexion chiffrée et `toJSON` refusés | 11 cas identiques à Chromium ; YouTube : toujours 12 scripts en échec, plus aucun sur `timing` (les trois vont plus loin et s'arrêtent sur `document.visibilityState` et deux fois `postMessage`) |
 | 2026-12-14 | — | M6ad | `createElementNS` (espaces HTML, SVG, MathML, `null` et autres ; classes `SVGElement` et `MathMLElement` ; `namespaceURI`, `prefix`, `localName`), `createEvent` (`Event` et ses alias, `MouseEvent(s)`), `initEvent`, `dispatchEvent`, `timeStamp` sur l'horloge du royaume ; préfixes, `DOMException`, options, autres interfaces d'événements et sélecteurs près d'un élément hors HTML refusés | 44 cas identiques à Chromium, 511 membres relevés, 84 refus ; YouTube : toujours 12 scripts en échec, plus aucun sur `createElementNS` ni `createEvent` (à leur place : `animate` d'`Element` et `navigator` de la fenêtre) |
+| 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
 
 ## 8. Questions ouvertes
 

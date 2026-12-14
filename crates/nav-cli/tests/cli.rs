@@ -288,3 +288,29 @@ fn renders_a_horizontal_scroll_container_at_a_requested_offset() {
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(stdout.contains("rendered 360x600"));
 }
+
+/// With the `scripts` feature, the page's scripts see the viewport of
+/// `--width` and `--height`, one CSS pixel per pixel, at the top.
+#[cfg(feature = "scripts")]
+#[test]
+fn scripts_see_the_requested_viewport() {
+    let directory = test_dir("cli-viewport");
+    let path = directory.join("page.html");
+    fs::write(
+        &path,
+        "<!doctype html><script>console.log(innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY)</script>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        "--width".as_ref(),
+        "640".as_ref(),
+        "--height".as_ref(),
+        "480".as_ref(),
+    ]);
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert_eq!(stderr, "640 480 1 0 0\n");
+}

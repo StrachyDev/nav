@@ -118,6 +118,16 @@ pub trait Host {
         None
     }
 
+    /// Accessors and unprovided members of the global object's class that
+    /// the global object has as its own properties, as Web IDL puts the
+    /// members of a `[Global]` interface, and that are `[Replaceable]`: a
+    /// write, by its setter, replaces the property with a data property of
+    /// the value written, without calling the host. An unprovided member
+    /// listed here is refused still.
+    fn replaceable(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Runs `member` on `this`, an object of its class or of a subclass:
     /// a call with `args`, a read, or a write of `args[0]`. What it
     /// returns is the call's or the read's result; an error it returns is
@@ -162,6 +172,19 @@ impl HostContext<'_> {
         }
         let result = self.invoke.invoke(&callee, this, values, "callback")?;
         self.host_value(result)
+    }
+
+    /// A microtask checkpoint: runs the microtasks queued so far, and those
+    /// they queue, as a browser does after each listener of an event it
+    /// fires itself, when no script is running below. What a microtask
+    /// throws, or a rejection nobody handled, comes back as the error.
+    pub fn run_microtasks(&mut self) -> Result<(), Error> {
+        crate::builtins::run_jobs(self.invoke)
+    }
+
+    /// Whether microtasks are queued.
+    pub fn has_microtasks(&self) -> bool {
+        heap::microtasks(|queue| queue.has_jobs())
     }
 
     /// The realm's clock: milliseconds since the realm started. It is
@@ -288,6 +311,9 @@ struct Installed {
     member: Member,
     /// A member the host does not provide: using it is refused.
     unprovided: bool,
+    /// The setter of a `[Replaceable]` member: it defines a data property
+    /// on its receiver.
+    replaceable: bool,
 }
 
 #[derive(Default)]
@@ -381,10 +407,16 @@ pub(crate) type HostSetup = (Vec<(&'static str, JsValue)>, Option<ObjectRef>);
 
 pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
     let classes = host.classes();
+    let global = host.global();
+    let replaceable = host.replaceable();
     let mut prototypes: Vec<ObjectRef> = Vec::with_capacity(classes.len());
     let mut members = Vec::new();
+    // The members the global object has as its own properties, defined on
+    // it once its wrapper is made.
+    let mut own: Vec<(PropertyKey, Definition)> = Vec::new();
     for (index, class) in classes.iter().enumerate() {
         let class_id = u32::try_from(index).unwrap_or(u32::MAX);
+        let is_global = global.is_some_and(|global| global.class == class_id);
         // A class without parent inherits from `Object.prototype`.
         let prototype = match class.parent.map(|parent| parent as usize) {
             Some(parent) if parent < index => {
@@ -407,6 +439,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                     access: Access::Call,
                 },
                 unprovided: false,
+                replaceable: false,
             });
             let function = heap::new_function(
                 Callable::Host {
@@ -428,6 +461,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
             )?;
         }
         for &(name, settable) in &class.accessors {
+            let replaces = is_global && replaceable.contains(&name);
             let get_member = u32::try_from(members.len()).unwrap_or(u32::MAX);
             members.push(Installed {
                 member: Member {
@@ -436,6 +470,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                     access: Access::Get,
                 },
                 unprovided: false,
+                replaceable: false,
             });
             let get = heap::new_function(
                 Callable::Host {
@@ -445,7 +480,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                 },
                 Vec::new(),
             )?;
-            let set = if settable {
+            let set = if settable || replaces {
                 let set_member = u32::try_from(members.len()).unwrap_or(u32::MAX);
                 members.push(Installed {
                     member: Member {
@@ -454,6 +489,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                         access: Access::Set,
                     },
                     unprovided: false,
+                    replaceable: replaces,
                 });
                 Some(JsValue::Function(heap::new_function(
                     Callable::Host {
@@ -466,16 +502,18 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
             } else {
                 None
             };
-            heap::define_own(
-                &prototype,
-                &PropertyKey::from_name(Arc::from(name)),
-                Definition::Accessor {
-                    get: Some(JsValue::Function(get)),
-                    set: Some(set.unwrap_or(JsValue::Undefined)),
-                    enumerable: true,
-                    configurable: true,
-                },
-            )?;
+            let key = PropertyKey::from_name(Arc::from(name));
+            let definition = Definition::Accessor {
+                get: Some(JsValue::Function(get)),
+                set: Some(set.unwrap_or(JsValue::Undefined)),
+                enumerable: true,
+                configurable: true,
+            };
+            if replaces {
+                own.push((key, definition));
+            } else {
+                heap::define_own(&prototype, &key, definition)?;
+            }
         }
         for &name in &class.unprovided {
             let mut accessor = |access: Access, label: String| -> Result<JsValue, Error> {
@@ -487,6 +525,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
                         access,
                     },
                     unprovided: true,
+                    replaceable: false,
                 });
                 Ok(JsValue::Function(heap::new_function(
                     Callable::Host {
@@ -499,21 +538,22 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
             };
             let get = accessor(Access::Get, format!("get {name}"))?;
             let set = accessor(Access::Set, format!("set {name}"))?;
-            heap::define_own(
-                &prototype,
-                &PropertyKey::from_name(Arc::from(name)),
-                Definition::Accessor {
-                    get: Some(get),
-                    set: Some(set),
-                    enumerable: true,
-                    configurable: true,
-                },
-            )?;
+            let key = PropertyKey::from_name(Arc::from(name));
+            let definition = Definition::Accessor {
+                get: Some(get),
+                set: Some(set),
+                enumerable: true,
+                configurable: true,
+            };
+            if is_global && replaceable.contains(&name) {
+                own.push((key, definition));
+            } else {
+                heap::define_own(&prototype, &key, definition)?;
+            }
         }
         prototypes.push(prototype);
     }
     let globals = host.globals();
-    let global = host.global();
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.host = Some(host);
@@ -526,7 +566,13 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
         values.push((name, to_script(value)?));
     }
     let global = match global {
-        Some(object) => Some(wrapper(object)?),
+        Some(object) => {
+            let wrapper = wrapper(object)?;
+            for (key, definition) in own {
+                heap::define_own(&wrapper, &key, definition)?;
+            }
+            Some(wrapper)
+        }
         None => None,
     };
     Ok((values, global))
@@ -704,16 +750,30 @@ pub(crate) fn call(
     this: &JsValue,
     args: Vec<JsValue>,
 ) -> Result<JsValue, Error> {
-    let (host, member, allowed, unprovided) = STATE.with(|state| {
+    // Web IDL runs a member called on `undefined` or `null` on the global
+    // object, which is then checked as any other receiver.
+    let global;
+    let this = match this {
+        JsValue::Undefined | JsValue::Null => match crate::realm::global_object() {
+            Some(object) => {
+                global = JsValue::Object(object);
+                &global
+            }
+            None => this,
+        },
+        _ => this,
+    };
+    let (host, member, allowed, unprovided, replaceable) = STATE.with(|state| {
         let state = state.borrow();
         let installed = state.members.get(member as usize);
         let unprovided = installed.is_some_and(|installed| installed.unprovided);
+        let replaceable = installed.is_some_and(|installed| installed.replaceable);
         let member = installed.map(|installed| installed.member);
         let allowed = match (member, unwrap(this)) {
             (Some(member), Some(object)) => is_a(&state.classes, object.class, member.class),
             _ => false,
         };
-        (state.host.clone(), member, allowed, unprovided)
+        (state.host.clone(), member, allowed, unprovided, replaceable)
     });
     let (Some(host), Some(member)) = (host, member) else {
         return Err(missing_host());
@@ -734,6 +794,35 @@ pub(crate) fn call(
     let Some(object) = unwrap(this).filter(|_| allowed) else {
         return Err(script_error("TypeError", "Illegal invocation"));
     };
+    // `[Replaceable]`: the value written, unconverted, becomes a data
+    // property of the receiver, in place of the accessor.
+    if replaceable && let JsValue::Object(receiver) = this {
+        let key = PropertyKey::from_name(Arc::from(member.name));
+        let fixed = matches!(
+            heap::own_descriptor(receiver, &key)?,
+            Some(
+                Definition::Data {
+                    configurable: false,
+                    ..
+                } | Definition::Accessor {
+                    configurable: false,
+                    ..
+                }
+            )
+        );
+        if fixed {
+            return Err(unsupported(format!(
+                "replacing `{}`, made non-configurable, is not supported yet",
+                member.name
+            )));
+        }
+        heap::define_own(
+            receiver,
+            &key,
+            Definition::data(args.into_iter().next().unwrap_or(JsValue::Undefined)),
+        )?;
+        return Ok(JsValue::Undefined);
+    }
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),

@@ -153,3 +153,22 @@ fn missing_globals_are_refused_as_properties() {
     assert_eq!(result.expect("answers").to_string(), "true");
     realm.close().expect("the realm closes");
 }
+
+/// Without a window, the viewport browsers give their scripts is refused,
+/// not read as missing.
+#[test]
+fn the_viewport_of_browsers_is_refused_without_a_window() {
+    for script in [
+        "innerWidth",
+        "typeof innerHeight",
+        "scrollY",
+        "devicePixelRatio",
+        "visualViewport",
+    ] {
+        let mut realm = Realm::new(Limits::default()).expect("a realm");
+        let (result, _) = realm.run_script(script);
+        let error = result.expect_err(script);
+        assert_eq!(error.kind(), nav_js::ErrorKind::Unsupported, "{script}");
+        realm.close().expect("the realm closes");
+    }
+}

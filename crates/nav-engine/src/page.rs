@@ -67,19 +67,27 @@ impl Page {
     /// Like [`Page::from_source`], and runs the page's classic scripts
     /// before styling the document they leave; see `scripts.rs`. The page
     /// keeps their realm, for [`Page::click`].
+    /// `viewport`, when the embedder knows it, is what the scripts see as
+    /// the window's size.
     #[cfg(feature = "scripts")]
     pub fn from_source_with_scripts(
         source: Source,
         fetcher: &Fetcher,
         text: Arc<TextEngine>,
+        viewport: Option<crate::Viewport>,
     ) -> Self {
         let mut parsed = nav_html::parse_with_options(
             source.text(),
             nav_html::ParseOptions::default().scripting_enabled(true),
         );
         let base_url = document_base_url(parsed.document(), source.url());
-        let scripts =
-            crate::scripts::Scripts::run(source.text(), parsed.document(), &base_url, fetcher);
+        let scripts = crate::scripts::Scripts::run(
+            source.text(),
+            parsed.document(),
+            &base_url,
+            fetcher,
+            viewport,
+        );
         let scripts = scripts.map(|(scripts, document)| {
             parsed.set_document(document);
             scripts
@@ -101,12 +109,36 @@ impl Page {
             return false;
         };
         self.parsed.set_document(document);
+        self.restyle();
+        true
+    }
+
+    /// Gives the page's scripts their viewport as it changes: its size, or
+    /// the document's scroll position. A change of size fires `resize` at
+    /// the window; when the window listens for it, the page takes the
+    /// document its listeners leave and styles it again. Returns whether
+    /// the page changed.
+    #[cfg(feature = "scripts")]
+    pub fn set_viewport(&mut self, viewport: crate::Viewport) -> bool {
+        let Some(scripts) = self.scripts.as_mut() else {
+            return false;
+        };
+        let Some(document) = scripts.set_viewport(viewport) else {
+            return false;
+        };
+        self.parsed.set_document(document);
+        self.restyle();
+        true
+    }
+
+    /// Styles the document again, after scripts changed it.
+    #[cfg(feature = "scripts")]
+    fn restyle(&mut self) {
         self.styles = StyleTree::compute_with_program(
             self.parsed.document(),
             &self.program,
             DEFAULT_VIEWPORT_WIDTH,
         );
-        true
     }
 
     /// What the page's scripts printed and threw, in order; empty when they

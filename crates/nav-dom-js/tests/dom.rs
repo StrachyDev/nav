@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use nav_dom_js::Page;
+use nav_dom_js::{Page, Viewport};
 use nav_js::{ErrorKind, Limits, Value};
 
 /// Tests of this file run one at a time: one of them counts live objects.
@@ -743,4 +743,257 @@ fn scripts_make_trusted_events_untrusted() {
         assert_eq!(output, ["in listener false true"]);
         page.close().expect("the page closes");
     }
+}
+
+/// A viewport of `WIDTHxHEIGHT` CSS pixels, scrolled to the top, without
+/// `devicePixelRatio`.
+fn viewport(size: &str) -> Viewport {
+    let (width, height) = size.split_once('x').expect("a size");
+    Viewport {
+        width: width.parse().expect("a width"),
+        height: height.parse().expect("a height"),
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        device_pixel_ratio: None,
+    }
+}
+
+/// Runs the scripts of a case of `tests/data/viewport.tsv` in a page whose
+/// viewport is `size`, then gives it the viewport `resize`, if any.
+fn run_in_viewport(size: &str, scripts: &[String], resize: &str, reference: bool) -> String {
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+    let mut lines = Vec::new();
+    let (result, output) = page.set_viewport(viewport(size));
+    assert!(!result.expect("the first viewport"), "no resize at first");
+    assert!(output.is_empty());
+    for script in scripts {
+        let (result, output) = page.run_script(script);
+        record(&mut lines, &result, &output);
+    }
+    if resize != "-" {
+        let (result, output) = page.set_viewport(viewport(resize));
+        record(&mut lines, &result.map(|_| Value::Undefined), &output);
+    }
+    for (result, output) in page.advance(300.0) {
+        record(&mut lines, &result, &output);
+    }
+    page.close().expect("the page closes");
+    lines.join("\n")
+}
+
+/// The viewport on the window, its `[Replaceable]` members and `resize`;
+/// `tests/data/gen-viewport.js` generates the table, each case in a frame
+/// of the size it gives.
+#[test]
+fn the_window_gives_the_viewport_as_a_browser_does() {
+    let _turn = turn();
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for line in include_str!("data/viewport.tsv")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let mut columns = line.splitn(4, '\t');
+        let size = columns.next().expect("size");
+        let scripts = json_strings(columns.next().expect("scripts"));
+        let resize = columns.next().expect("resize");
+        let expected = json_string(columns.next().expect("expected"));
+        let typed = run_in_viewport(size, &scripts, resize, false);
+        let reference = run_in_viewport(size, &scripts, resize, true);
+        assert_eq!(typed, reference, "typed vs reference\n{scripts:?}");
+        if typed != expected {
+            failures.push(format!(
+                "{size} {scripts:?} {resize}\n  expected: {expected:?}\n  actual:   {typed:?}"
+            ));
+        }
+        count += 1;
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {count} differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert!(count >= 16, "only {count} cases");
+}
+
+/// What the embedder gives is what the window reads: a scroll position,
+/// the ratio of device pixels, a viewport that changes without listeners;
+/// `resize` listeners may change the document, and the page says so.
+#[test]
+fn the_window_reads_what_the_embedder_gives() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        let given = Viewport {
+            width: 1280.0,
+            height: 720.0,
+            scroll_x: 0.0,
+            scroll_y: 312.5,
+            device_pixel_ratio: Some(1.25),
+        };
+        assert!(!page.set_viewport(given).0.expect("gives"));
+        let (result, _) = page.run_script(
+            "[innerWidth, innerHeight, scrollX, scrollY, pageXOffset, pageYOffset, devicePixelRatio].join()",
+        );
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "\"1280,720,0,312.5,0,312.5,1.25\""
+        );
+        // Scrolling is no resize.
+        let scrolled = Viewport {
+            scroll_y: 0.0,
+            ..given
+        };
+        assert!(!page.set_viewport(scrolled).0.expect("scrolls"));
+        // A resize nobody listens for changes nothing else.
+        let wider = Viewport {
+            width: 1500.0,
+            ..scrolled
+        };
+        let (listened, output) = page.set_viewport(wider);
+        assert!(!listened.expect("resizes"));
+        assert!(output.is_empty());
+        page.run_script("addEventListener('resize', () => { document.body.textContent = innerWidth + 'x' + innerHeight; });")
+            .0
+            .expect("listens");
+        let taller = Viewport {
+            height: 800.0,
+            ..wider
+        };
+        assert!(page.set_viewport(taller).0.expect("resizes"));
+        assert_eq!(page.body_html(), "1500x800");
+        page.close().expect("the page closes");
+    }
+}
+
+/// Without a viewport from the embedder, a size that is not a whole number
+/// of CSS pixels, a ratio the embedder did not give, the members of the
+/// window Nav has no value for, and what would declare or fix a
+/// `[Replaceable]` member in a way the engine does not follow, are
+/// refused.
+#[test]
+fn what_the_window_does_not_know_of_its_viewport_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let fractional = Viewport {
+        width: 640.5,
+        height: 480.25,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        device_pixel_ratio: None,
+    };
+    let cases: &[(Option<Viewport>, &str)] = &[
+        (None, "innerWidth"),
+        (None, "window.innerHeight"),
+        (None, "scrollX"),
+        (None, "scrollY"),
+        (None, "pageXOffset"),
+        (None, "pageYOffset"),
+        (None, "devicePixelRatio"),
+        (Some(fractional), "innerWidth"),
+        (Some(fractional), "innerHeight"),
+        (Some(viewport("300x200")), "devicePixelRatio"),
+        (Some(viewport("300x200")), "outerWidth"),
+        (Some(viewport("300x200")), "outerHeight"),
+        (Some(viewport("300x200")), "screenX"),
+        (Some(viewport("300x200")), "screenY"),
+        (Some(viewport("300x200")), "screenLeft"),
+        (Some(viewport("300x200")), "screenTop"),
+        (Some(viewport("300x200")), "screen"),
+        (Some(viewport("300x200")), "visualViewport"),
+        (Some(viewport("300x200")), "typeof screen"),
+        (Some(viewport("300x200")), "outerWidth = 5"),
+        (Some(viewport("300x200")), "window.screen = 1"),
+        // `var` and functions over a member of the window: Chromium keeps
+        // the property, or replaces it with the function.
+        (Some(viewport("300x200")), "var innerWidth;"),
+        (Some(viewport("300x200")), "var scrollY = 5;"),
+        (Some(viewport("300x200")), "function innerHeight() {}"),
+        (Some(viewport("300x200")), "let devicePixelRatio = 2;"),
+        // Redefining a member of the window.
+        (
+            Some(viewport("300x200")),
+            "Object.defineProperty(window, 'innerWidth', { configurable: false })",
+        ),
+        // Read once deleted: Chromium throws a `ReferenceError`.
+        (
+            Some(viewport("300x200")),
+            "delete window.innerWidth; innerWidth",
+        ),
+    ];
+    for (given, script) in cases {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            if let Some(given) = given {
+                page.set_viewport(*given).0.expect("gives the viewport");
+            }
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+}
+
+/// Between the listeners of an event the embedder fires, what Chromium
+/// was not seen to do is refused: an exception from a listener that
+/// queued microtasks (reported before or after them?), and an exception
+/// or an unhandled rejection in those microtasks; a rejection with no
+/// microtask queued is reported at the end, as before. A listener that throws
+/// without queuing any is reported, and the next one runs.
+#[test]
+fn what_the_microtasks_between_listeners_would_throw_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for (script, refused) in [
+        (
+            "addEventListener('resize', () => { Promise.resolve().then(() => console.log('micro')); throw new Error('first'); }); addEventListener('resize', () => console.log('second'));",
+            true,
+        ),
+        (
+            "addEventListener('resize', () => { queueMicrotask(() => { throw new Error('micro'); }); }); addEventListener('resize', () => console.log('second'));",
+            true,
+        ),
+        (
+            "addEventListener('resize', () => { throw new Error('first'); }); addEventListener('resize', () => console.log('second'));",
+            false,
+        ),
+    ] {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            page.set_viewport(viewport("300x200")).0.expect("gives");
+            page.run_script(script).0.expect(script);
+            let (result, output) = page.set_viewport(viewport("200x100"));
+            if refused {
+                let error = result.expect_err(script);
+                assert_eq!(error.kind(), ErrorKind::Unsupported, "{script}");
+            } else {
+                assert!(result.expect(script));
+                assert_eq!(output, ["Uncaught Error: first", "second"]);
+            }
+            page.close().expect("the page closes");
+        }
+    }
+    // A member the script made non-configurable is not replaced.
+    let mut page = Page::new(html, Limits::default(), false).expect("a page");
+    page.set_viewport(viewport("300x200")).0.expect("gives");
+    let (result, _) = page.run_script(
+        "const set = Object.getOwnPropertyDescriptor(window, 'innerWidth').set; delete window.innerWidth; Object.defineProperty(window, 'innerWidth', { value: 1, configurable: false }); set.call(window, 5)",
+    );
+    let error = result.expect_err("refused");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(
+        error.message().contains("made non-configurable"),
+        "{}",
+        error.message()
+    );
+    page.close().expect("the page closes");
 }

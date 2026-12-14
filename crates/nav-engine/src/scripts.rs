@@ -127,17 +127,27 @@ fn error_line(error: &nav_js::Error) -> String {
 }
 
 impl Scripts {
-    /// Runs the scripts of `html`, whose parse is `document`, and returns
-    /// the realm with the document they left.
+    /// Runs the scripts of `html`, whose parse is `document`, in
+    /// `viewport` if the embedder gave one, and returns the realm with the
+    /// document they left.
     pub(crate) fn run(
         html: &str,
         document: &Document,
         base: &Url,
         fetcher: &Fetcher,
+        viewport: Option<nav_dom_js::Viewport>,
     ) -> Option<(Self, Document)> {
         let scripts = collect(document, base, fetcher);
         let mut page = nav_dom_js::Page::new(html, nav_js::Limits::default(), false).ok()?;
         let mut output = Vec::new();
+        if let Some(viewport) = viewport {
+            // The first viewport fires nothing.
+            let (result, lines) = page.set_viewport(viewport);
+            output.extend(lines);
+            if let Err(error) = result {
+                output.push(error_line(&error));
+            }
+        }
         for script in scripts {
             match script {
                 Script::Text(source) => {
@@ -186,6 +196,20 @@ impl Scripts {
         match result {
             Ok(true) => {}
             Ok(false) => return None,
+            Err(error) => self.output.push(error_line(&error)),
+        }
+        self.page.document()
+    }
+
+    /// Gives the page its viewport; returns the document the `resize`
+    /// listeners left, if the window listens for it.
+    pub(crate) fn set_viewport(&mut self, viewport: nav_dom_js::Viewport) -> Option<Document> {
+        let (result, lines) = self.page.set_viewport(viewport);
+        self.output.extend(lines);
+        match result {
+            Ok(true) => {}
+            Ok(false) => return None,
+            // A listener may have changed the document before the error.
             Err(error) => self.output.push(error_line(&error)),
         }
         self.page.document()

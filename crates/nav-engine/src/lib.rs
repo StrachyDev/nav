@@ -26,6 +26,9 @@ pub use nav_css::{
 };
 pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
+/// The viewport a page's scripts see, with the `scripts` feature.
+#[cfg(feature = "scripts")]
+pub use nav_dom_js::Viewport;
 pub use nav_html::QuirksMode;
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
 pub use nav_net::{AddressError, FetchError, Fetcher, Url, file_url, parse_address, search_url};

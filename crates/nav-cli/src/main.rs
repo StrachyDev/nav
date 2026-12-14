@@ -84,7 +84,7 @@ fn main() -> ExitCode {
     }
 
     let load_start = Instant::now();
-    let loaded = target.load();
+    let loaded = target.load(viewport_width, viewport_height);
     let load_time = load_start.elapsed();
     match loaded {
         Ok(page) => {
@@ -278,23 +278,41 @@ impl Target {
         }
     }
 
-    fn load(&self) -> Result<Page, Box<dyn std::error::Error>> {
+    /// Loads the target for a viewport of `width` by `height` CSS pixels.
+    fn load(&self, width: f32, height: f32) -> Result<Page, Box<dyn std::error::Error>> {
         #[cfg(feature = "scripts")]
         {
-            // The page's scripts run, and what they print goes to the
-            // standard error.
+            // The page's scripts run in the viewport the page is laid out
+            // in: one CSS pixel per pixel of the image, the scrollbar
+            // painted over the page and taking no room, scrolled to the
+            // top. What they print goes to the standard error.
+            let viewport = nav_engine::Viewport {
+                width: f64::from(width),
+                height: f64::from(height),
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                device_pixel_ratio: Some(1.0),
+            };
             let page = match self {
                 Self::Path(path) => {
                     let url = nav_engine::file_url(path).ok_or("cannot make a URL of the path")?;
-                    PageLoader::offline().with_scripts(true).load(&url)?
+                    PageLoader::offline()
+                        .with_scripts(true)
+                        .with_viewport(viewport)
+                        .load(&url)?
                 }
-                Self::Url(url) => PageLoader::new().with_scripts(true).load(url)?,
+                Self::Url(url) => PageLoader::new()
+                    .with_scripts(true)
+                    .with_viewport(viewport)
+                    .load(url)?,
             };
             for line in page.script_output() {
                 eprintln!("{line}");
             }
             Ok(page)
         }
+        #[cfg(not(feature = "scripts"))]
+        let _ = (width, height);
         #[cfg(not(feature = "scripts"))]
         match self {
             Self::Path(path) => Ok(Page::load(path)?),

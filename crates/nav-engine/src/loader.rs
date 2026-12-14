@@ -23,6 +23,9 @@ pub struct PageLoader {
     /// Whether pages run their scripts.
     #[cfg(feature = "scripts")]
     scripts: bool,
+    /// The viewport the scripts of pages see, if the embedder gave one.
+    #[cfg(feature = "scripts")]
+    viewport: Option<crate::Viewport>,
 }
 
 impl PageLoader {
@@ -43,6 +46,8 @@ impl PageLoader {
             text: Arc::new(TextEngine::embedded()),
             #[cfg(feature = "scripts")]
             scripts: false,
+            #[cfg(feature = "scripts")]
+            viewport: None,
         }
     }
 
@@ -52,6 +57,15 @@ impl PageLoader {
     #[cfg(feature = "scripts")]
     pub fn with_scripts(mut self, scripts: bool) -> Self {
         self.scripts = scripts;
+        self
+    }
+
+    /// Gives the scripts of the pages this loader builds the viewport they
+    /// will be shown in, before they run; without it, the window refuses
+    /// `innerWidth` and what else depends on it.
+    #[cfg(feature = "scripts")]
+    pub fn with_viewport(mut self, viewport: crate::Viewport) -> Self {
+        self.viewport = Some(viewport);
         self
     }
 
@@ -78,7 +92,12 @@ impl PageLoader {
         let source = Source::from_text(url, html);
         #[cfg(feature = "scripts")]
         if self.scripts {
-            return Page::from_source_with_scripts(source, &self.fetcher, Arc::clone(&self.text));
+            return Page::from_source_with_scripts(
+                source,
+                &self.fetcher,
+                Arc::clone(&self.text),
+                self.viewport,
+            );
         }
         Page::from_source(source, &self.fetcher, Arc::clone(&self.text))
     }
