@@ -20,6 +20,12 @@ pub fn number_to_string(value: f64) -> String {
         let text = if value > 0.0 { "Infinity" } else { "-Infinity" };
         return text.to_owned();
     }
+    // An integer below 2^53 has exactly its own digits as shortest form,
+    // since every integer around it is a number too: printed as one, with
+    // no float formatting.
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        return (value as i64).to_string();
+    }
     if value < 0.0 {
         return format!("-{}", number_to_string(-value));
     }
