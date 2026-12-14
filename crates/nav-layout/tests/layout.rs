@@ -3007,6 +3007,64 @@ fn relative_offsets_do_not_affect_the_flow() {
 }
 
 #[test]
+fn relative_offsets_move_wrapped_text_with_its_box() {
+    // Text that wraps inside a relatively positioned box is split into one
+    // fragment box per line while the inline content is laid out. The
+    // fragments made after the first line must have a parent like any other
+    // box, or applying the relative offset panics.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:100px")]);
+    let relative = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "position:relative;top:10px;left:15px;width:40px")],
+    );
+    let words = text(&mut document, relative, "aaaa bbbb cccc");
+    let next = element(&mut document, container, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let relative_box = find_box_for_node(&layout, relative).expect("relative box");
+    let next_box = find_box_for_node(&layout, next).expect("next box");
+    let fragments: Vec<_> = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.node() == Some(words) && b.text().is_some_and(|t| !t.trim().is_empty()))
+        .collect();
+
+    // CSS 2.1 §9.4.3: the box is shifted by `left` and `top` from its
+    // normal-flow position (0, 0) and keeps its size.
+    assert_eq!(relative_box.content().x, 15.0);
+    assert_eq!(relative_box.content().y, 10.0);
+    assert_eq!(relative_box.content().width, 40.0);
+    assert_eq!(fragments.len(), 3, "one fragment per wrapped line");
+    let line_height = fragments[0].content().height;
+    assert_eq!(relative_box.content().height, 3.0 * line_height);
+    // The following box is laid out as if the offset box were not moved.
+    assert_eq!(next_box.content().y, relative_box.content().height);
+    // The lines move together: they stay left-aligned and stacked one line
+    // height apart. Their absolute position is not asserted because text
+    // copies its parent's `position` and offsets, so the engine currently
+    // shifts the text a second time (a separate defect).
+    for (line, fragment) in fragments.iter().enumerate() {
+        assert_eq!(
+            fragment.content().x,
+            fragments[0].content().x,
+            "line {line}"
+        );
+        assert_eq!(
+            fragment.content().y,
+            fragments[0].content().y + line as f32 * line_height,
+            "line {line}"
+        );
+    }
+}
+
+#[test]
 fn relative_offsets_accept_right_and_bottom() {
     let mut document = Document::new();
     let root = document.root();

@@ -1342,9 +1342,17 @@ impl LayoutTree {
         }
     }
 
-    fn push(&mut self, layout_box: LayoutBox) -> BoxId {
+    /// Adds a box to the arena with a parent entry of its own.
+    ///
+    /// `boxes` and `parents` must always have the same length: positioned
+    /// layout looks every box up in `parents`. Boxes made while the tree is
+    /// built get their real parent from [`LayoutTree::build_parent_map`];
+    /// boxes made later must pass their parent here.
+    fn push(&mut self, layout_box: LayoutBox, parent: Option<BoxId>) -> BoxId {
+        debug_assert_eq!(self.boxes.len(), self.parents.len());
         let id = BoxId(self.boxes.len() as u32);
         self.boxes.push(layout_box);
+        self.parents.push(parent);
         id
     }
 
@@ -1358,17 +1366,20 @@ impl LayoutTree {
     ) -> BoxId {
         if let Some(image) = images.get(&node) {
             let line_height = used_line_height(&self.text, &style);
-            return self.push(LayoutBox {
-                node: Some(node),
-                kind: BoxKind::Image(image.clone()),
-                style,
-                content: Rect::ZERO,
-                padding: Edges::ZERO,
-                margin: Edges::ZERO,
-                border: Edges::ZERO,
-                children: Vec::new(),
-                line_height,
-            });
+            return self.push(
+                LayoutBox {
+                    node: Some(node),
+                    kind: BoxKind::Image(image.clone()),
+                    style,
+                    content: Rect::ZERO,
+                    padding: Edges::ZERO,
+                    margin: Edges::ZERO,
+                    border: Edges::ZERO,
+                    children: Vec::new(),
+                    line_height,
+                },
+                None,
+            );
         }
 
         let mut kind = match style.display {
@@ -1399,17 +1410,20 @@ impl LayoutTree {
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
 
-        self.push(LayoutBox {
-            node: Some(node),
-            kind,
-            style,
-            content: Rect::ZERO,
-            padding: Edges::ZERO,
-            margin: Edges::ZERO,
-            border: Edges::ZERO,
-            children,
-            line_height,
-        })
+        self.push(
+            LayoutBox {
+                node: Some(node),
+                kind,
+                style,
+                content: Rect::ZERO,
+                padding: Edges::ZERO,
+                margin: Edges::ZERO,
+                border: Edges::ZERO,
+                children,
+                line_height,
+            },
+            None,
+        )
     }
 
     fn collect_children(
@@ -1449,17 +1463,20 @@ impl LayoutTree {
                     };
                     let transformed = transform_text(&normalized, style.text_transform);
                     let line_height = used_line_height(&self.text, &style);
-                    let id = self.push(LayoutBox {
-                        node: Some(child),
-                        kind: BoxKind::Text(transformed),
-                        style,
-                        content: Rect::ZERO,
-                        padding: Edges::ZERO,
-                        margin: Edges::ZERO,
-                        border: Edges::ZERO,
-                        children: Vec::new(),
-                        line_height,
-                    });
+                    let id = self.push(
+                        LayoutBox {
+                            node: Some(child),
+                            kind: BoxKind::Text(transformed),
+                            style,
+                            content: Rect::ZERO,
+                            padding: Edges::ZERO,
+                            margin: Edges::ZERO,
+                            border: Edges::ZERO,
+                            children: Vec::new(),
+                            line_height,
+                        },
+                        None,
+                    );
                     out.push(id);
                 }
                 NodeData::Document | NodeData::Doctype(_) | NodeData::Comment(_) => {}
@@ -1523,17 +1540,20 @@ impl LayoutTree {
         // Inherit a neutral style; real inheritance would need parent style.
         let style = Arc::new(ComputedStyle::initial());
         let line_height = used_line_height(&self.text, &style);
-        self.push(LayoutBox {
-            node: None,
-            kind: BoxKind::AnonymousBlock,
-            style,
-            content: Rect::ZERO,
-            padding: Edges::ZERO,
-            margin: Edges::ZERO,
-            border: Edges::ZERO,
-            children,
-            line_height,
-        })
+        self.push(
+            LayoutBox {
+                node: None,
+                kind: BoxKind::AnonymousBlock,
+                style,
+                content: Rect::ZERO,
+                padding: Edges::ZERO,
+                margin: Edges::ZERO,
+                border: Edges::ZERO,
+                children,
+                line_height,
+            },
+            None,
+        )
     }
 
     fn layout_root(&mut self, viewport_width: f32) {
@@ -1983,20 +2003,22 @@ impl LayoutTree {
 
     /// Records the parents of every box so positioned boxes can find their
     /// containing block.
+    ///
+    /// Every box already has an entry (see [`LayoutTree::push`]); this fills
+    /// in the parents, which are not known yet when a box is created because
+    /// children are built before their parent.
     fn build_parent_map(&mut self) {
-        let mut parents = vec![None; self.boxes.len()];
+        debug_assert_eq!(self.boxes.len(), self.parents.len());
         let Some(root) = self.root else {
-            self.parents = parents;
             return;
         };
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             for &child in &self.boxes[id.index()].children {
-                parents[child.index()] = Some(id);
+                self.parents[child.index()] = Some(id);
                 stack.push(child);
             }
         }
-        self.parents = parents;
     }
 
     /// Returns the containing block of an out-of-flow box.
@@ -3356,18 +3378,24 @@ impl LayoutTree {
             () => {
                 if !current.is_empty() {
                     let target = target.take().unwrap_or_else(|| {
+                        // A continuation line of the same text: it ends up
+                        // next to the first fragment, under the same parent.
                         let line_height = used_line_height(&self.text, &style);
-                        self.push(LayoutBox {
-                            node,
-                            kind: BoxKind::Text(String::new()),
-                            style: style.clone(),
-                            content: Rect::ZERO,
-                            padding: Edges::ZERO,
-                            margin: Edges::ZERO,
-                            border: Edges::ZERO,
-                            children: Vec::new(),
-                            line_height,
-                        })
+                        let parent = self.parents[box_id.index()];
+                        self.push(
+                            LayoutBox {
+                                node,
+                                kind: BoxKind::Text(String::new()),
+                                style: style.clone(),
+                                content: Rect::ZERO,
+                                padding: Edges::ZERO,
+                                margin: Edges::ZERO,
+                                border: Edges::ZERO,
+                                children: Vec::new(),
+                                line_height,
+                            },
+                            parent,
+                        )
                     });
                     self.write_text_fragment(
                         target,
