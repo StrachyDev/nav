@@ -28,6 +28,7 @@ pub(super) fn static_member(name: &str) -> Option<Member> {
         "defineProperties" => Builtin::ObjectDefineProperties,
         "getOwnPropertyNames" => Builtin::ObjectGetOwnPropertyNames,
         "getOwnPropertySymbols" => Builtin::ObjectGetOwnPropertySymbols,
+        "getOwnPropertyDescriptor" => Builtin::ObjectGetOwnPropertyDescriptor,
         _ => return None,
     }))
 }
@@ -312,6 +313,71 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::ObjectDefineProperty => define_property(&mut cx)?,
         Builtin::ObjectDefineProperties => define_properties(&mut cx)?,
+        Builtin::ObjectGetOwnPropertyDescriptor => {
+            let target = cx.arg(0);
+            if matches!(target, JsValue::Undefined | JsValue::Null) {
+                return Err(null_error());
+            }
+            let key = cx.arg(1);
+            let key = super::convert::property_key(cx.invoke, &key)?;
+            let definition = match &target {
+                JsValue::Object(object) | JsValue::Function(object) => {
+                    heap::own_descriptor(object, &key)?
+                }
+                JsValue::String(text) => {
+                    let length = text.encode_utf16().count();
+                    match &key {
+                        PropertyKey::Index(index) if (*index as usize) < length => {
+                            let unit = text.encode_utf16().nth(*index as usize).unwrap_or(0);
+                            let Some(ch) = char::from_u32(u32::from(unit)) else {
+                                return Err(unsupported("lone surrogates are not supported"));
+                            };
+                            Some(heap::Definition::Data {
+                                value: JsValue::String(Arc::from(ch.to_string())),
+                                enumerable: true,
+                                writable: false,
+                                configurable: false,
+                            })
+                        }
+                        PropertyKey::Name(name) if &**name == "length" => {
+                            Some(heap::Definition::Data {
+                                value: JsValue::Number(length as f64),
+                                enumerable: false,
+                                writable: false,
+                                configurable: false,
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match definition {
+                None => JsValue::Undefined,
+                Some(heap::Definition::Data {
+                    value,
+                    enumerable,
+                    writable,
+                    configurable,
+                }) => JsValue::Object(heap::new_object(vec![
+                    (Arc::from("value"), value),
+                    (Arc::from("writable"), JsValue::Boolean(writable)),
+                    (Arc::from("enumerable"), JsValue::Boolean(enumerable)),
+                    (Arc::from("configurable"), JsValue::Boolean(configurable)),
+                ])?),
+                Some(heap::Definition::Accessor {
+                    get,
+                    set,
+                    enumerable,
+                    configurable,
+                }) => JsValue::Object(heap::new_object(vec![
+                    (Arc::from("get"), get.unwrap_or(JsValue::Undefined)),
+                    (Arc::from("set"), set.unwrap_or(JsValue::Undefined)),
+                    (Arc::from("enumerable"), JsValue::Boolean(enumerable)),
+                    (Arc::from("configurable"), JsValue::Boolean(configurable)),
+                ])?),
+            }
+        }
         Builtin::ObjectGetOwnPropertySymbols => {
             let target = cx.arg(0);
             let symbols = match &target {

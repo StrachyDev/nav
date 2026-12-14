@@ -2745,12 +2745,22 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
 }
 
 /// `Object.setPrototypeOf`: only plain objects, whose methods do not come
-/// from their class, may get another prototype; a cycle is refused.
+/// from their class, and the functions of scripts may get another
+/// prototype; a cycle is refused.
 pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
-    if !matches!(
-        object.class(),
-        Class::Object | Class::Error | Class::Internal(_)
-    ) {
+    let function = object.class() == Class::Function;
+    if function && !matches!(object.callable(), Some(Callable::Script { .. })) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing the prototype of a built-in or bound function is not supported yet",
+        ));
+    }
+    if !function
+        && !matches!(
+            object.class(),
+            Class::Object | Class::Error | Class::Internal(_)
+        )
+    {
         return Err(Error::new(
             ErrorKind::Unsupported,
             "changing the prototype of anything but a plain object is not supported yet",
@@ -2779,8 +2789,14 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
     let proto = match proto {
         JsValue::Null => JsValue::Null,
         JsValue::Object(target) | JsValue::Function(target) => {
-            // The built-in `Object.prototype` is the default.
-            if matches!(target.class(), Class::Namespace(Global::ObjectPrototype)) {
+            // The built-in `Object.prototype` is the default of objects, and
+            // `Function.prototype` that of functions.
+            let default = if function {
+                Global::FunctionPrototype
+            } else {
+                Global::ObjectPrototype
+            };
+            if target.class() == Class::Namespace(default) {
                 JsValue::Undefined
             } else {
                 let mut current = target.clone();
@@ -2823,6 +2839,133 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
     };
     let previous = std::mem::replace(&mut object.0.borrow_mut().proto, proto);
     drop(previous);
+    Ok(())
+}
+
+/// The own property `key` of `object` as `Object.getOwnPropertyDescriptor`
+/// describes it, `None` when it has none; refused for the properties the
+/// engine keeps without storing them where it does not know their
+/// attributes.
+pub(crate) fn own_descriptor(
+    object: &ObjectRef,
+    key: &PropertyKey,
+) -> Result<Option<Definition>, Error> {
+    let refuse = |what: &str| {
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("the descriptor of {what} is not supported yet"),
+        ))
+    };
+    let (class, callable) = (object.class(), object.callable());
+    let name = key.name();
+    let stored = object
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .find(|property| property.key == name)
+        .map(|property| {
+            (
+                property.slot.clone(),
+                property.enumerable,
+                property.writable,
+                property.configurable,
+            )
+        });
+    if let Some((slot, enumerable, writable, configurable)) = stored {
+        return Ok(Some(match slot {
+            Slot::Data(value) => Definition::Data {
+                value,
+                enumerable,
+                writable,
+                configurable,
+            },
+            Slot::Cell(cell) => Definition::Data {
+                value: cell_value(&cell),
+                enumerable,
+                writable,
+                configurable,
+            },
+            Slot::Accessor { get, set } => Definition::Accessor {
+                get: Some(get),
+                set: Some(set),
+                enumerable,
+                configurable,
+            },
+        }));
+    }
+    match (class, key) {
+        (Class::Array, PropertyKey::Index(index)) => {
+            let inner = object.0.borrow();
+            if inner.holey {
+                return Err(holes_unsupported());
+            }
+            Ok(inner
+                .elements
+                .get(*index as usize)
+                .map(|value| Definition::data(value.clone())))
+        }
+        (Class::Array, PropertyKey::Name(text)) if &**text == "length" => {
+            Ok(Some(Definition::Data {
+                value: JsValue::Number(array_length(object) as f64),
+                enumerable: false,
+                writable: true,
+                configurable: false,
+            }))
+        }
+        (Class::Function, _) => match (&callable, name.as_name().map(|name| &**name)) {
+            (Some(Callable::Script { .. } | Callable::Bound { .. }), Some("length" | "name")) => {
+                Ok(Some(Definition::Data {
+                    value: get(&JsValue::Function(object.clone()), key)?,
+                    enumerable: false,
+                    writable: false,
+                    configurable: true,
+                }))
+            }
+            (Some(Callable::Script { .. }), Some("prototype")) => {
+                if !has_own(object, key)? {
+                    return Ok(None);
+                }
+                // Made when first read, then stored.
+                get(&JsValue::Function(object.clone()), key)?;
+                own_descriptor(object, key)
+            }
+            (Some(Callable::Script { .. } | Callable::Bound { .. }), _) => Ok(None),
+            _ => refuse("a property of a built-in function"),
+        },
+        (Class::Namespace(_), _) => refuse("a property of a built-in object"),
+        (Class::Error, PropertyKey::Name(text)) if &**text == "stack" => {
+            refuse("the `stack` of an error")
+        }
+        (Class::Internal(Internal::Arguments), _) => refuse("a property of `arguments`"),
+        _ => {
+            if crate::host::is_prototype(object)
+                && let PropertyKey::Symbol(symbol) = key
+            {
+                refuse_well_known(symbol)?;
+            }
+            if let PropertyKey::Symbol(symbol) = key
+                && builtin_symbol_own(class, callable.as_ref(), symbol)?.is_some()
+            {
+                return refuse("a built-in property under a symbol");
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Gives a bound function the prototype of its target, as `bind` does.
+pub(crate) fn inherit_prototype(bound: &ObjectRef, target: &ObjectRef) -> Result<(), Error> {
+    let proto = prototype_of(&JsValue::Function(target.clone()))?;
+    let default = matches!(
+        &proto,
+        JsValue::Object(object) | JsValue::Function(object)
+            if object.class() == Class::Namespace(Global::FunctionPrototype)
+    );
+    if !default {
+        let previous = std::mem::replace(&mut bound.0.borrow_mut().proto, proto);
+        drop(previous);
+    }
     Ok(())
 }
 

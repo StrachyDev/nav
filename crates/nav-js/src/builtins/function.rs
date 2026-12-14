@@ -50,7 +50,9 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 base,
                 length,
             };
-            Ok(JsValue::Function(heap::new_function(callable, elements)?))
+            let function = heap::new_function(callable, elements)?;
+            heap::inherit_prototype(&function, target)?;
+            Ok(JsValue::Function(function))
         }
         Builtin::FunctionToString => match &cx.this {
             JsValue::Function(function) => Ok(JsValue::String(heap::function_source(function))),

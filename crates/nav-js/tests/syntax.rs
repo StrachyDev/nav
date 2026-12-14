@@ -256,6 +256,26 @@ fn prototypes_match_javascript() {
 
 /// `throw`, `try`, the error constructors, `new` and `instanceof`;
 /// `tests/data/gen-exceptions.js` generates the table.
+/// Descriptors and prototypes the engine keeps implicitly are refused,
+/// never answered differently.
+#[test]
+fn implicit_descriptors_and_prototypes_are_refused() {
+    for script in [
+        "Object.getOwnPropertyDescriptor(Math, 'PI')",
+        "Object.getOwnPropertyDescriptor(parseInt, 'length')",
+        "(function () { return Object.getOwnPropertyDescriptor(arguments, Symbol.iterator); })(1)",
+        "Object.getOwnPropertyDescriptor([1, , 2], 0)",
+        "Object.setPrototypeOf(parseInt, {})",
+        "function f() {} Object.setPrototypeOf(f.bind(null), {})",
+    ] {
+        let result = three_ways(script);
+        assert!(
+            result.starts_with("error\tUnsupported\t"),
+            "{script}: {result}"
+        );
+    }
+}
+
 #[test]
 fn exceptions_match_javascript() {
     check_table(include_str!("data/exceptions.tsv"), 230);

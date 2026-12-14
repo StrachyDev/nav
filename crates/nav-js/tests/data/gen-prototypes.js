@@ -11,6 +11,27 @@
 const util = require("util");
 const vm = require("vm");
 const cases = [
+  // Object.getOwnPropertyDescriptor.
+  "JSON.stringify(Object.getOwnPropertyDescriptor({a: 1}, 'a'))", "Object.getOwnPropertyDescriptor({a: 1}, 'b')", "JSON.stringify(Object.getOwnPropertyDescriptor([5], 0))",
+  "JSON.stringify(Object.getOwnPropertyDescriptor([5, 6], 'length'))", "JSON.stringify(Object.getOwnPropertyDescriptor('ab', 1))", "JSON.stringify(Object.getOwnPropertyDescriptor('ab', 'length'))",
+  "Object.getOwnPropertyDescriptor('ab', 2)", "Object.getOwnPropertyDescriptor(1, 'x')", "Object.getOwnPropertyDescriptor(null, 'x')", "Object.getOwnPropertyDescriptor(undefined)",
+  "const o = {get g() { return 1; }}; const d = Object.getOwnPropertyDescriptor(o, 'g'); [typeof d.get, d.set, d.enumerable, d.configurable, Object.keys(d).join()]",
+  "const o = {set s(v) {}}; const d = Object.getOwnPropertyDescriptor(o, 's'); [d.get, typeof d.set, Object.keys(d).join()]",
+  "const o = {}; Object.defineProperty(o, 'x', {value: 2}); JSON.stringify(Object.getOwnPropertyDescriptor(o, 'x'))",
+  "function f(a, b) {} JSON.stringify([Object.getOwnPropertyDescriptor(f, 'length'), Object.getOwnPropertyDescriptor(f, 'name')])",
+  "function f() {} const d = Object.getOwnPropertyDescriptor(f, 'prototype'); [d.value === f.prototype, d.writable, d.enumerable, d.configurable]",
+  "const f = () => 1; [Object.getOwnPropertyDescriptor(f, 'prototype'), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'name'))]",
+  "class A {} const d = Object.getOwnPropertyDescriptor(A, 'prototype'); [d.writable, d.enumerable, d.configurable]", "class A { static m() {} } JSON.stringify(Object.keys(Object.getOwnPropertyDescriptor(A, 'm')))",
+  "function f() {} const g = f.bind(null); JSON.stringify([Object.getOwnPropertyDescriptor(g, 'name'), Object.getOwnPropertyDescriptor(g, 'prototype')])",
+  "const s = Symbol('k'); const o = {[s]: 3}; JSON.stringify(Object.getOwnPropertyDescriptor(o, s))", "Object.getOwnPropertyDescriptor({a: 1}, {toString() { return 'a'; }}).value",
+  "Object.getOwnPropertyDescriptor(Object.create({a: 1}), 'a')", "const e = new Error('m'); JSON.stringify(Object.getOwnPropertyDescriptor(e, 'message'))", "(function () { return JSON.stringify([0, 'length'].map((k) => Object.getOwnPropertyDescriptor(arguments, k))); })(1)", "(function () { const d = Object.getOwnPropertyDescriptor(arguments, 'callee'); return [typeof d.value, d.writable, d.enumerable, d.configurable]; })()", "const d = Object.getOwnPropertyDescriptor(new Error('x'), 'stack'); [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name]",
+  // Changing the prototype of a function.
+  "function A() {} A.s = 1; function B() {} Object.setPrototypeOf(B, A); [B.s, Object.getPrototypeOf(B) === A, typeof B.call]",
+  "function B() {} Object.setPrototypeOf(B, {x: 2}); [B.x, typeof B.call, B instanceof Function]", "function B() {} Object.setPrototypeOf(B, null); [typeof B.call, Object.getPrototypeOf(B)]",
+  "function B() {} Object.setPrototypeOf(B, Function.prototype); [typeof B.call, Object.getPrototypeOf(B) === Function.prototype]",
+  "function A() {} function B() {} B.__proto__ = A; Object.getPrototypeOf(B) === A", "function A() {} Object.setPrototypeOf(A, A)",
+  "function A() {} function B() {} Object.setPrototypeOf(B, A); Object.setPrototypeOf(A, B)", "function A() {} A.k = 3; function B() {} Object.setPrototypeOf(B, A); const g = B.bind(null); [Object.getPrototypeOf(g) === A, g.k]",
+  "class A {} class B extends A {} const g = B.bind(null); Object.getPrototypeOf(g) === A", "function B() {} Object.setPrototypeOf(B, Object.prototype); [typeof B.call, Object.getPrototypeOf(B) === Object.prototype, B.hasOwnProperty('x')]",
   // Accessors in literals.
   "let o = {get x() { return 41 + 1; }}; o.x", "let n = 0; let o = {get x() { return ++n; }}; o.x + o.x + n", "let o = {v: 2, get double() { return this.v * 2; }}; o.double",
   "let log = ''; let o = {set x(v) { log += v; }}; o.x = 5; o.x = 'a'; log", "let o = {set x(v) {}}; o.x", "let o = {get x() { return 1; }}; o.x = 9; o.x",

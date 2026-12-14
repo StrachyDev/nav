@@ -113,6 +113,7 @@ builtins! {
     ObjectDefineProperties => "defineProperties", 2, object;
     ObjectGetOwnPropertyNames => "getOwnPropertyNames", 1, object;
     ObjectGetOwnPropertySymbols => "getOwnPropertySymbols", 1, object;
+    ObjectGetOwnPropertyDescriptor => "getOwnPropertyDescriptor", 2, object;
     ObjectToString => "toString", 0, object;
     ObjectValueOf => "valueOf", 0, object;
 
@@ -748,7 +749,6 @@ pub(crate) fn unprovided_member(
 ) -> bool {
     const OBJECT: &[&str] = &[
         "freeze",
-        "getOwnPropertyDescriptor",
         "getOwnPropertyDescriptors",
         "groupBy",
         "hasOwn",

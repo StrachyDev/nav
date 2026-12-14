@@ -2532,6 +2532,7 @@ Vérification : 16 cas calculés par Chromium ajoutés à
 | 2026-12-14 | `1ca2b4e` | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
 | 2026-12-14 | `d8275ef`, suivant | M6aa | Symboles : valeurs, clés, `Symbol`, `[Symbol.iterator]` intégrés, noms calculés, échappements dans les noms, messages d'itération de V8 | 223 cas identiques à Node.js ; interprète de référence 3 à 8 % plus lent sur les bancs numériques, IR typé 0 à 5 %, natif inchangé (versions alternées) |
 | 2026-12-14 | — | M6ab | Gestionnaires d'événements `on…`, symboles que le moteur ne lit pas | 37 cas identiques à Chromium ; YouTube : 14 scripts en échec, autres causes |
+| 2026-12-14 | — | M6ab | `Object.getOwnPropertyDescriptor`, prototype des fonctions du script (`setPrototypeOf`, `__proto__`), `bind` qui garde le prototype de sa cible | 31 cas identiques à Node.js |
 
 ## 8. Questions ouvertes
 
