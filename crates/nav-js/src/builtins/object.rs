@@ -47,7 +47,8 @@ fn define_property(cx: &mut Args<'_>) -> Result<JsValue, Error> {
     let Some(object) = target.as_object().cloned() else {
         return Err(type_error("Object.defineProperty called on non-object"));
     };
-    let key = heap::property_key(&cx.arg(1))?;
+    let key = cx.arg(1);
+    let key = super::convert::property_key(cx.invoke, &key)?;
     let definition = to_definition(cx, &cx.arg(2))?;
     define_checked(&target, &object, &key, definition)?;
     Ok(target)
@@ -250,7 +251,8 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 }
                 let key = cx.get(&entry, &index_key(0))?;
                 let value = cx.get(&entry, &index_key(1))?;
-                cx.set(&result, &heap::property_key(&key)?, value)?;
+                let key = super::convert::property_key(cx.invoke, &key)?;
+                cx.set(&result, &key, value)?;
             }
             result
         }
@@ -318,7 +320,8 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             )?)
         }
         Builtin::ObjectHasOwnProperty => {
-            let key = heap::property_key(&cx.arg(0))?;
+            let key = cx.arg(0);
+            let key = super::convert::property_key(cx.invoke, &key)?;
             JsValue::Boolean(match &cx.this {
                 JsValue::Undefined | JsValue::Null => return Err(null_error()),
                 JsValue::String(text) => match &key {
