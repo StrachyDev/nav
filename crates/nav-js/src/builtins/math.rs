@@ -75,25 +75,35 @@ pub(super) fn member(name: &str) -> Option<Member> {
 }
 
 pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
-    let number = |index: usize| value::to_number(&cx.arg(index));
+    let Args { invoke, args, .. } = cx;
+    let count = args.len();
+    // `ToNumber`, through the `valueOf` of an object that has one, a
+    // date's included.
+    let mut number = |index: usize| match args.get(index) {
+        Some(arg) => super::convert::to_number(invoke, arg),
+        None => Ok(f64::NAN),
+    };
     let result = match builtin {
-        Builtin::MathMax | Builtin::MathMin => {
+        Builtin::MathMax | Builtin::MathMin | Builtin::MathHypot => {
             // Every argument converts first, even after a NaN.
-            let mut numbers = Vec::with_capacity(cx.args.len());
-            for arg in &cx.args {
-                numbers.push(value::to_number(arg)?);
+            let mut numbers = Vec::new();
+            for index in 0..count {
+                numbers.push(number(index)?);
             }
-            extremum(&numbers, builtin == Builtin::MathMax)
-        }
-        Builtin::MathHypot => {
-            let mut numbers = Vec::with_capacity(cx.args.len());
-            for arg in &cx.args {
-                numbers.push(value::to_number(arg)?);
+            if builtin == Builtin::MathHypot {
+                hypot(&numbers)
+            } else {
+                extremum(&numbers, builtin == Builtin::MathMax)
             }
-            hypot(&numbers)
         }
-        Builtin::MathPow => value::pow(number(0)?, number(1)?),
-        Builtin::MathAtan2 => number(0)?.atan2(number(1)?),
+        Builtin::MathPow => {
+            let base = number(0)?;
+            value::pow(base, number(1)?)
+        }
+        Builtin::MathAtan2 => {
+            let y = number(0)?;
+            y.atan2(number(1)?)
+        }
         Builtin::MathImul => {
             let a = value::to_int32(number(0)?);
             let b = value::to_int32(number(1)?);

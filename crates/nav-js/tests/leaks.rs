@@ -457,6 +457,65 @@ fn regular_expressions_are_freed() {
 }
 
 #[test]
+fn dates_are_freed() {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = Limits {
+        max_steps: 100_000,
+        ..Limits::default()
+    };
+    // Each ends with the value of its last statement, or with an error.
+    let scripts = [
+        // Dates in a cycle, through their own properties and an array.
+        (
+            "let d = new Date(0); d.self = d; let e = new Date(d); e.d = d; d.list = [d, e]; d.getTime() + e.getTime();",
+            true,
+        ),
+        // Dates made and converted in a loop, through `toString` and
+        // `valueOf`, JSON and `console.log`.
+        (
+            "let n = 0; for (let i = 0; i < 200; i++) { let d = new Date(i * 1e9); d.d = d; n += (d + '').length + (+d) + JSON.stringify({d}).length; console.log(d); } n > 0;",
+            true,
+        ),
+        // A setter whose argument converts through a closure holding a cycle.
+        (
+            "let o = {}; o.o = o; let d = new Date(0); d.setHours({valueOf() { o.d = d; return 1; }}, 2); d.getTime();",
+            true,
+        ),
+        // An error thrown from the conversion of a setter's argument.
+        (
+            "let d = new Date(0); d.self = d; d.setMonth({valueOf() { throw d; }});",
+            false,
+        ),
+        // `toISOString` of an invalid date after cycles.
+        (
+            "let d = new Date(NaN); d.self = d; let a = [d]; a.push(a); d.toISOString();",
+            false,
+        ),
+        // A refusal of a legacy date string after cycles.
+        (
+            "let d = new Date(0); d.self = d; Date.parse('2020-06-15 10:20');",
+            false,
+        ),
+        // The step limit while dates pile up in a cycle.
+        (
+            "let keep = new Date(0); while (true) { let d = new Date(1); d.prev = keep; keep.next = d; keep = d; }",
+            false,
+        ),
+    ];
+    for (source, completes) in scripts {
+        assert_eq!(evaluate(source, limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "reference interpreter: {source}");
+        let program = compile(source).expect("compiles");
+        assert_eq!(program.run(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "compiled program: {source}");
+        assert_eq!(program.interpret(limits).is_ok(), completes, "{source}");
+        assert_eq!(live_objects(), 0, "typed interpreter: {source}");
+    }
+}
+
+#[test]
 fn realms_free_everything_when_closed() {
     let _turn = TURN
         .lock()

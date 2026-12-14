@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Experimental JavaScript compiler for Nav, steps M6a to M6x of
+//! Experimental JavaScript compiler for Nav, steps M6a to M6y of
 //! `docs/compilation.md`.
 //!
 //! The crate follows the idea of `docs/dream.md`: JavaScript is treated as a
@@ -30,6 +30,10 @@
 //!
 //! [`evaluate`] runs the same subset with a direct, untyped interpreter. It
 //! is the reference the compiled program is tested and benchmarked against.
+//!
+//! `Date` reads the system's clock, or in a [`Realm`] the realm's, and
+//! computes local time in a [`TimeZone`]: UTC for [`Program::run`],
+//! [`evaluate`] and a realm unless [`Realm::set_time_zone`] says otherwise.
 
 mod ast;
 pub mod bench;
@@ -55,7 +59,7 @@ mod value;
 
 use std::fmt;
 
-pub use builtins::open_cursors;
+pub use builtins::{TimeZone, open_cursors};
 pub use heap::{MemoryStats, live_objects};
 pub use host::{
     Access, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member, script_error,

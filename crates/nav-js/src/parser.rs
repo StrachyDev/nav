@@ -91,7 +91,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "BigInt64Array",
     "BigUint64Array",
     "DataView",
-    "Date",
     "Error",
     "EvalError",
     "FinalizationRegistry",

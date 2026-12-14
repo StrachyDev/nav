@@ -88,6 +88,30 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
                     "`%{spec}` of a Map, a Set or an iterator is not supported yet"
                 )));
             }
+            // A date: `%s` and `%o` inspect it, `%d` is its time value, `%i`
+            // and `%f` parse its `toString`, which starts with a letter, and
+            // `%j` is its `toJSON`. Only for a date without properties of
+            // its own, which could change its conversions or its display at
+            // other depths.
+            if let Some((object, time)) = super::date::date_value(arg)
+                && matches!(spec, 's' | 'd' | 'i' | 'f' | 'j' | 'o')
+            {
+                if !heap::own_property_names(&object)?.is_empty() {
+                    return Err(unsupported(format!(
+                        "`%{spec}` of a Date with properties of its own is not supported yet"
+                    )));
+                }
+                match spec {
+                    'd' => out.push_str(&number_text(time)),
+                    'i' | 'f' => out.push_str("NaN"),
+                    'j' if time.is_nan() => out.push_str("null"),
+                    'j' => {
+                        let _ = write!(out, "\"{}\"", super::date::iso_text(time));
+                    }
+                    _ => out.push_str(&inspect_value(arg)?),
+                }
+                continue;
+            }
             match spec {
                 's' => match arg {
                     JsValue::String(text) => out.push_str(text),
@@ -304,6 +328,19 @@ impl Inspector {
         if heap::namespace_of(object) == Some(Global::PromisePrototype) {
             return Ok("Object [Promise] {}".to_owned());
         }
+        // A date shows as its ISO string or `Invalid Date`, then its own
+        // properties; one whose constructor is `Object` as a plain object.
+        let date_base = if heap::internal_kind(object) == Some(Internal::Date) {
+            let base = super::date::inspect_base(object)?;
+            if keys.is_empty()
+                && let Some(base) = base
+            {
+                return Ok(base);
+            }
+            base
+        } else {
+            None
+        };
         // A regular expression shows as `/source/flags`, then its own
         // properties unless it is too deep.
         let regexp_base = if heap::internal_kind(object) == Some(Internal::RegExp) {
@@ -336,7 +373,8 @@ impl Inspector {
         } else {
             keys
         };
-        let base = if let Some(base) = error_base.or(regexp_base) {
+        let shown_as_date = date_base.is_some();
+        let base = if let Some(base) = error_base.or(regexp_base).or(date_base) {
             base
         } else if function {
             heap::function_label(object)
@@ -365,6 +403,11 @@ impl Inspector {
                 "[Array]".to_owned()
             } else if function {
                 base
+            } else if shown_as_date {
+                match heap::constructor_name(object)? {
+                    Some(name) => format!("[{name}]"),
+                    None => "[Date: null prototype]".to_owned(),
+                }
             } else {
                 "[Object]".to_owned()
             });

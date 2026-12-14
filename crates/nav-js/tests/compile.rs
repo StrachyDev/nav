@@ -270,7 +270,7 @@ fn outside_the_subset_is_unsupported() {
         "let o = { m() { return super.x; } };",
         "class A {} class B extends A { constructor() { (() => super())(); } }",
         "typeof window;",
-        "Date.now();",
+        "new WeakMap();",
         "undeclared = 1;",
         "let x = 1; switch (x) { case 1: function f() {} }",
         "let o = {}; o.a.b ??= 1;",

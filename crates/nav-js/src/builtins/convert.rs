@@ -28,7 +28,8 @@ pub(crate) enum Hint {
 }
 
 /// `ToPrimitive`: an object's `valueOf` then `toString` (`toString` first
-/// for a string), the first that gives a primitive.
+/// for a string, and for a date without preference), the first that gives
+/// a primitive.
 #[inline]
 pub(crate) fn to_primitive(
     invoke: &mut dyn Invoke,
@@ -38,6 +39,13 @@ pub(crate) fn to_primitive(
     if !heap::needs_script(value) {
         return Ok(value.clone());
     }
+    // `Date.prototype[Symbol.toPrimitive]` takes no preference as the
+    // string hint.
+    let hint = if hint == Hint::Default && super::date::has_to_primitive(value) {
+        Hint::String
+    } else {
+        hint
+    };
     let order = if hint == Hint::String {
         ["toString", "valueOf"]
     } else {

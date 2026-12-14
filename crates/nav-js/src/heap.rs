@@ -217,6 +217,8 @@ pub(crate) enum Internal {
     Set,
     Promise,
     RegExp,
+    /// A date: its time value, a number, in its first element.
+    Date,
     /// The wrapper of an object of the realm's host: its class and its
     /// identity, see `host.rs`.
     Host,
@@ -246,6 +248,7 @@ impl Internal {
             Self::Set => "Set",
             Self::Promise => "Promise",
             Self::RegExp => "RegExp",
+            Self::Date => "Date",
             Self::Host => "Object",
             Self::Arguments => "Arguments",
             Self::Iterator(IterSource::Array) => "Array Iterator",
@@ -1612,6 +1615,7 @@ pub(crate) fn is_constructor(builtin: Builtin) -> bool {
             | Builtin::MapConstructor
             | Builtin::SetConstructor
             | Builtin::RegExpConstructor
+            | Builtin::DateConstructor
     ) || builtins::ErrorType::of_constructor(builtin).is_some()
 }
 
@@ -2543,6 +2547,14 @@ pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), E
             "changing the prototype of a Map or a Set is not supported yet",
         ));
     }
+    // A date keeps `Date.prototype`, whose `Symbol.toPrimitive` decides how
+    // it converts, and which `console.log` relies on.
+    if matches!(object.class(), Class::Internal(Internal::Date)) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing the prototype of a Date is not supported yet",
+        ));
+    }
     // Nor does an iterator, and no object inherits from one: its tag, its
     // `next` and its missing `return` stay those of its kind.
     if matches!(object.class(), Class::Internal(Internal::Iterator(_))) {
@@ -3310,6 +3322,15 @@ fn refuse_user_conversion(object: &ObjectRef) -> Result<Conversion, Error> {
         }
         if class == Class::Namespace(Global::RegExpPrototype) {
             return Ok(Conversion::RegExp);
+        }
+        // `Date.prototype[Symbol.toPrimitive]` calls `toString` or
+        // `valueOf` by the hint, which only `convert` knows: a date
+        // converts through the script's path.
+        if class == Class::Namespace(Global::DatePrototype) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "converting a Date here is not supported yet",
+            ));
         }
         match proto {
             JsValue::Object(next) | JsValue::Function(next) => current = next,
