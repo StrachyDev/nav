@@ -13,7 +13,7 @@ use std::sync::Arc;
 use nav_css::SelectorList;
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_js::{
-    Access, Error, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member,
+    Access, Error, ErrorKind, Handle, Host, HostClass, HostContext, HostObject, HostValue, Member,
     script_error, unsupported,
 };
 
@@ -69,7 +69,379 @@ struct Listener {
     passive: bool,
     /// Set when it is removed, so that a dispatch under way skips it.
     removed: Rc<Cell<bool>>,
+    /// The listener of an event handler (`onclick`...), whose function is
+    /// read when it runs; `addEventListener` and `removeEventListener`
+    /// never see it.
+    handler: bool,
 }
+
+/// The event handlers of `HTMLElement`, in Chromium's order.
+const HTML_ELEMENT_HANDLERS: &[&str] = &[
+    "onabort",
+    "onbeforeinput",
+    "onbeforematch",
+    "onbeforetoggle",
+    "onblur",
+    "oncancel",
+    "oncanplay",
+    "oncanplaythrough",
+    "onchange",
+    "onclick",
+    "onclose",
+    "oncommand",
+    "oncontentvisibilityautostatechange",
+    "oncontextlost",
+    "oncontextmenu",
+    "oncontextrestored",
+    "oncuechange",
+    "ondblclick",
+    "ondrag",
+    "ondragend",
+    "ondragenter",
+    "ondragleave",
+    "ondragover",
+    "ondragstart",
+    "ondrop",
+    "ondurationchange",
+    "onemptied",
+    "onended",
+    "onerror",
+    "onfocus",
+    "onformdata",
+    "oninput",
+    "oninvalid",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onloadeddata",
+    "onloadedmetadata",
+    "onloadstart",
+    "onmousedown",
+    "onmouseenter",
+    "onmouseleave",
+    "onmousemove",
+    "onmouseout",
+    "onmouseover",
+    "onmouseup",
+    "onmousewheel",
+    "onpause",
+    "onplay",
+    "onplaying",
+    "onprogress",
+    "onratechange",
+    "onreset",
+    "onresize",
+    "onscroll",
+    "onscrollend",
+    "onsecuritypolicyviolation",
+    "onseeked",
+    "onseeking",
+    "onselect",
+    "onslotchange",
+    "onstalled",
+    "onsubmit",
+    "onsuspend",
+    "ontimeupdate",
+    "ontoggle",
+    "onvolumechange",
+    "onwaiting",
+    "onwebkitanimationend",
+    "onwebkitanimationiteration",
+    "onwebkitanimationstart",
+    "onwebkittransitionend",
+    "onwheel",
+    "onauxclick",
+    "ongotpointercapture",
+    "onlostpointercapture",
+    "onpointerdown",
+    "onpointermove",
+    "onpointerup",
+    "onpointercancel",
+    "onpointerover",
+    "onpointerout",
+    "onpointerenter",
+    "onpointerleave",
+    "onselectstart",
+    "onselectionchange",
+    "onanimationcancel",
+    "onanimationend",
+    "onanimationiteration",
+    "onanimationstart",
+    "ontransitionrun",
+    "ontransitionstart",
+    "ontransitionend",
+    "ontransitioncancel",
+    "onbeforexrselect",
+    "oncopy",
+    "oncut",
+    "onpaste",
+    "onscrollsnapchange",
+    "onscrollsnapchanging",
+    "onpointerrawupdate",
+];
+
+/// The event handlers of `Document`, in Chromium's order.
+const DOCUMENT_HANDLERS: &[&str] = &[
+    "onreadystatechange",
+    "onpointerlockchange",
+    "onpointerlockerror",
+    "onbeforecopy",
+    "onbeforecut",
+    "onbeforepaste",
+    "onfreeze",
+    "onprerenderingchange",
+    "onresume",
+    "onsearch",
+    "onvisibilitychange",
+    "onfullscreenchange",
+    "onfullscreenerror",
+    "onwebkitfullscreenchange",
+    "onwebkitfullscreenerror",
+    "onabort",
+    "onbeforeinput",
+    "onbeforematch",
+    "onbeforetoggle",
+    "onblur",
+    "oncancel",
+    "oncanplay",
+    "oncanplaythrough",
+    "onchange",
+    "onclick",
+    "onclose",
+    "oncommand",
+    "oncontentvisibilityautostatechange",
+    "oncontextlost",
+    "oncontextmenu",
+    "oncontextrestored",
+    "oncuechange",
+    "ondblclick",
+    "ondrag",
+    "ondragend",
+    "ondragenter",
+    "ondragleave",
+    "ondragover",
+    "ondragstart",
+    "ondrop",
+    "ondurationchange",
+    "onemptied",
+    "onended",
+    "onerror",
+    "onfocus",
+    "onformdata",
+    "oninput",
+    "oninvalid",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onloadeddata",
+    "onloadedmetadata",
+    "onloadstart",
+    "onmousedown",
+    "onmouseenter",
+    "onmouseleave",
+    "onmousemove",
+    "onmouseout",
+    "onmouseover",
+    "onmouseup",
+    "onmousewheel",
+    "onpause",
+    "onplay",
+    "onplaying",
+    "onprogress",
+    "onratechange",
+    "onreset",
+    "onresize",
+    "onscroll",
+    "onscrollend",
+    "onsecuritypolicyviolation",
+    "onseeked",
+    "onseeking",
+    "onselect",
+    "onslotchange",
+    "onstalled",
+    "onsubmit",
+    "onsuspend",
+    "ontimeupdate",
+    "ontoggle",
+    "onvolumechange",
+    "onwaiting",
+    "onwebkitanimationend",
+    "onwebkitanimationiteration",
+    "onwebkitanimationstart",
+    "onwebkittransitionend",
+    "onwheel",
+    "onauxclick",
+    "ongotpointercapture",
+    "onlostpointercapture",
+    "onpointerdown",
+    "onpointermove",
+    "onpointerup",
+    "onpointercancel",
+    "onpointerover",
+    "onpointerout",
+    "onpointerenter",
+    "onpointerleave",
+    "onselectstart",
+    "onselectionchange",
+    "onanimationcancel",
+    "onanimationend",
+    "onanimationiteration",
+    "onanimationstart",
+    "ontransitionrun",
+    "ontransitionstart",
+    "ontransitionend",
+    "ontransitioncancel",
+    "onbeforexrselect",
+    "oncopy",
+    "oncut",
+    "onpaste",
+    "onpointerrawupdate",
+    "onscrollsnapchange",
+    "onscrollsnapchanging",
+];
+
+/// The event handlers of the window, in Chromium's order.
+const WINDOW_HANDLERS: &[&str] = &[
+    "onpagereveal",
+    "onsearch",
+    "onappinstalled",
+    "onbeforeinstallprompt",
+    "onabort",
+    "onbeforeinput",
+    "onbeforematch",
+    "onbeforetoggle",
+    "onblur",
+    "oncancel",
+    "oncanplay",
+    "oncanplaythrough",
+    "onchange",
+    "onclick",
+    "onclose",
+    "oncommand",
+    "oncontentvisibilityautostatechange",
+    "oncontextlost",
+    "oncontextmenu",
+    "oncontextrestored",
+    "oncuechange",
+    "ondblclick",
+    "ondrag",
+    "ondragend",
+    "ondragenter",
+    "ondragleave",
+    "ondragover",
+    "ondragstart",
+    "ondrop",
+    "ondurationchange",
+    "onemptied",
+    "onended",
+    "onerror",
+    "onfocus",
+    "onformdata",
+    "oninput",
+    "oninvalid",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onloadeddata",
+    "onloadedmetadata",
+    "onloadstart",
+    "onmousedown",
+    "onmouseenter",
+    "onmouseleave",
+    "onmousemove",
+    "onmouseout",
+    "onmouseover",
+    "onmouseup",
+    "onmousewheel",
+    "onpause",
+    "onplay",
+    "onplaying",
+    "onprogress",
+    "onratechange",
+    "onreset",
+    "onresize",
+    "onscroll",
+    "onscrollend",
+    "onsecuritypolicyviolation",
+    "onseeked",
+    "onseeking",
+    "onselect",
+    "onslotchange",
+    "onstalled",
+    "onsubmit",
+    "onsuspend",
+    "ontimeupdate",
+    "ontoggle",
+    "onvolumechange",
+    "onwaiting",
+    "onwebkitanimationend",
+    "onwebkitanimationiteration",
+    "onwebkitanimationstart",
+    "onwebkittransitionend",
+    "onwheel",
+    "onauxclick",
+    "ongotpointercapture",
+    "onlostpointercapture",
+    "onpointerdown",
+    "onpointermove",
+    "onpointerup",
+    "onpointercancel",
+    "onpointerover",
+    "onpointerout",
+    "onpointerenter",
+    "onpointerleave",
+    "onselectstart",
+    "onselectionchange",
+    "onanimationcancel",
+    "onanimationend",
+    "onanimationiteration",
+    "onanimationstart",
+    "ontransitionrun",
+    "ontransitionstart",
+    "ontransitionend",
+    "ontransitioncancel",
+    "onbeforexrselect",
+    "onafterprint",
+    "onbeforeprint",
+    "onbeforeunload",
+    "onhashchange",
+    "onlanguagechange",
+    "onmessage",
+    "onmessageerror",
+    "onoffline",
+    "ononline",
+    "onpagehide",
+    "onpageshow",
+    "onpopstate",
+    "onrejectionhandled",
+    "onstorage",
+    "onunhandledrejection",
+    "onunload",
+    "ondevicemotion",
+    "ondeviceorientation",
+    "ondeviceorientationabsolute",
+    "onpointerrawupdate",
+    "onpageswap",
+    "onscrollsnapchange",
+    "onscrollsnapchanging",
+    "ongamepadconnected",
+    "ongamepaddisconnected",
+];
+
+/// The event handlers of `Element`, in Chromium's order.
+const ELEMENT_HANDLERS: &[&str] = &[
+    "onbeforecopy",
+    "onbeforecut",
+    "onbeforepaste",
+    "onsearch",
+    "onfullscreenchange",
+    "onfullscreenerror",
+    "onwebkitfullscreenchange",
+    "onwebkitfullscreenerror",
+];
 
 /// An event, while it lives.
 struct EventState {
@@ -103,6 +475,17 @@ pub(crate) struct Dom {
 }
 
 /// A copy of the document, on the realm's thread.
+/// Whether the window has listeners that would hear an exception or a
+/// rejection nobody handled: `error` and `unhandledrejection`.
+pub(crate) fn listens_for_errors() -> bool {
+    DOM.with(|dom| {
+        dom.borrow().as_ref().is_some_and(|dom| {
+            dom.listens(Target::Window, "error")
+                || dom.listens(Target::Window, "unhandledrejection")
+        })
+    })
+}
+
 pub(crate) fn snapshot() -> Option<Document> {
     DOM.with(|dom| {
         dom.borrow()
@@ -360,6 +743,7 @@ impl Dom {
             state.current = Some(node);
             Arc::clone(&state.kind)
         };
+        self.refuse_inline_handler(node, &kind)?;
         let listeners = self
             .listeners
             .borrow()
@@ -382,19 +766,37 @@ impl Dom {
             {
                 state.in_passive = true;
             }
-            let result = cx.call(
-                listener.callback,
-                this.clone(),
-                vec![HostValue::Script(handle)],
-            );
+            // An event handler runs the function it holds now.
+            let callback = if listener.handler {
+                match self.handler_of(node, &kind) {
+                    Some(callback) => callback,
+                    None => continue,
+                }
+            } else {
+                listener.callback
+            };
+            let result = cx.call(callback, this.clone(), vec![HostValue::Script(handle)]);
             if let Some(state) = self.events.borrow_mut().get_mut(&event) {
                 state.in_passive = false;
             }
             if listener.once {
                 cx.release(listener.callback);
             }
-            if let Err(error) = result {
-                cx.report(error)?;
+            match result {
+                // An event handler that returns `false` cancels the event.
+                Ok(HostValue::Boolean(false)) if listener.handler => {
+                    if let Some(state) = self.events.borrow_mut().get_mut(&event)
+                        && state.cancelable
+                        && !state.in_passive
+                    {
+                        state.canceled = true;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.refuse_error_listeners(&error)?;
+                    cx.report(error)?;
+                }
             }
             let stop = self
                 .events
@@ -444,7 +846,8 @@ impl Dom {
         let existing = self.listeners.borrow().get(&target).and_then(|list| {
             list.iter()
                 .find(|listener| {
-                    *listener.kind == *kind
+                    !listener.handler
+                        && *listener.kind == *kind
                         && listener.capture == capture
                         && cx.same(listener.callback, callback)
                 })
@@ -464,6 +867,7 @@ impl Dom {
                         once,
                         passive,
                         removed: Rc::new(Cell::new(false)),
+                        handler: false,
                     });
             }
             (false, Some(listener)) => {
@@ -480,6 +884,115 @@ impl Dom {
         if let Some(list) = self.listeners.borrow_mut().get_mut(&node) {
             list.retain(|other| !Rc::ptr_eq(&other.removed, &listener.removed));
         }
+    }
+
+    /// The function of event handler `on{kind}` of `target`, if set.
+    fn handler_of(&self, target: Target, kind: &str) -> Option<Handle> {
+        self.listeners.borrow().get(&target).and_then(|list| {
+            list.iter()
+                .find(|listener| listener.handler && *listener.kind == *kind)
+                .map(|listener| listener.callback)
+        })
+    }
+
+    /// Reads event handler `on{kind}` of `target`: its function, or `null`.
+    fn get_handler(&self, target: Target, kind: &str) -> Result<HostValue, Error> {
+        self.refuse_inline_handler(target, kind)?;
+        Ok(match self.handler_of(target, kind) {
+            Some(callback) => HostValue::Script(callback),
+            None => HostValue::Null,
+        })
+    }
+
+    /// Refuses an event handler written in the document, `<button
+    /// onclick="...">` (or `<body onload="...">` for the window), which
+    /// the engine does not compile yet.
+    fn refuse_inline_handler(&self, target: Target, kind: &str) -> Result<(), Error> {
+        let document = self.document.borrow();
+        let element = match target {
+            Target::Node(node) => Some(node),
+            Target::Window => body(&document),
+        };
+        let name = format!("on{kind}");
+        if let Some(element) = element
+            && element_attribute(&document, element, &name).is_some()
+        {
+            return Err(unsupported(format!(
+                "the event handler attribute `{name}` is not supported yet"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sets event handler `on{kind}` of `target`: a function takes the
+    /// place of the one before, or is added after the listeners already
+    /// there; anything but an object removes it.
+    fn set_handler(
+        &self,
+        cx: &mut HostContext<'_>,
+        target: Target,
+        kind: &str,
+        value: &HostValue,
+    ) -> Result<HostValue, Error> {
+        let callback = match value {
+            HostValue::Script(handle) if cx.is_function(*handle) => Some(*handle),
+            HostValue::Script(_) | HostValue::Object(_) => {
+                return Err(unsupported(
+                    "an event handler that is not a function is not supported yet",
+                ));
+            }
+            _ => None,
+        };
+        let mut listeners = self.listeners.borrow_mut();
+        let list = listeners.entry(target).or_default();
+        let existing = list
+            .iter()
+            .position(|listener| listener.handler && *listener.kind == *kind);
+        match (existing, callback) {
+            (Some(index), Some(callback)) => {
+                cx.keep(callback);
+                let old = std::mem::replace(&mut list[index].callback, callback);
+                cx.release(old);
+            }
+            (None, Some(callback)) => {
+                cx.keep(callback);
+                list.push(Listener {
+                    kind: Arc::from(kind),
+                    callback,
+                    capture: false,
+                    once: false,
+                    passive: false,
+                    removed: Rc::new(Cell::new(false)),
+                    handler: true,
+                });
+            }
+            (Some(index), None) => {
+                let listener = list.remove(index);
+                listener.removed.set(true);
+                cx.release(listener.callback);
+            }
+            (None, None) => {}
+        }
+        Ok(HostValue::Undefined)
+    }
+
+    /// Refuses an exception the window's `error` listeners would hear: the
+    /// engine does not fire `ErrorEvent` yet.
+    fn refuse_error_listeners(&self, error: &Error) -> Result<(), Error> {
+        if error.kind() == ErrorKind::Uncaught && self.listens(Target::Window, "error") {
+            return Err(unsupported(
+                "an exception with `error` listeners on the window is not supported yet",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `target` has listeners of `kind`, event handlers included.
+    fn listens(&self, target: Target, kind: &str) -> bool {
+        self.listeners
+            .borrow()
+            .get(&target)
+            .is_some_and(|list| list.iter().any(|listener| *listener.kind == *kind))
     }
 
     /// A member of `Event` or `MouseEvent`.
@@ -636,6 +1149,20 @@ fn child_named(document: &Document, parent: NodeId, name: &str) -> Option<NodeId
                 if element.namespace() == HTML_NAMESPACE && element.name() == name
         )
     })
+}
+
+/// The accessors of a class, then its event handlers (`onclick`...).
+fn with_handlers(
+    mut accessors: Vec<(&'static str, bool)>,
+    handlers: &[&'static str],
+) -> Vec<(&'static str, bool)> {
+    accessors.extend(handlers.iter().map(|name| (*name, true)));
+    accessors
+}
+
+/// The event type of event handler `name`, as `onclick` handles `click`.
+fn handler_kind(name: &str) -> Option<&str> {
+    name.strip_prefix("on")
 }
 
 fn body(document: &Document) -> Option<NodeId> {
@@ -826,12 +1353,15 @@ impl Host for Dom {
                     ("createTextNode", 1),
                     ("createComment", 1),
                 ],
-                accessors: vec![
-                    ("documentElement", false),
-                    ("head", false),
-                    ("body", false),
-                    ("title", true),
-                ],
+                accessors: with_handlers(
+                    vec![
+                        ("documentElement", false),
+                        ("head", false),
+                        ("body", false),
+                        ("title", true),
+                    ],
+                    DOCUMENT_HANDLERS,
+                ),
                 unprovided: vec![
                     "getElementsByTagName",
                     "getElementsByClassName",
@@ -887,10 +1417,6 @@ impl Host for Dom {
                     "currentScript",
                     "dir",
                     "designMode",
-                    "onclick",
-                    "onload",
-                    "onreadystatechange",
-                    "onvisibilitychange",
                 ],
                 transient: false,
             },
@@ -906,17 +1432,20 @@ impl Host for Dom {
                     ("matches", 1),
                     ("closest", 1),
                 ],
-                accessors: vec![
-                    ("tagName", false),
-                    ("id", true),
-                    ("className", true),
-                    ("innerHTML", true),
-                    ("firstElementChild", false),
-                    ("lastElementChild", false),
-                    ("previousElementSibling", false),
-                    ("nextElementSibling", false),
-                    ("childElementCount", false),
-                ],
+                accessors: with_handlers(
+                    vec![
+                        ("tagName", false),
+                        ("id", true),
+                        ("className", true),
+                        ("innerHTML", true),
+                        ("firstElementChild", false),
+                        ("lastElementChild", false),
+                        ("previousElementSibling", false),
+                        ("nextElementSibling", false),
+                        ("childElementCount", false),
+                    ],
+                    ELEMENT_HANDLERS,
+                ),
                 unprovided: vec![
                     "outerHTML",
                     "children",
@@ -972,7 +1501,7 @@ impl Host for Dom {
                 name: "HTMLElement",
                 parent: Some(ELEMENT),
                 methods: vec![("click", 0)],
-                accessors: vec![],
+                accessors: with_handlers(vec![], HTML_ELEMENT_HANDLERS),
                 unprovided: vec![
                     "style",
                     "dataset",
@@ -1000,23 +1529,6 @@ impl Host for Dom {
                     "src",
                     "type",
                     "name",
-                    "onclick",
-                    "oninput",
-                    "onchange",
-                    "onsubmit",
-                    "onkeydown",
-                    "onkeyup",
-                    "onkeypress",
-                    "onmousedown",
-                    "onmouseup",
-                    "onmouseover",
-                    "onmouseout",
-                    "onmousemove",
-                    "onfocus",
-                    "onblur",
-                    "onload",
-                    "onerror",
-                    "onscroll",
                 ],
                 transient: false,
             },
@@ -1131,15 +1643,18 @@ impl Host for Dom {
                 name: "Window",
                 parent: Some(EVENT_TARGET),
                 methods: vec![],
-                accessors: vec![
-                    ("document", false),
-                    ("window", false),
-                    ("self", false),
-                    ("frames", false),
-                    ("parent", false),
-                    ("top", false),
-                    ("performance", false),
-                ],
+                accessors: with_handlers(
+                    vec![
+                        ("document", false),
+                        ("window", false),
+                        ("self", false),
+                        ("frames", false),
+                        ("parent", false),
+                        ("top", false),
+                        ("performance", false),
+                    ],
+                    WINDOW_HANDLERS,
+                ),
                 unprovided: vec![
                     "location",
                     "history",
@@ -1194,20 +1709,6 @@ impl Host for Dom {
                     "structuredClone",
                     "reportError",
                     "dispatchEvent",
-                    "onload",
-                    "onerror",
-                    "onresize",
-                    "onscroll",
-                    "onmessage",
-                    "onpopstate",
-                    "onhashchange",
-                    "onbeforeunload",
-                    "onunload",
-                    "onfocus",
-                    "onblur",
-                    "onkeydown",
-                    "onkeyup",
-                    "onclick",
                 ],
                 transient: false,
             },
@@ -1285,6 +1786,13 @@ impl Host for Dom {
                     class: PERFORMANCE,
                     id: 0,
                 })),
+                (name, Access::Get) if handler_kind(name).is_some() => {
+                    self.get_handler(Target::Window, handler_kind(name).unwrap_or(""))
+                }
+                (name, Access::Set) if handler_kind(name).is_some() => {
+                    let value = args.first().cloned().unwrap_or(HostValue::Undefined);
+                    self.set_handler(cx, Target::Window, handler_kind(name).unwrap_or(""), &value)
+                }
                 (name, _) => Err(unsupported(format!(
                     "`{name}` of the window is not supported yet"
                 ))),
@@ -1306,6 +1814,25 @@ impl Host for Dom {
                 Ok(())
             }
         };
+        if let Some(kind) = handler_kind(member.name)
+            && matches!(member.access, Access::Get | Access::Set)
+        {
+            // `<body>` forwards these to the window.
+            let forwarded = matches!(
+                kind,
+                "blur" | "error" | "focus" | "load" | "resize" | "scroll"
+            ) && body(&self.document.borrow()) == Some(node);
+            if forwarded {
+                return Err(unsupported(format!(
+                    "`{}` of the body is not supported yet",
+                    member.name
+                )));
+            }
+            return match member.access {
+                Access::Get => self.get_handler(Target::Node(node), kind),
+                _ => self.set_handler(cx, Target::Node(node), kind, &arg(0)),
+            };
+        }
         match (member.name, member.access) {
             // Node: the tree.
             ("nodeType", Access::Get) => {

@@ -110,6 +110,7 @@ fn symbols_match_javascript() {
 fn unprovided_symbol_uses_are_refused() {
     for script in [
         "class A { static [Symbol('x')] = 1 } 1",
+        "class R { [Symbol.dispose]() {} } 1",
         "({[Symbol.iterator]() { return this; }})",
         "({[String('k')]: class {}})",
         "(function () {})[Symbol.hasInstance]",

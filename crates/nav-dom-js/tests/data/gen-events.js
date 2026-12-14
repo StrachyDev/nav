@@ -29,6 +29,23 @@
     [tree, ["const b = document.getElementById('b'); b.addEventListener('click', () => { document.getElementById('mid').textContent = 'replaced'; }); document.getElementById('outer').addEventListener('click', (e) => console.log('outer still', e.target.tagName)); b.click()"], 0],
     [tree, ["let n = 0; const b = document.getElementById('b'); b.addEventListener('click', () => { n++; if (n < 3) b.click(); }); b.click(); console.log(n)"], 0],
     [tree, ["const b = document.getElementById('b'); b.addEventListener('click', () => { document.getElementById('mid').appendChild(document.createElement('i')); }); setTimeout(() => b.click(), 5); setTimeout(() => console.log(document.getElementById('mid').childElementCount), 20)"], 40],
+    // Event handlers: `onclick` and its siblings.
+    [tree, ["const log = []; const b = document.getElementById('b'); b.onclick = () => log.push('h'); b.addEventListener('click', () => log.push('l')); b.click(); console.log(log.join(' | '), typeof b.onclick, b.onclick === b.onclick)"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.addEventListener('click', () => log.push('a')); b.onclick = () => log.push('h1'); b.addEventListener('click', () => log.push('c')); b.onclick = () => log.push('h2'); b.click(); console.log(log.join(' | '))"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.onclick = () => log.push('h1'); b.addEventListener('click', () => log.push('c')); b.onclick = null; b.onclick = () => log.push('h2'); b.click(); console.log(log.join(' | '))"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.onclick = () => false; b.addEventListener('click', (e) => log.push(e.defaultPrevented)); b.click(); b.onclick = () => 0; b.click(); b.onclick = () => undefined; b.click(); b.onclick = () => true; b.click(); console.log(log.join(' | '))"], 0],
+    [tree, ["console.log(document.getElementById('b').onclick, document.onclick, window.onload, window.onerror, document.body.onclick, window.onunhandledrejection, document.onreadystatechange, document.getElementById('b').onfullscreenchange)"], 0],
+    [tree, ["const b = document.getElementById('b'); b.onclick = 'x'; const s = b.onclick; b.onclick = 5; const n = b.onclick; b.onclick = () => 1; b.onclick = undefined; console.log(s, n, b.onclick)"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); const f = () => log.push('f'); b.onclick = f; b.removeEventListener('click', f); b.addEventListener('click', f); b.click(); console.log(log.join(' | '), b.onclick === f)"], 0],
+    [tree, ["const b = document.getElementById('b'); b.onclick = function (e) { console.log(this === b, e.currentTarget === b, e.type, arguments.length); }; b.click()"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); window.onclick = () => log.push('win'); document.onclick = () => log.push('doc'); document.body.onclick = () => log.push('body'); b.click(); console.log(log.join(' | '))"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.addEventListener('click', () => { document.body.onclick = () => log.push('new'); }); document.body.onclick = () => log.push('old'); b.click(); console.log(log.join(' | '))"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.addEventListener('click', () => { document.body.onclick = null; }); document.body.onclick = () => log.push('body'); b.click(); console.log(log.length)"], 0],
+    [tree, ["const b = document.getElementById('b'); b.onclick = () => { throw new Error('handler failed'); }; b.addEventListener('click', () => console.log('next runs')); b.click(); console.log('after')"], 0],
+    [tree, ["const log = []; const b = document.getElementById('b'); b.onmouseover = () => log.push('x'); b.onclick = () => log.push('c'); b.click(); console.log(log.join(' | '), typeof b.onmouseover)"], 0],
+    [tree, ["const log = []; const m = document.getElementById('mid'); m.onclick = (e) => { log.push('mid ' + e.eventPhase); return false; }; document.getElementById('b').click(); console.log(log.join(' | '))"], 0],
+    [tree, ["window.onerror = function () { return true; }; console.log(typeof window.onerror, typeof onerror, onerror === window.onerror)"], 0],
+    [tree, ["onclick = () => console.log('global handler'); document.getElementById('b').click()"], 0],
   ];
   const run = ([body, scripts, wait], index) => new Promise((resolve) => {
     const lines = [];

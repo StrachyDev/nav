@@ -20,7 +20,7 @@ mod dom;
 
 use std::sync::mpsc;
 
-use nav_js::{Error, Limits, Realm, Value};
+use nav_js::{Error, ErrorKind, Limits, Realm, Value};
 
 /// A document and the realm whose scripts change it.
 pub struct Page {
@@ -46,12 +46,40 @@ impl Page {
     /// Runs `source` as the page's next script, then its microtasks; see
     /// [`Realm::run_script`].
     pub fn run_script(&mut self, source: &str) -> (Result<Value, Error>, Vec<String>) {
-        self.realm.run_script(source)
+        let (result, output) = self.realm.run_script(source);
+        (self.checked(result), output)
     }
 
     /// Moves the page's clock on; see [`Realm::advance`].
     pub fn advance(&mut self, ms: f64) -> Vec<(Result<Value, Error>, Vec<String>)> {
-        self.realm.advance(ms)
+        let tasks = self.realm.advance(ms);
+        tasks
+            .into_iter()
+            .map(|(result, output)| (self.checked(result), output))
+            .collect()
+    }
+
+    /// An exception or a rejection nobody handled, refused when the
+    /// window's `error` or `unhandledrejection` listeners would hear it:
+    /// the engine does not fire those events yet.
+    fn checked<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        match result {
+            Err(error) if error.kind() == ErrorKind::Uncaught => {
+                let (sender, receiver) = mpsc::channel();
+                let _ = self.realm.run_host(move |_| {
+                    let _ = sender.send(dom::listens_for_errors());
+                    Ok(())
+                });
+                if receiver.recv().unwrap_or(false) {
+                    Err(nav_js::unsupported(
+                        "an exception with `error` or `unhandledrejection` listeners on the window is not supported yet",
+                    ))
+                } else {
+                    Err(error)
+                }
+            }
+            other => other,
+        }
     }
 
     /// Clicks the first element `selectors` matches, as a user would: a
@@ -65,6 +93,7 @@ impl Page {
             let _ = sender.send(found);
             Ok(())
         });
+        let result = self.checked(result);
         (result.map(|_| receiver.recv().unwrap_or(false)), output)
     }
 
@@ -77,6 +106,7 @@ impl Page {
             let _ = sender.send(found);
             Ok(())
         });
+        let result = self.checked(result);
         (result.map(|_| receiver.recv().unwrap_or(false)), output)
     }
 
@@ -89,16 +119,20 @@ impl Page {
         cancelable: bool,
     ) -> (Result<Value, Error>, Vec<String>) {
         let kind = kind.to_owned();
-        self.realm
-            .run_host(move |cx| dom::fire_at_document(cx, &kind, bubbles, cancelable))
+        let (result, output) = self
+            .realm
+            .run_host(move |cx| dom::fire_at_document(cx, &kind, bubbles, cancelable));
+        (self.checked(result), output)
     }
 
     /// Fires a trusted event `kind` at the window, as a browser fires
     /// `load`; returns the lines printed and what it threw.
     pub fn fire_at_window(&mut self, kind: &str) -> (Result<Value, Error>, Vec<String>) {
         let kind = kind.to_owned();
-        self.realm
-            .run_host(move |cx| dom::fire_at_window(cx, &kind))
+        let (result, output) = self
+            .realm
+            .run_host(move |cx| dom::fire_at_window(cx, &kind));
+        (self.checked(result), output)
     }
 
     /// A copy of the document as the scripts left it; node indices are

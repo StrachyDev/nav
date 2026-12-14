@@ -177,6 +177,18 @@ fn what_would_throw_a_dom_exception_is_refused() {
         "document.querySelector('')",
         "document.body.outerHTML = 'x'",
         "document.getElementById('g').innerHTML = '<b>x</b>'",
+        // Event handlers the engine does not run yet.
+        "document.getElementById('b').onclick = {}",
+        "document.body.onload = () => 1",
+        "document.body.onerror",
+        "document.getElementById('b').setAttribute('onclick', 'x()'); document.getElementById('b').click()",
+        "document.getElementById('b').setAttribute('onclick', 'x()'); document.getElementById('b').onclick",
+        "document.body.setAttribute('onload', 'x()'); window.onload",
+        // Exceptions the window's listeners would hear.
+        "window.addEventListener('error', () => {}); throw new Error('x')",
+        "window.onerror = () => true; null.x",
+        "onunhandledrejection = () => {}; Promise.reject(1)",
+        "window.onerror = () => {}; const p = document.getElementById('b'); p.onclick = () => { throw 1; }; p.click()",
     ] {
         for reference in [false, true] {
             let mut page = Page::new(html, Limits::default(), reference).expect("a page");

@@ -68,6 +68,9 @@ const cases = [
   "const o = {[(() => { throw new Error('x'); })()]() {}}", "const k = 'n'; const o = {set [k](v) { this.v = v; }}; o.n = 3; o.v", "const k = 'f'; const o = {[k]: function named() {}}; o.f.name",
   "const k = 'a'; const o = {async [k]() { return 1; }}; o.a.name", "const k = 'b'; const o = {[k]() { return this === o; }}; o.b()", "const o = {['x']: function () {}, ['y']() {}}; [o.x.name, o.y.name, String(o.y).slice(0, 6)]",
   "(() => { 'use strict'; const s = Symbol('g'); const o = {get [s]() { return 1; }}; o[s] = 2; })()",
+  "const o = {}; o[Symbol.dispose] = function () { return 1; }; o[Symbol.dispose]()", "const o = {[Symbol.asyncIterator]() { return 2; }}; o[Symbol.asyncIterator]()",
+  "const o = {}; Object.defineProperty(o, Symbol.asyncDispose, {value: 3}); o[Symbol.asyncDispose]", "const o = {[Symbol.unscopables]: {a: true}}; Object.getOwnPropertySymbols(o).length",
+  "function F() {} F.prototype[Symbol.dispose] = function () {}; typeof new F()[Symbol.dispose]",
 ];
 const render = v => Array.isArray(v) ? "[" + v.map(renderValue).join(", ") + "]"
   : "{" + Object.entries(v).map(([k, x]) => (/^[A-Za-z0-9_$]+$/.test(k) ? k : JSON.stringify(k)) + ": " + renderValue(x)).join(", ") + "}";

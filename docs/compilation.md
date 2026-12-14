@@ -2449,6 +2449,27 @@ d'un symbole ; `\x0B` et les contrôles C1 échappés comme `util.inspect`.
 Vérification : 223 cas calculés par Node.js (`tests/data/gen-symbols.js`)
 dans les trois exécutions, et la liste des refus (`tests/symbols.rs`).
 
+### M6ab — gestionnaires d'événements (étape 6, reprise pour YouTube)
+
+Les attributs `onclick`, `onload`, `onerror`... de la fenêtre, de
+`Document`, d'`Element` et d'`HTMLElement`, avec les listes exactes de
+Chromium 156 (125 pour la fenêtre, 117 pour `Document`, 102 pour
+`HTMLElement`, 8 pour `Element`). Un gestionnaire est un écouteur à part :
+ajouté après ceux déjà là quand il est posé, il garde sa place quand on le
+remplace, s'en va quand on y met autre chose qu'un objet, et
+`addEventListener`/`removeEventListener` ne le voient pas ; la fonction est
+lue au moment où il s'exécute, et `return false` annule l'événement.
+
+Refusé : un objet qui n'est pas une fonction, les gestionnaires de `<body>`
+que le navigateur renvoie à la fenêtre (`onload`, `onerror`...), les
+gestionnaires écrits dans le document (`<button onclick="...">`), lus ou
+atteints par un événement, et toute exception ou promesse rejetée non
+traitée quand la fenêtre a des écouteurs `error` ou `unhandledrejection`
+(le moteur ne fait pas encore d'`ErrorEvent`).
+
+Vérification : 16 cas calculés par Chromium ajoutés à
+`tests/data/events.tsv` (37 en tout, les deux interprètes), et les refus.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2510,6 +2531,7 @@ dans les trois exécutions, et la liste des refus (`tests/symbols.rs`).
 | 2026-12-14 | `646eff0` | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
 | 2026-12-14 | `1ca2b4e` | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
 | 2026-12-14 | `d8275ef`, suivant | M6aa | Symboles : valeurs, clés, `Symbol`, `[Symbol.iterator]` intégrés, noms calculés, échappements dans les noms, messages d'itération de V8 | 223 cas identiques à Node.js ; interprète de référence 3 à 8 % plus lent sur les bancs numériques, IR typé 0 à 5 %, natif inchangé (versions alternées) |
+| 2026-12-14 | — | M6ab | Gestionnaires d'événements `on…`, symboles que le moteur ne lit pas | 37 cas identiques à Chromium ; YouTube : 14 scripts en échec, autres causes |
 
 ## 8. Questions ouvertes
 

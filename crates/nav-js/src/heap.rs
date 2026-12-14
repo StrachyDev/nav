@@ -3101,10 +3101,19 @@ fn object_assign(
 /// Refuses an own `next` or `return` on an iterator object: the iteration
 /// protocol would call them, where the engine steps the iterator itself.
 fn refuse_protocol(class: Class, name: &Key) -> Result<(), Error> {
-    // The engine reads none of the well-known symbols on objects of
-    // scripts yet: one defined there would be ignored.
+    // The engine does not read the well-known symbols on objects of
+    // scripts yet: one defined there would be ignored. Those only syntax
+    // the engine refuses reads (`using`, `for await`, `with`) are ordinary
+    // keys.
     if let Key::Symbol(symbol) = name
-        && builtins::symbol::is_well_known(symbol)
+        && let Some(which) = builtins::symbol::which(symbol)
+        && !matches!(
+            which,
+            builtins::symbol::WellKnown::Dispose
+                | builtins::symbol::WellKnown::AsyncDispose
+                | builtins::symbol::WellKnown::AsyncIterator
+                | builtins::symbol::WellKnown::Unscopables
+        )
     {
         return Err(Error::new(
             ErrorKind::Unsupported,

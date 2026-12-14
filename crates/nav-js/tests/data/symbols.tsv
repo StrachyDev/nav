@@ -221,3 +221,8 @@
 "const k = 'b'; const o = {[k]() { return this === o; }}; o.b()"	"ok\ttrue"
 "const o = {['x']: function () {}, ['y']() {}}; [o.x.name, o.y.name, String(o.y).slice(0, 6)]"	"ok\t[\"x\", \"y\", \"['y'](\"]"
 "(() => { 'use strict'; const s = Symbol('g'); const o = {get [s]() { return 1; }}; o[s] = 2; })()"	"error\tUncaught\tTypeError: Cannot set property Symbol(g) of #<Object> which has only a getter"
+"const o = {}; o[Symbol.dispose] = function () { return 1; }; o[Symbol.dispose]()"	"ok\t1"
+"const o = {[Symbol.asyncIterator]() { return 2; }}; o[Symbol.asyncIterator]()"	"ok\t2"
+"const o = {}; Object.defineProperty(o, Symbol.asyncDispose, {value: 3}); o[Symbol.asyncDispose]"	"ok\t3"
+"const o = {[Symbol.unscopables]: {a: true}}; Object.getOwnPropertySymbols(o).length"	"ok\t1"
+"function F() {} F.prototype[Symbol.dispose] = function () {}; typeof new F()[Symbol.dispose]"	"ok\t\"function\""
