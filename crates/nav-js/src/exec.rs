@@ -1125,6 +1125,11 @@ impl<'a> Machine<'a> {
         };
         self.counters.dynamic += 1;
         Ok(match (op, values) {
+            // Two numbers, the usual case, without the conversions.
+            (DynamicOp::Add, [JsValue::Number(a), JsValue::Number(b)]) => JsValue::Number(a + b),
+            (DynamicOp::Compare(op), [JsValue::Number(a), JsValue::Number(b)]) => {
+                JsValue::Boolean(value::compare_numbers(op, *a, *b))
+            }
             (DynamicOp::Add, [a, b]) => {
                 let result = builtins::convert::add(self, a, b)?;
                 self.charge_string(&result)?;
@@ -1285,6 +1290,12 @@ impl<'a> Machine<'a> {
             let JsValue::Function(function) = &callee else {
                 return Err(type_error(format!("{text} is not a function")));
             };
+            // A function of the script that is no class, without cloning
+            // what it reports about itself.
+            if let Some(spec) = heap::script_spec(function) {
+                let function = function.clone();
+                return self.call(spec, args, this, Some(function));
+            }
             match heap::callable(function)? {
                 Callable::Script { spec, meta, .. } => {
                     if meta.kind.is_class() {

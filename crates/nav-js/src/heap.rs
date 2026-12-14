@@ -1743,6 +1743,15 @@ pub(crate) fn callable(function: &ObjectRef) -> Result<Callable, Error> {
         .ok_or_else(|| Error::new(ErrorKind::Internal, "called an object that is no function"))
 }
 
+/// The specialisation a function of the script that is no class runs when
+/// called as a value; `None` for any other function.
+pub(crate) fn script_spec(function: &ObjectRef) -> Option<usize> {
+    match &function.0.borrow().callable {
+        Some(Callable::Script { spec, meta, .. }) if !meta.kind.is_class() => Some(*spec),
+        _ => None,
+    }
+}
+
 /// The element `index` of a function: a captured cell.
 pub(crate) fn capture(function: &ObjectRef, index: usize) -> Result<ObjectRef, Error> {
     match function.0.borrow().elements.get(index) {
