@@ -325,3 +325,136 @@ fn the_window_is_the_global_object() {
         page.close().expect("the page closes");
     }
 }
+
+/// The shape of `performance.timing`; `tests/data/gen-timing.js` generates
+/// the table.
+#[test]
+fn performance_timing_has_the_shape_of_a_browsers() {
+    let _turn = turn();
+    check_table(include_str!("data/timing.tsv"), 11);
+}
+
+/// The values of `performance.timing` at each moment of the page's life,
+/// on the realm's clock, which is virtual: the relations Chromium 156
+/// keeps for an HTTP load, measured as `docs/compilation.md` (M6ac) tells.
+#[test]
+fn performance_timing_follows_the_life_of_the_page() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><p>x</p></body></html>";
+    // What a script reads: each moment of the page's life since the
+    // navigation started, or 0; whether the fetch's phases are the
+    // navigation's start and the unloading's 0; and whether `Date.now()`
+    // is that start plus `performance.now()`, rounded down.
+    let setup = "
+        const names = ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+        const fetched = ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'domLoading'];
+        function snap(moment) {
+            const t = performance.timing;
+            const start = t.navigationStart;
+            const life = names.map((n) => t[n] === 0 ? '0' : '+' + (t[n] - start)).join(' ');
+            const fetch = fetched.every((n) => t[n] === start) && t.unloadEventStart === 0 && t.unloadEventEnd === 0;
+            const clock = Date.now() === start + Math.floor(performance.now()) && Number.isInteger(start) && start > 1.7e12;
+            console.log(moment, performance.now(), life, fetch, clock);
+        }
+        snap('parse');
+        document.addEventListener('DOMContentLoaded', () => { snap('content'); Promise.resolve().then(() => snap('content microtask')); });
+        window.addEventListener('load', () => { snap('load'); Promise.resolve().then(() => snap('load microtask')); setTimeout(() => snap('after load'), 0); });
+        setTimeout(() => snap('timer'), 0);
+    ";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        let mut lines = Vec::new();
+        let (result, output) = page.run_script(setup);
+        result.expect("the setup runs");
+        lines.extend(output);
+        let (result, output) = page.run_script("snap('second script')");
+        result.expect("a script runs");
+        lines.extend(output);
+        for (result, output) in page.advance(2.5) {
+            result.expect("the timer runs");
+            lines.extend(output);
+        }
+        let (result, output) = page.fire_at_document("DOMContentLoaded", true, false);
+        result.expect("DOMContentLoaded");
+        lines.extend(output);
+        page.advance(4.0);
+        let (result, output) = page.fire_at_window("load");
+        result.expect("load");
+        lines.extend(output);
+        for (result, output) in page.advance(1.0) {
+            result.expect("the timer runs");
+            lines.extend(output);
+        }
+        // Firing them again changes nothing.
+        page.fire_at_document("DOMContentLoaded", true, false)
+            .0
+            .expect("DOMContentLoaded again");
+        page.fire_at_window("load").0.expect("load again");
+        let (result, output) = page.run_script("snap('later')");
+        result.expect("a script runs");
+        lines.extend(output);
+        assert_eq!(
+            lines,
+            [
+                "parse 0 0 0 0 0 0 0 true true",
+                "second script 0 0 0 0 0 0 0 true true",
+                "timer 0 0 0 0 0 0 0 true true",
+                "content 2.5 +2 +2 0 0 0 0 true true",
+                "content microtask 2.5 +2 +2 0 0 0 0 true true",
+                "load 6.5 +2 +2 +2 +6 +6 0 true true",
+                "load microtask 6.5 +2 +2 +2 +6 +6 0 true true",
+                "after load 6.5 +2 +2 +2 +6 +6 +6 true true",
+                "later 7.5 +2 +2 +2 +6 +6 +6 true true",
+            ],
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+    }
+    // Without `DOMContentLoaded`, `load` ends the parsing too.
+    let mut page = Page::new(html, Limits::default(), false).expect("a page");
+    page.advance(3.0);
+    page.fire_at_window("load").0.expect("load");
+    let (result, _) = page.run_script(
+        "const t = performance.timing; ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'].map((n) => t[n] - t.navigationStart).join()",
+    );
+    assert_eq!(result.expect("reads").to_string(), "\"3,3,3,3,3,3\"");
+    page.close().expect("the page closes");
+}
+
+/// What `performance.timing` cannot answer as Chromium would is refused:
+/// the attributes whose value the page does not know, `toJSON`, which
+/// reads them, the interface object, and its well-known symbols.
+#[test]
+fn performance_timing_refuses_what_the_page_does_not_know() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for script in [
+        "performance.timing.redirectStart",
+        "performance.timing.redirectEnd",
+        "performance.timing.secureConnectionStart",
+        "performance.timing.toJSON()",
+        "typeof performance.timing.toJSON",
+        "JSON.stringify(performance.timing)",
+        "const t = performance.timing; for (const k in t) t[k];",
+        "typeof PerformanceTiming",
+        "performance.timing instanceof PerformanceTiming",
+        "performance.timing[Symbol.toStringTag]",
+        "Object.getOwnPropertySymbols(Object.getPrototypeOf(performance.timing))",
+        "performance.timeOrigin",
+        "performance.navigation",
+        "performance.getEntriesByType('navigation')",
+    ] {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+}

@@ -167,6 +167,13 @@ impl HostContext<'_> {
         crate::realm::now()
     }
 
+    /// Where the realm's clock starts: the system's time when the realm
+    /// started, in whole milliseconds since the epoch, so that it plus
+    /// [`HostContext::now`] is what `Date.now()` reads.
+    pub fn time_origin(&self) -> f64 {
+        crate::realm::origin().unwrap_or(0.0)
+    }
+
     /// Whether `handle` is a function.
     pub fn is_function(&self, handle: Handle) -> bool {
         matches!(handle_value(handle), Ok(JsValue::Function(_)))

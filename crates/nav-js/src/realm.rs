@@ -122,6 +122,12 @@ pub(crate) fn now() -> f64 {
     CLOCK.with(|clock| clock.borrow().now)
 }
 
+/// The system's time when the realm started, in whole milliseconds since
+/// the epoch: where its clock starts. `None` outside a realm.
+pub(crate) fn origin() -> Option<f64> {
+    CLOCK.with(|clock| clock.borrow().origin)
+}
+
 /// The time of the realm's clock in milliseconds since the epoch, what
 /// `Date.now()` reads: the system's time when the realm started plus its
 /// virtual clock, so that dates and timers agree. `None` outside a realm.

@@ -2748,6 +2748,94 @@ traitée quand la fenêtre a des écouteurs `error` ou `unhandledrejection`
 Vérification : 16 cas calculés par Chromium ajoutés à
 `tests/data/events.tsv` (37 en tout, les deux interprètes), et les refus.
 
+### M6ac — `performance.timing` (étape 6, reprise pour YouTube)
+
+`performance.timing`, le `PerformanceTiming` hérité de Navigation Timing 1,
+que trois scripts de YouTube lisent. Un seul objet par page, dont le
+prototype hérite d'`Object.prototype` et porte les 21 attributs dans
+l'ordre de Chromium 156 : accesseurs en lecture seule (`get navigationStart`,
+longueur 0, sans `set`), énumérables et configurables ; `toJSON` vient
+après eux. L'objet n'a pas de propriété propre et reste extensible ;
+écrire un attribut est ignoré hors du mode strict.
+
+Les valeurs sont des millisecondes entières depuis l'époque, sur l'horloge
+du royaume (M6y) : son origine, l'heure système entière au démarrage du
+royaume, est l'origine de `performance.now()`. Relevé dans Chromium 156,
+sur une page servie en HTTP par `python -m http.server` :
+
+- `navigationStart` est `performance.timeOrigin` arrondi par défaut (huit
+  chargements, dont `…179,9` → `…179`), et `Date.now()` vaut
+  `timeOrigin + performance.now()` arrondi par défaut. Chez nous l'origine
+  est entière : `navigationStart` vaut l'origine, et chaque instant de la
+  vie de la page vaut l'origine plus l'horloge virtuelle arrondie par
+  défaut, ce que lit `Date.now()` au même moment.
+- Pendant un script lu par l'analyseur, `domLoading` est posé ;
+  `domInteractive`, `domContentLoadedEventStart`/`End`, `domComplete`,
+  `loadEventStart`/`End` valent 0. Dans un écouteur de `DOMContentLoaded`,
+  `domInteractive` et `domContentLoadedEventStart` sont posés,
+  `domContentLoadedEventEnd` vaut encore 0, aussi dans ses microtâches.
+  Dans un écouteur de `load`, `domContentLoadedEventEnd`, `domComplete` et
+  `loadEventStart` sont posés, `loadEventEnd` vaut 0 ; une minuterie lancée
+  de là le voit posé.
+- Une connexion réutilisée (trois cadres chargés l'un après l'autre sur un
+  serveur HTTP/1.1 qui garde la connexion) donne à `domainLookupStart`,
+  `domainLookupEnd`, `connectStart` et `connectEnd` la valeur de
+  `fetchStart` ; `requestStart` et `responseStart` venaient 2 et 3 ms
+  après. `secureConnectionStart` vaut 0 en HTTP. `fetchStart` vient parfois
+  une milliseconde après `navigationStart`.
+- `unloadEventStart`/`End` valent 0 depuis un onglet neuf, et non nuls
+  quand le document précédent était de la même origine.
+- `responseEnd` valait 0 pendant les scripts de l'analyseur, sur une page
+  de quelques octets.
+- Dans un cadre `srcdoc`, où le générateur de la table charge ses cas,
+  `fetchStart` vient avant `navigationStart` : la table ne compare donc pas
+  l'ordre des phases, vérifié à part sous l'horloge virtuelle.
+- Non observé, déduit : `loadEventEnd` vaut encore 0 dans les microtâches
+  des écouteurs de `load`, comme pour `DOMContentLoaded`.
+
+Chez nous le document est analysé avant que les scripts ne tournent, au
+démarrage du royaume : l'analyse finit quand l'embarqueur envoie le premier
+`DOMContentLoaded` au document, et le document est complet au premier
+`load` envoyé à la fenêtre (qui finit aussi l'analyse si
+`DOMContentLoaded` n'est pas venu). Les fins (`…EventEnd`) sont posées une
+fois les écouteurs et leurs microtâches passés.
+
+Choix là où la page n'a pas la notion :
+
+- La page ne sait rien de la requête qui a apporté le document, faite
+  avant le royaume. `fetchStart`, la résolution, la connexion,
+  `requestStart`, `responseStart`, `responseEnd` et `domLoading` valent
+  `navigationStart` : la connexion réutilisée, comme Chromium la note, et,
+  par choix plutôt que par observation, une requête et une réponse venues
+  dans la même milliseconde, ce qu'un chargement réel permet. Dans le
+  moteur, l'horloge n'avance pas entre les scripts, `DOMContentLoaded` et
+  `load` : tous les instants y valent `navigationStart` (`loadEventEnd`
+  vaut 0 jusqu'à la fin de `load`). `responseEnd` n'est donc pas 0 pendant les scripts : le document
+  est entier quand ils tournent.
+- Pas de document précédent dont on aurait chronométré le déchargement :
+  `unloadEventStart`/`End` valent 0.
+- Refusé : `redirectStart` et `redirectEnd` (la page ne sait pas si la
+  requête a suivi des redirections, et `nav-net` en suit),
+  `secureConnectionStart` (elle ne sait pas si la connexion était
+  chiffrée ; la valeur en HTTPS n'est pas vérifiée), `toJSON` (qui les lit ;
+  Chromium donne d'ailleurs ses clés dans un ordre à lui, `connectStart`,
+  `secureConnectionStart`, `unloadEventEnd`…), et le global
+  `PerformanceTiming`, comme les autres interfaces que le moteur ne fournit
+  pas. `timeOrigin`, `navigation` et les entrées restent refusés.
+
+Écarts communs à toutes les classes de l'hôte, non corrigés ici (`toJSON`,
+refusé, y est un accesseur et non une donnée) :
+`Object.prototype.toString` donne `[object Object]` au lieu de
+`[object PerformanceTiming]`, `constructor` est celui d'`Object`, le
+prototype n'a pas de `constructor` propre, et le message d'une écriture en
+mode strict nomme `#<Object>` au lieu de `#<PerformanceTiming>`.
+
+Vérification : 11 cas calculés par Chromium 156 dans
+`tests/data/timing.tsv` (forme, descripteurs, identité, écritures,
+« Illegal invocation », attributs nuls pendant l'analyse), les valeurs à
+chaque moment de la vie de la page sous l'horloge virtuelle, et 14 refus,
+dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2814,6 +2902,7 @@ Vérification : 16 cas calculés par Chromium ajoutés à
 | 2026-12-14 | — | M6ab | `Object.getOwnPropertyDescriptor`, prototype des fonctions du script (`setPrototypeOf`, `__proto__`), `bind` qui garde le prototype de sa cible | 31 cas identiques à Node.js |
 | 2026-12-14 | — | M6y | Fusion de `Date` avec les symboles : conversions des symboles, `Symbol.prototype[Symbol.toPrimitive]` des objets qui en héritent, receveurs symboles, `Date.prototype[Symbol.toPrimitive]` refusé | 948 cas de dates et 235 de symboles identiques à Node.js |
 | 2026-12-14 | `31d666a`…`d226a4b`, `1eb7f93` | M6z | Chemins courts : propriétés de données de l'IR typé avec un indice par site, `+` et comparaisons de deux nombres, vecteurs d'appel réutilisés, `%` entier en code natif, entiers écrits sans formatage flottant, hachage des adresses de la passe des cycles, charges « page » du banc (travail d'un agent) ; à la fusion, symboles exclus des chemins courts et clés écrites sans `Rc` | 118 cas identiques à Node.js dans les trois exécutions ; IR typé `fib` 44 → 32 ms, `library` 27 → 15 ms, `closures` 34–35 → 24 ms, `union-loop` 75 → 52 ms ; natif `collatz` 2,2 → 1,6 ms ; interprète de référence 4 à 9 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée (versions alternées) |
+| 2026-12-14 | — | M6ac | `performance.timing` sur l'horloge du royaume, instants de `DOMContentLoaded` et `load` ; redirections, connexion chiffrée et `toJSON` refusés | 11 cas identiques à Chromium ; YouTube : toujours 12 scripts en échec, plus aucun sur `timing` (les trois vont plus loin et s'arrêtent sur `document.visibilityState` et deux fois `postMessage`) |
 
 ## 8. Questions ouvertes
 

@@ -186,6 +186,7 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "MutationObserver",
     "IntersectionObserver",
     "ResizeObserver",
+    "PerformanceTiming",
     "module",
     "exports",
     "define",

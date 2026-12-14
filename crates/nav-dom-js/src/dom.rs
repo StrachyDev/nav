@@ -31,6 +31,32 @@ const EVENT: u32 = 9;
 const MOUSE_EVENT: u32 = 10;
 const WINDOW: u32 = 11;
 const PERFORMANCE: u32 = 12;
+const PERFORMANCE_TIMING: u32 = 13;
+
+/// The attributes of `PerformanceTiming`, in Chromium's order.
+const TIMING_ATTRIBUTES: [&str; 21] = [
+    "navigationStart",
+    "unloadEventStart",
+    "unloadEventEnd",
+    "redirectStart",
+    "redirectEnd",
+    "fetchStart",
+    "domainLookupStart",
+    "domainLookupEnd",
+    "connectStart",
+    "connectEnd",
+    "secureConnectionStart",
+    "requestStart",
+    "responseStart",
+    "responseEnd",
+    "domLoading",
+    "domInteractive",
+    "domContentLoadedEventStart",
+    "domContentLoadedEventEnd",
+    "domComplete",
+    "loadEventStart",
+    "loadEventEnd",
+];
 
 /// The window, the realm's global object.
 const THE_WINDOW: HostObject = HostObject {
@@ -472,6 +498,81 @@ pub(crate) struct Dom {
     next_event: Cell<u64>,
     /// Elements whose `click()` is dispatching.
     clicking: RefCell<HashSet<NodeId>>,
+    /// The moments of the page's life `performance.timing` reports.
+    milestones: RefCell<Milestones>,
+}
+
+/// The moments of the page's life that `performance.timing` reports, on
+/// the realm's clock; `None` until they come. The document is parsed
+/// before the scripts run, as their realm starts, so parsing ends when
+/// the embedder fires `DOMContentLoaded`, and the page is complete when it
+/// fires `load`.
+#[derive(Default)]
+struct Milestones {
+    dom_interactive: Option<f64>,
+    content_loaded_start: Option<f64>,
+    content_loaded_end: Option<f64>,
+    dom_complete: Option<f64>,
+    load_start: Option<f64>,
+    load_end: Option<f64>,
+}
+
+/// An event of the page's life whose end `performance.timing` reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LifeEvent {
+    ContentLoaded,
+    Load,
+}
+
+impl LifeEvent {
+    /// The event the embedder fires at the document, or at the window, as
+    /// `kind`, if it is one of the page's life.
+    pub(crate) fn of(kind: &str, at_window: bool) -> Option<LifeEvent> {
+        match (kind, at_window) {
+            ("DOMContentLoaded", false) => Some(LifeEvent::ContentLoaded),
+            ("load", true) => Some(LifeEvent::Load),
+            _ => None,
+        }
+    }
+}
+
+impl Milestones {
+    /// Notes the start of `event`, the first time it comes, at `now`:
+    /// `DOMContentLoaded` ends parsing, `load` completes the document (and
+    /// ends parsing first if nothing fired `DOMContentLoaded`).
+    fn start(&mut self, event: LifeEvent, now: f64) {
+        let start_content_loaded = |this: &mut Milestones| {
+            if this.dom_interactive.is_none() {
+                this.dom_interactive = Some(now);
+                this.content_loaded_start = Some(now);
+            }
+        };
+        match event {
+            LifeEvent::ContentLoaded => start_content_loaded(self),
+            LifeEvent::Load => {
+                if self.dom_complete.is_none() {
+                    start_content_loaded(self);
+                    self.content_loaded_end.get_or_insert(now);
+                    self.dom_complete = Some(now);
+                    self.load_start = Some(now);
+                }
+            }
+        }
+    }
+
+    /// Notes the end of `event`, once its listeners and their microtasks
+    /// ran.
+    fn end(&mut self, event: LifeEvent, now: f64) {
+        match event {
+            LifeEvent::ContentLoaded if self.content_loaded_start.is_some() => {
+                self.content_loaded_end.get_or_insert(now);
+            }
+            LifeEvent::Load if self.load_start.is_some() => {
+                self.load_end.get_or_insert(now);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A copy of the document, on the realm's thread.
@@ -519,6 +620,9 @@ pub(crate) fn fire_at_document(
     let Some(dom) = dom else {
         return Ok(());
     };
+    if let Some(event) = LifeEvent::of(kind, false) {
+        dom.milestones.borrow_mut().start(event, cx.now());
+    }
     let root = dom.document.borrow().root();
     let (event, handle) = dom.new_event_with(cx, EVENT, kind, true, bubbles, cancelable)?;
     dom.dispatch(cx, Target::Node(root), event, handle)?;
@@ -531,9 +635,19 @@ pub(crate) fn fire_at_window(cx: &mut HostContext<'_>, kind: &str) -> Result<(),
     let Some(dom) = dom else {
         return Ok(());
     };
+    if let Some(event) = LifeEvent::of(kind, true) {
+        dom.milestones.borrow_mut().start(event, cx.now());
+    }
     let (event, handle) = dom.new_event_with(cx, EVENT, kind, true, false, false)?;
     dom.dispatch(cx, Target::Window, event, handle)?;
     Ok(())
+}
+
+/// Notes the end of `event`, after its listeners and their microtasks.
+pub(crate) fn end_life_event(cx: &HostContext<'_>, event: LifeEvent) {
+    if let Some(dom) = DOM.with(|dom| dom.borrow().clone()) {
+        dom.milestones.borrow_mut().end(event, cx.now());
+    }
 }
 
 /// Clicks the first element `selectors` matches, as a user would: a
@@ -995,6 +1109,52 @@ impl Dom {
             .is_some_and(|list| list.iter().any(|listener| *listener.kind == *kind))
     }
 
+    /// An attribute of `performance.timing`: whole milliseconds since the
+    /// epoch on the realm's clock, or 0 for what has not come.
+    ///
+    /// The navigation starts with the realm, at the clock's origin, as
+    /// `performance.now()` counts from it; Chromium's `navigationStart` is
+    /// its `timeOrigin` rounded down, and the realm's origin is whole. The
+    /// document was fetched before: the page knows nothing of that fetch,
+    /// so its phases are given that same instant, as Chromium gives
+    /// `fetchStart` to the lookup and the connection of a connection it
+    /// reuses. There is no previous document, whose unloading would be
+    /// timed. Whether the fetch went through redirects, and whether it was
+    /// secure, the page does not know: those attributes are refused.
+    fn timing_member(&self, cx: &HostContext<'_>, name: &str) -> Result<HostValue, Error> {
+        let origin = cx.time_origin();
+        let milestones = self.milestones.borrow();
+        let at = |moment: Option<f64>| moment.map_or(0.0, |now| origin + now.floor());
+        let value = match name {
+            "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd"
+            | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd"
+            | "domLoading" => origin,
+            "unloadEventStart" | "unloadEventEnd" => 0.0,
+            "domInteractive" => at(milestones.dom_interactive),
+            "domContentLoadedEventStart" => at(milestones.content_loaded_start),
+            "domContentLoadedEventEnd" => at(milestones.content_loaded_end),
+            "domComplete" => at(milestones.dom_complete),
+            "loadEventStart" => at(milestones.load_start),
+            "loadEventEnd" => at(milestones.load_end),
+            "redirectStart" | "redirectEnd" => {
+                return Err(unsupported(format!(
+                    "`{name}` of `PerformanceTiming` is not supported yet: the page does not know whether its document came through redirects"
+                )));
+            }
+            "secureConnectionStart" => {
+                return Err(unsupported(
+                    "`secureConnectionStart` of `PerformanceTiming` is not supported yet: the page does not know whether its document came over a secure connection",
+                ));
+            }
+            _ => {
+                return Err(unsupported(format!(
+                    "`{name}` of `PerformanceTiming` is not supported yet"
+                )));
+            }
+        };
+        Ok(HostValue::Number(value))
+    }
+
     /// A member of `Event` or `MouseEvent`.
     fn event_member(&self, member: Member, event: u64) -> Result<HostValue, Error> {
         let mut events = self.events.borrow_mut();
@@ -1065,6 +1225,7 @@ impl Dom {
             events: RefCell::new(HashMap::new()),
             next_event: Cell::new(0),
             clicking: RefCell::new(HashSet::new()),
+            milestones: RefCell::new(Milestones::default()),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -1716,10 +1877,9 @@ impl Host for Dom {
                 name: "Performance",
                 parent: Some(EVENT_TARGET),
                 methods: vec![("now", 0)],
-                accessors: vec![],
+                accessors: vec![("timing", false)],
                 unprovided: vec![
                     "timeOrigin",
-                    "timing",
                     "navigation",
                     "memory",
                     "eventCounts",
@@ -1734,6 +1894,19 @@ impl Host for Dom {
                     "setResourceTimingBufferSize",
                     "toJSON",
                 ],
+                transient: false,
+            },
+            HostClass {
+                name: "PerformanceTiming",
+                parent: None,
+                methods: vec![],
+                accessors: TIMING_ATTRIBUTES
+                    .iter()
+                    .map(|name| (*name, false))
+                    .collect(),
+                // It lists `redirectStart`, `redirectEnd` and
+                // `secureConnectionStart`, which are refused.
+                unprovided: vec!["toJSON"],
                 transient: false,
             },
         ]
@@ -1761,10 +1934,18 @@ impl Host for Dom {
         if member.class == EVENT {
             return self.event_member(member, this.id);
         }
+        if member.class == PERFORMANCE_TIMING {
+            return self.timing_member(cx, member.name);
+        }
         if member.class == PERFORMANCE {
             return match member.name {
                 // The realm's clock, which is virtual.
                 "now" => Ok(HostValue::Number(cx.now())),
+                // One object, made on first use and kept.
+                "timing" => Ok(HostValue::Object(HostObject {
+                    class: PERFORMANCE_TIMING,
+                    id: 0,
+                })),
                 name => Err(unsupported(format!(
                     "`{name}` of `Performance` is not supported yet"
                 ))),

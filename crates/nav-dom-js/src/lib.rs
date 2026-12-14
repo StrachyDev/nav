@@ -112,26 +112,44 @@ impl Page {
 
     /// Fires a trusted event `kind` at the document, as a browser fires
     /// `DOMContentLoaded`; returns the lines printed and what it threw.
+    /// The first `DOMContentLoaded` ends the document's parsing, for
+    /// `performance.timing`.
     pub fn fire_at_document(
         &mut self,
         kind: &str,
         bubbles: bool,
         cancelable: bool,
     ) -> (Result<Value, Error>, Vec<String>) {
+        let life = dom::LifeEvent::of(kind, false);
         let kind = kind.to_owned();
         let (result, output) = self
             .realm
             .run_host(move |cx| dom::fire_at_document(cx, &kind, bubbles, cancelable));
+        self.end_life_event(life);
         (self.checked(result), output)
     }
 
+    /// Notes the end of `DOMContentLoaded` or `load`, once its listeners
+    /// and their microtasks ran, for `performance.timing`.
+    fn end_life_event(&mut self, life: Option<dom::LifeEvent>) {
+        if let Some(life) = life {
+            let _ = self.realm.run_host(move |cx| {
+                dom::end_life_event(cx, life);
+                Ok(())
+            });
+        }
+    }
+
     /// Fires a trusted event `kind` at the window, as a browser fires
-    /// `load`; returns the lines printed and what it threw.
+    /// `load`; returns the lines printed and what it threw. The first
+    /// `load` completes the document, for `performance.timing`.
     pub fn fire_at_window(&mut self, kind: &str) -> (Result<Value, Error>, Vec<String>) {
+        let life = dom::LifeEvent::of(kind, true);
         let kind = kind.to_owned();
         let (result, output) = self
             .realm
             .run_host(move |cx| dom::fire_at_window(cx, &kind));
+        self.end_life_event(life);
         (self.checked(result), output)
     }
 
