@@ -166,6 +166,13 @@ fn this_symbol(cx: &Args<'_>, method: &str) -> Result<Symbol, Error> {
     }
 }
 
+/// The `TypeError` of `Symbol.prototype[Symbol.toPrimitive]`, which every
+/// conversion of an object inheriting from `Symbol.prototype` calls first,
+/// whatever its `toString` and `valueOf`.
+pub(crate) fn to_primitive_error() -> Error {
+    type_error("Symbol.prototype [ @@toPrimitive ] requires that 'this' be a Symbol".to_owned())
+}
+
 pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
     match builtin {
         Builtin::SymbolConstructor => {

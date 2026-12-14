@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use super::{Invoke, type_error};
+use super::{Global, Invoke, type_error};
 use crate::Error;
 use crate::ast::CompareOp;
 use crate::heap::{self, PropertyKey};
@@ -28,7 +28,8 @@ pub(crate) enum Hint {
 }
 
 /// `ToPrimitive`: an object's `valueOf` then `toString` (`toString` first
-/// for a string), the first that gives a primitive.
+/// for a string, and for a date without preference), the first that gives
+/// a primitive.
 #[inline]
 pub(crate) fn to_primitive(
     invoke: &mut dyn Invoke,
@@ -38,6 +39,22 @@ pub(crate) fn to_primitive(
     if !heap::needs_script(value) {
         return Ok(value.clone());
     }
+    through_script(invoke, value, hint)
+}
+
+/// `ToPrimitive` of an object whose conversion runs the script's code (or
+/// a date's methods). Kept out of line: the interpreters inline the check
+/// above into their arithmetic, which must stay small.
+#[inline(never)]
+fn through_script(invoke: &mut dyn Invoke, value: &JsValue, hint: Hint) -> Result<JsValue, Error> {
+    // The built-in `Symbol.toPrimitive` the object inherits, called before
+    // any `valueOf` or `toString`: `Date.prototype`'s takes no preference
+    // as the string hint, `Symbol.prototype`'s throws for an object.
+    let hint = match to_primitive_owner(value) {
+        Some(Global::SymbolPrototype) => return Err(super::symbol::to_primitive_error()),
+        Some(_) if hint == Hint::Default => Hint::String,
+        _ => hint,
+    };
     let order = if hint == Hint::String {
         ["toString", "valueOf"]
     } else {
@@ -53,6 +70,26 @@ pub(crate) fn to_primitive(
         }
     }
     Err(type_error("Cannot convert object to primitive value"))
+}
+
+/// The built-in prototype with a `Symbol.toPrimitive` that `value` is or
+/// inherits from: `Date.prototype` or `Symbol.prototype`. The script cannot
+/// define `Symbol.toPrimitive` on its own objects yet, so the first one met
+/// is the method V8 would call.
+fn to_primitive_owner(value: &JsValue) -> Option<Global> {
+    let mut current = value.clone();
+    for _ in 0..10_000 {
+        let (JsValue::Object(object) | JsValue::Function(object)) = &current else {
+            return None;
+        };
+        let owner = heap::namespace_of(object)
+            .filter(|global| matches!(global, Global::DatePrototype | Global::SymbolPrototype));
+        if owner.is_some() {
+            return owner;
+        }
+        current = heap::prototype_of(&current).ok()?;
+    }
+    None
 }
 
 /// `ToString`.

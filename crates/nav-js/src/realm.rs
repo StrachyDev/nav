@@ -22,7 +22,10 @@
 //!
 //! Timers run on a virtual clock that [`Realm::advance`] moves: each due
 //! timer is a task, followed by the microtasks it queued, in the order the
-//! HTML standard gives (by due time, then by creation).
+//! HTML standard gives (by due time, then by creation). `Date.now()` is the
+//! system's time when the realm started plus that clock. Local time is
+//! computed in the realm's time zone, UTC unless [`Realm::set_time_zone`]
+//! gives another.
 //!
 //! A realm runs on a thread of its own, since the heap belongs to a thread:
 //! [`Realm`] sends it each script and gets back the result.
@@ -77,6 +80,9 @@ struct Running {
 struct Clock {
     /// Milliseconds since the realm started.
     now: f64,
+    /// The system's time when the realm started, in whole milliseconds
+    /// since the epoch; `None` on a thread that runs no realm.
+    origin: Option<f64>,
     /// The last id given; ids start at 1.
     last_id: i32,
     sequence: u64,
@@ -114,6 +120,16 @@ fn schedule(
 /// The realm's clock: milliseconds since it started.
 pub(crate) fn now() -> f64 {
     CLOCK.with(|clock| clock.borrow().now)
+}
+
+/// The time of the realm's clock in milliseconds since the epoch, what
+/// `Date.now()` reads: the system's time when the realm started plus its
+/// virtual clock, so that dates and timers agree. `None` outside a realm.
+pub(crate) fn wall_clock() -> Option<f64> {
+    CLOCK.with(|clock| {
+        let clock = clock.borrow();
+        clock.origin.map(|origin| origin + clock.now)
+    })
 }
 
 /// `setTimeout` or `setInterval`: the new timer's id.
@@ -261,7 +277,6 @@ const STANDARD_MISSING: &[&str] = &[
     "BigInt64Array",
     "BigUint64Array",
     "DataView",
-    "Date",
     "FinalizationRegistry",
     "Float32Array",
     "Float64Array",
@@ -409,6 +424,7 @@ const ENGINE_GLOBALS: &[&str] = &[
     "Set",
     "RegExp",
     "Symbol",
+    "Date",
     "setTimeout",
     "setInterval",
     "clearTimeout",
@@ -640,6 +656,7 @@ enum Request {
     Run(String),
     Advance(f64),
     Host(HostTask),
+    TimeZone(crate::TimeZone),
 }
 
 enum Reply {
@@ -693,6 +710,8 @@ impl Realm {
             .stack_size(crate::STACK_SIZE)
             .spawn(move || {
                 heap::begin_run(limits.max_objects);
+                let origin = crate::builtins::system_time();
+                CLOCK.with(|clock| clock.borrow_mut().origin = Some(origin));
                 let ready = match host {
                     Some(factory) => install_host(factory()),
                     None => make_global(None),
@@ -732,6 +751,10 @@ impl Realm {
                                 let result = heap::settle(engine.host_task(task, limits));
                                 crate::builtins::forget_rejections();
                                 Reply::Ran(result, heap::take_output())
+                            }
+                            Request::TimeZone(zone) => {
+                                crate::builtins::set_time_zone(zone);
+                                Reply::Ready(Ok(()))
                             }
                         }
                     }));
@@ -851,6 +874,17 @@ impl Realm {
             Ok(Reply::Tasks(tasks)) => tasks,
             Ok(Reply::Ran(result, output)) => vec![(result, output)],
             Ok(Reply::Ready(_)) | Err(_) => Vec::new(),
+        }
+    }
+
+    /// Sets the time zone in which the realm's dates compute local time;
+    /// a realm starts in UTC.
+    pub fn set_time_zone(&mut self, zone: crate::TimeZone) {
+        let Some(requests) = &self.requests else {
+            return;
+        };
+        if requests.send(Request::TimeZone(zone)).is_ok() {
+            let _ = self.reply();
         }
     }
 

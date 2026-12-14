@@ -612,7 +612,8 @@ fn builtin_of(value: &JsValue) -> Option<Builtin> {
 }
 
 /// How V8 shows a value in its messages without running script code
-/// (`NoSideEffectsToString`): a primitive as its string, a function by its
+/// (`NoSideEffectsToString`): a primitive as its string (a symbol as
+/// `Symbol(description)`), a function by its
 /// source, an error as `Error.prototype.toString` would, an object whose
 /// `toString` is `Object.prototype.toString` as `#<Constructor>`, any other
 /// as `[object Tag]`. Accessors are not called: they count as missing.
@@ -620,6 +621,8 @@ pub(crate) fn receiver_text(value: &JsValue) -> Result<String, Error> {
     let object = match value {
         JsValue::Object(object) => object,
         JsValue::Function(function) => return Ok(heap::function_source(function).to_string()),
+        // `Symbol(description)`, where `ToString` would throw.
+        JsValue::Symbol(symbol) => return Ok(symbol.descriptive()),
         other => return Ok(value::to_js_string(other)?.to_string()),
     };
     match heap::namespace_of(object) {

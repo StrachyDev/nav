@@ -141,7 +141,7 @@ fn realms_match_javascript() {
 fn missing_globals_are_refused_as_properties() {
     let mut realm = Realm::new(Limits::default()).expect("a realm");
     for script in [
-        "globalThis.Date",
+        "globalThis.Reflect",
         "globalThis.Proxy = 1",
         "typeof globalThis.WeakMap",
     ] {

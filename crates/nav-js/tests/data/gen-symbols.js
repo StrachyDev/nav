@@ -71,6 +71,8 @@ const cases = [
   "const o = {}; o[Symbol.dispose] = function () { return 1; }; o[Symbol.dispose]()", "const o = {[Symbol.asyncIterator]() { return 2; }}; o[Symbol.asyncIterator]()",
   "const o = {}; Object.defineProperty(o, Symbol.asyncDispose, {value: 3}); o[Symbol.asyncDispose]", "const o = {[Symbol.unscopables]: {a: true}}; Object.getOwnPropertySymbols(o).length",
   "function F() {} F.prototype[Symbol.dispose] = function () {}; typeof new F()[Symbol.dispose]",
+  "+Symbol.prototype", "`${Object.create(Symbol.prototype)}`", "const o = Object.create(Symbol.prototype); o.valueOf = () => 1; o * 2", "[Symbol.prototype].join()",
+  "Math.abs(Symbol.prototype)", "Map.prototype.get.call(Symbol('a b'))", "Set.prototype.has.call(Symbol.iterator)",
 ];
 const render = v => Array.isArray(v) ? "[" + v.map(renderValue).join(", ") + "]"
   : "{" + Object.entries(v).map(([k, x]) => (/^[A-Za-z0-9_$]+$/.test(k) ? k : JSON.stringify(k)) + ": " + renderValue(x)).join(", ") + "}";

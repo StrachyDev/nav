@@ -87,8 +87,15 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
             cx.arg(0),
             JsValue::Number(n) if n.is_finite() && n.trunc() == n && n.abs() <= 9_007_199_254_740_991.0
         )),
-        Builtin::IsNaN => JsValue::Boolean(value::to_number(&cx.arg(0))?.is_nan()),
-        Builtin::IsFinite => JsValue::Boolean(value::to_number(&cx.arg(0))?.is_finite()),
+        Builtin::IsNaN | Builtin::IsFinite => {
+            let arg = cx.arg(0);
+            let number = super::convert::to_number(cx.invoke, &arg)?;
+            JsValue::Boolean(if builtin == Builtin::IsNaN {
+                number.is_nan()
+            } else {
+                number.is_finite()
+            })
+        }
         Builtin::ParseFloat => JsValue::Number(parse_float(&value::to_js_string(&cx.arg(0))?)),
         Builtin::ParseInt => {
             let text = value::to_js_string(&cx.arg(0))?;

@@ -21,6 +21,7 @@ mod array;
 mod collection;
 mod console;
 pub(crate) mod convert;
+mod date;
 mod error;
 mod function;
 pub(crate) mod intrinsic;
@@ -41,6 +42,8 @@ use std::sync::Arc;
 
 pub use collection::open_cursors;
 pub(crate) use collection::{KeyIndex, receiver_text};
+pub use date::TimeZone;
+pub(crate) use date::{set_time_zone, system_time};
 pub(crate) use error::{ErrorType, error_kind, error_summary, join as error_join, make_error};
 pub(crate) use iterator::{PLACE as ITER_PLACE, SOURCE as ITER_SOURCE};
 pub(crate) use promise::{Microtasks, Settled, forget_rejections, run_jobs, settled};
@@ -348,6 +351,53 @@ builtins! {
     // `%IteratorPrototype%[Symbol.iterator]`.
     StringIterator => "[Symbol.iterator]", 0, iterator;
     IteratorSelf => "[Symbol.iterator]", 0, iterator;
+    DateConstructor => "Date", 7, date;
+    DateNow => "now", 0, date;
+    DateParse => "parse", 1, date;
+    DateUtc => "UTC", 7, date;
+    DateToString => "toString", 0, date;
+    DateToDateString => "toDateString", 0, date;
+    DateToTimeString => "toTimeString", 0, date;
+    DateToIsoString => "toISOString", 0, date;
+    // Also `toGMTString`, the same function.
+    DateToUtcString => "toUTCString", 0, date;
+    DateToJson => "toJSON", 1, date;
+    DateValueOf => "valueOf", 0, date;
+    DateGetTime => "getTime", 0, date;
+    DateSetTime => "setTime", 1, date;
+    DateGetTimezoneOffset => "getTimezoneOffset", 0, date;
+    DateGetYear => "getYear", 0, date;
+    DateSetYear => "setYear", 1, date;
+    DateGetFullYear => "getFullYear", 0, date;
+    DateGetMonth => "getMonth", 0, date;
+    DateGetDate => "getDate", 0, date;
+    DateGetDay => "getDay", 0, date;
+    DateGetHours => "getHours", 0, date;
+    DateGetMinutes => "getMinutes", 0, date;
+    DateGetSeconds => "getSeconds", 0, date;
+    DateGetMilliseconds => "getMilliseconds", 0, date;
+    DateGetUtcFullYear => "getUTCFullYear", 0, date;
+    DateGetUtcMonth => "getUTCMonth", 0, date;
+    DateGetUtcDate => "getUTCDate", 0, date;
+    DateGetUtcDay => "getUTCDay", 0, date;
+    DateGetUtcHours => "getUTCHours", 0, date;
+    DateGetUtcMinutes => "getUTCMinutes", 0, date;
+    DateGetUtcSeconds => "getUTCSeconds", 0, date;
+    DateGetUtcMilliseconds => "getUTCMilliseconds", 0, date;
+    DateSetFullYear => "setFullYear", 3, date;
+    DateSetMonth => "setMonth", 2, date;
+    DateSetDate => "setDate", 1, date;
+    DateSetHours => "setHours", 4, date;
+    DateSetMinutes => "setMinutes", 3, date;
+    DateSetSeconds => "setSeconds", 2, date;
+    DateSetMilliseconds => "setMilliseconds", 1, date;
+    DateSetUtcFullYear => "setUTCFullYear", 3, date;
+    DateSetUtcMonth => "setUTCMonth", 2, date;
+    DateSetUtcDate => "setUTCDate", 1, date;
+    DateSetUtcHours => "setUTCHours", 4, date;
+    DateSetUtcMinutes => "setUTCMinutes", 3, date;
+    DateSetUtcSeconds => "setUTCSeconds", 2, date;
+    DateSetUtcMilliseconds => "setUTCMilliseconds", 1, date;
 }
 
 /// The global names the engine provides.
@@ -414,6 +464,8 @@ pub(crate) enum Global {
     SetIteratorPrototype,
     RegExpStringIteratorPrototype,
     IteratorPrototype,
+    Date,
+    DatePrototype,
 }
 
 impl Global {
@@ -450,6 +502,7 @@ impl Global {
             "Set" => Self::Set,
             "RegExp" => Self::RegExp,
             "Symbol" => Self::Symbol,
+            "Date" => Self::Date,
             _ => return None,
         })
     }
@@ -512,6 +565,8 @@ impl Global {
             Self::SetIteratorPrototype => "%SetIteratorPrototype%",
             Self::RegExpStringIteratorPrototype => "%RegExpStringIteratorPrototype%",
             Self::IteratorPrototype => "%IteratorPrototype%",
+            Self::Date => "Date",
+            Self::DatePrototype => "Date.prototype",
         }
     }
 
@@ -539,6 +594,7 @@ impl Global {
             Self::SetPrototype => Builtin::SetConstructor,
             Self::RegExpPrototype => Builtin::RegExpConstructor,
             Self::SymbolPrototype => Builtin::SymbolConstructor,
+            Self::DatePrototype => Builtin::DateConstructor,
             other => return ErrorType::of_prototype(other).map(ErrorType::constructor),
         })
     }
@@ -557,6 +613,7 @@ impl Global {
             Builtin::SetConstructor => Self::SetPrototype,
             Builtin::RegExpConstructor => Self::RegExpPrototype,
             Builtin::SymbolConstructor => Self::SymbolPrototype,
+            Builtin::DateConstructor => Self::DatePrototype,
             other => return ErrorType::of_constructor(other).map(ErrorType::prototype),
         })
     }
@@ -578,6 +635,7 @@ impl Global {
                 | Self::RegExpPrototype
                 | Self::SymbolPrototype
                 | Self::IteratorPrototype
+                | Self::DatePrototype
         ) || ErrorType::of_prototype(self).is_some()
             || self.iterator_source().is_some()
     }
@@ -642,6 +700,7 @@ impl Global {
             Self::Set => Builtin::SetConstructor,
             Self::RegExp => Builtin::RegExpConstructor,
             Self::Symbol => Builtin::SymbolConstructor,
+            Self::Date => Builtin::DateConstructor,
             _ => return None,
         })
     }
@@ -665,6 +724,8 @@ impl Global {
             Self::RegExpPrototype => "Object",
             // `Symbol.prototype[Symbol.toStringTag]`.
             Self::SymbolPrototype => "Symbol",
+            // An ordinary object since ES2015, without `Symbol.toStringTag`.
+            Self::DatePrototype => "Object",
             // Their `Symbol.toStringTag`.
             Self::ArrayIteratorPrototype => "Array Iterator",
             Self::StringIteratorPrototype => "String Iterator",
@@ -728,6 +789,7 @@ pub(crate) fn namespace_member(global: Global, name: &str) -> Option<Member> {
         Global::SetPrototype => collection::prototype_member(Internal::Set, name),
         Global::RegExpPrototype => regexp::prototype_member(name),
         Global::SymbolPrototype => symbol::prototype_member(name),
+        Global::DatePrototype => date::prototype_member(name),
         Global::IteratorPrototype => iterator::prototype_member(None, name),
         other if other.iterator_source().is_some() => {
             iterator::prototype_member(other.iterator_source(), name)
@@ -791,6 +853,7 @@ pub(crate) fn unprovided_member(
         (_, Some(Global::Console)) => CONSOLE,
         (Some(Builtin::RegExpConstructor), _) => regexp::UNPROVIDED_STATICS,
         (_, Some(Global::IteratorPrototype)) => iterator::HELPERS,
+        (_, Some(Global::DatePrototype)) => date::UNPROVIDED,
         _ => &[],
     };
     list.contains(&name)
@@ -799,6 +862,9 @@ pub(crate) fn unprovided_member(
 /// Every own name of a built-in prototype, when the engine knows them all
 /// (in V8's order); `None` for the others, whose names are refused.
 pub(crate) fn namespace_own_names(global: Global) -> Option<&'static [&'static str]> {
+    if global == Global::DatePrototype {
+        return Some(date::PROTOTYPE_NAMES);
+    }
     iterator::own_names(global)
 }
 
@@ -814,6 +880,7 @@ pub(crate) fn static_member(builtin: Builtin, name: &str) -> Option<Member> {
         Builtin::MapConstructor => collection::static_member(builtin, name),
         Builtin::RegExpConstructor => regexp::static_member(name),
         Builtin::SymbolConstructor => symbol::static_member(name),
+        Builtin::DateConstructor => date::static_member(name),
         _ => None,
     }
 }
@@ -867,6 +934,8 @@ pub(crate) fn namespace_symbol(
         Global::MapPrototype | Global::SetPrototype => &[W::Iterator, W::ToStringTag],
         Global::PromisePrototype | Global::Math | Global::Json => &[W::ToStringTag],
         Global::SymbolPrototype => &[W::ToPrimitive, W::ToStringTag],
+        // An ordinary object since ES2015: no `Symbol.toStringTag`.
+        Global::DatePrototype => &[W::ToPrimitive],
         Global::FunctionPrototype => &[W::HasInstance],
         Global::RegExpPrototype => &[W::Match, W::MatchAll, W::Replace, W::Search, W::Split],
         Global::IteratorPrototype => &[W::Iterator, W::ToStringTag, W::Dispose],
@@ -1148,6 +1217,7 @@ pub(crate) fn construct(
             collection::construct(builtin, invoke, args)
         }
         Builtin::RegExpConstructor => regexp::construct(invoke, args, text),
+        Builtin::DateConstructor => date::construct(invoke, args),
         _ => Err(type_error(format!("{text} is not a constructor"))),
     }
 }
