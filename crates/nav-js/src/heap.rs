@@ -31,6 +31,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -1976,6 +1977,31 @@ fn children(object: &JsObject) -> impl Iterator<Item = usize> + '_ {
         .filter_map(|value| value.as_object().map(ObjectRef::address))
 }
 
+/// Hashes the address of an object for the cycle pass. Addresses are
+/// distinct and aligned: dropping the alignment and multiplying by an odd
+/// constant spreads them, far faster than the default keyed hash.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(*byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    fn write_usize(&mut self, address: usize) {
+        self.0 = (address as u64 >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+/// Places in the list of the pass, by object address.
+type AddressMap = HashMap<usize, usize, BuildHasherDefault<AddressHasher>>;
+
 /// Frees the objects that are only reachable from each other.
 ///
 /// An object's reference count minus the references other counted objects
@@ -1988,7 +2014,7 @@ fn collect_cycles() {
         registry.retain(|weak| weak.strong_count() > 0);
         registry.iter().filter_map(Weak::upgrade).collect()
     });
-    let index: HashMap<usize, usize> = entries
+    let index: AddressMap = entries
         .iter()
         .enumerate()
         .map(|(position, rc)| (Rc::as_ptr(rc) as usize, position))
