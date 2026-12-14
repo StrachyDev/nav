@@ -72,6 +72,7 @@ fn run_values(
         globals: vec![None; entry.locals.len()],
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     if let Some(code) = native
         && code.has(0)
@@ -148,7 +149,15 @@ struct Machine<'a> {
     /// In a realm, the cells of the script's outermost declarations, by
     /// slot, which the realm shares with its other scripts.
     realm_cells: Vec<Option<ObjectRef>>,
+    /// Empty vectors left by finished calls, which later calls take for
+    /// their arguments and slots: once warm, a call allocates nothing.
+    /// They hold no values, so they keep no object alive.
+    spare: Vec<Vec<JsValue>>,
 }
+
+/// Most vectors [`Machine::spare`] keeps, and the largest it keeps.
+const MAX_SPARE: usize = 64;
+const MAX_SPARE_CAPACITY: usize = 256;
 
 /// Runs the top-level code of a script of a realm, `specs[entry]`, whose
 /// outermost declarations live in `cells`, then the microtasks it queued.
@@ -182,6 +191,7 @@ pub(crate) fn run_realm(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells,
+        spare: Vec::new(),
     };
     let mut frame = Frame {
         spec,
@@ -213,6 +223,7 @@ pub(crate) fn run_host(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     crate::host::run(&mut machine, task)?;
     builtins::run_jobs(&mut machine)?;
@@ -241,6 +252,7 @@ pub(crate) fn run_task(
         globals: Vec::new(),
         function_objects: HashMap::new(),
         realm_cells: Vec::new(),
+        spare: Vec::new(),
     };
     let value = machine.call_value(callback.clone(), JsValue::Undefined, args, "callback")?;
     builtins::run_jobs(&mut machine)?;
@@ -350,6 +362,27 @@ impl<'a> Machine<'a> {
         let bits = result?;
         native::from_bits(spec.ret, bits)
             .ok_or_else(|| internal("native code returned from a function that never returns"))
+    }
+
+    /// An empty vector with room for `capacity` values, reused if one is
+    /// spare.
+    fn spare_vec(&mut self, capacity: usize) -> Vec<JsValue> {
+        match self.spare.pop() {
+            Some(mut values) => {
+                values.reserve(capacity);
+                values
+            }
+            None => Vec::with_capacity(capacity),
+        }
+    }
+
+    /// Empties `values`, dropping what it holds, and keeps it for a later
+    /// call.
+    fn recycle(&mut self, mut values: Vec<JsValue>) {
+        values.clear();
+        if self.spare.len() < MAX_SPARE && values.capacity() <= MAX_SPARE_CAPACITY {
+            self.spare.push(values);
+        }
     }
 
     fn set(&self, frame: &mut Frame<'_>, local: usize, value: JsValue) -> Result<(), Error> {
@@ -747,7 +780,12 @@ impl<'a> Machine<'a> {
                 }
             }
             ExprKind::Call { spec, args, extra } => {
-                let mut values = Vec::with_capacity(args.len());
+                // Room for the callee's slots: the arguments become them.
+                let slots = self
+                    .specs
+                    .get(*spec)
+                    .map_or(args.len(), |callee| callee.locals.len());
+                let mut values = self.spare_vec(slots.max(args.len()));
                 for arg in args {
                     values.push(self.eval(arg, frame)?);
                 }
@@ -1107,16 +1145,19 @@ impl<'a> Machine<'a> {
         if let Some(code) = self.native
             && code.has(id)
         {
-            return self.call_native(code, id, &args);
+            let result = self.call_native(code, id, &args);
+            self.recycle(args);
+            return result;
         }
+        // The parameters are the first slots: the arguments become the
+        // slots, without a second vector.
+        let mut locals = args;
+        locals.resize(spec.locals.len(), JsValue::Undefined);
         let mut frame = Frame {
             spec,
-            locals: vec![JsValue::Undefined; spec.locals.len()],
+            locals,
             closure: None,
         };
-        for (slot, arg) in frame.locals.iter_mut().zip(args) {
-            *slot = arg;
-        }
         // A derived constructor gets `new.target` where others get `this`.
         let this = if spec.derived {
             if let Some(local) = spec.new_target_local {
@@ -1164,6 +1205,7 @@ impl<'a> Machine<'a> {
         if self.verify && !spec.ret.contains(result.kind()) {
             return Err(mismatch(spec.ret, &result, "a return value"));
         }
+        self.recycle(std::mem::take(&mut frame.locals));
         Ok(result)
     }
 
@@ -1302,7 +1344,7 @@ impl<'a> Machine<'a> {
             }
             _ => return Err(internal("not a call")),
         };
-        let mut values = Vec::with_capacity(args.len());
+        let mut values = self.spare_vec(args.len());
         for arg in args {
             values.push(self.eval(arg, frame)?);
         }
