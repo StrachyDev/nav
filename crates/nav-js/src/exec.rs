@@ -14,12 +14,13 @@
 //! and the result of each expression. A mismatch is reported as an internal
 //! error, so the tests catch an unsound inference instead of a wrong result.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{ArithOp, FuncId, FunctionKind, LogicalOp, PropKind};
 use crate::builtins::{self, Invoke};
-use crate::heap::{self, Callable, FunctionMeta, ObjectRef, PropertyKey};
+use crate::heap::{self, Callable, FunctionMeta, ObjectRef, PropertyHint, PropertyKey};
 use crate::infer::SpecId;
 use crate::ir::{
     Catch, ClassIr, DynamicOp, Expr, ExprKind, InitTarget, Place, PropKey, Spec, Stmt, Target,
@@ -123,6 +124,10 @@ struct Frame<'a> {
 fn type_error(message: String) -> Error {
     Error::new(ErrorKind::Uncaught, format!("TypeError: {message}"))
 }
+
+/// The hint of the sites whose key is computed, which have none of their
+/// own: a guess shared by all of them.
+static COMPUTED_HINT: PropertyHint = PropertyHint::new();
 
 /// Deepest recursion of the interpreter, statements and expressions across
 /// all calls, within the stack of the thread that runs scripts.
@@ -850,7 +855,7 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.prop_key(key, frame)?;
+                let (key, _) = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
                 JsValue::Boolean(heap::delete_property(&receiver, &key, *strict)?)
             }
@@ -878,8 +883,8 @@ impl<'a> Machine<'a> {
                 if plain {
                     let mut entries = Vec::with_capacity(values.len());
                     for (key, operand) in keys.iter().zip(values) {
-                        if let PropKey::Static(name) = key {
-                            entries.push((Arc::clone(name), self.eval(operand, frame)?));
+                        if let PropKey::Static(key) = key {
+                            entries.push((Arc::clone(&key.name), self.eval(operand, frame)?));
                         }
                     }
                     return self.checked(expr, JsValue::Object(heap::new_object(entries)?));
@@ -891,7 +896,7 @@ impl<'a> Machine<'a> {
                         builtins::intrinsic::copy_properties(self, &object, &source, &[])?;
                         continue;
                     }
-                    let key = self.prop_key(key, frame)?;
+                    let (key, _) = self.prop_key(key, frame)?;
                     let value = self.eval(operand, frame)?;
                     heap::define_literal(&object, &key, *kind, value)?;
                 }
@@ -906,9 +911,9 @@ impl<'a> Machine<'a> {
             }
             ExprKind::GetProp { object, key } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.prop_key(key, frame)?;
+                let (key, hint) = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                builtins::get(self, &receiver, &key)?
+                self.get_prop(&receiver, &key, hint)?
             }
             ExprKind::SetProp {
                 object,
@@ -918,27 +923,30 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.key_value(key, frame)?;
+                let key_value = match key {
+                    PropKey::Static(_) => JsValue::Undefined,
+                    PropKey::Computed(expr) => self.eval(expr, frame)?,
+                };
                 self.counters.dynamic += 1;
                 match op {
                     // The right-hand side runs before the receiver is checked.
                     None => {
                         let result = self.eval(operand, frame)?;
-                        let property = self.value_key(&key)?;
-                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
+                        let (property, hint) = self.write_key(key, &key_value)?;
+                        self.set_prop(&receiver, &property, result.clone(), *strict, hint)?;
                         result
                     }
                     // The property is read before the right-hand side runs.
                     // The key converts once to read and again to write, after
                     // the right-hand side, which may have changed it.
                     Some(op) => {
-                        let property = self.value_key(&key)?;
-                        let old = builtins::get(self, &receiver, &property)?;
+                        let (property, hint) = self.write_key(key, &key_value)?;
+                        let old = self.get_prop(&receiver, &property, hint)?;
                         let right = self.eval(operand, frame)?;
                         let result = self.arith_any(*op, &old, &right)?;
                         self.charge_string(&result)?;
-                        let property = self.value_key(&key)?;
-                        builtins::set(self, &receiver, &property, result.clone(), *strict)?;
+                        let (property, hint) = self.write_key(key, &key_value)?;
+                        self.set_prop(&receiver, &property, result.clone(), *strict, hint)?;
                         result
                     }
                 }
@@ -951,12 +959,12 @@ impl<'a> Machine<'a> {
                 strict,
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.prop_key(key, frame)?;
+                let (key, hint) = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                let old = builtins::get(self, &receiver, &key)?;
+                let old = self.get_prop(&receiver, &key, hint)?;
                 let old = self.number_any(&old)?;
                 let new = old + delta;
-                builtins::set(self, &receiver, &key, JsValue::Number(new), *strict)?;
+                self.set_prop(&receiver, &key, JsValue::Number(new), *strict, hint)?;
                 JsValue::Number(if *prefix { new } else { old })
             }
         };
@@ -1020,16 +1028,70 @@ impl<'a> Machine<'a> {
         value::binary_arith(op, a, b)
     }
 
-    fn prop_key(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<PropertyKey, Error> {
-        let value = self.key_value(key, frame)?;
-        self.value_key(&value)
+    /// The key of a property access and the hint of its site: the key
+    /// compiled for a written one, or the one a computed key converts to.
+    fn prop_key<'k>(
+        &mut self,
+        key: &'k PropKey,
+        frame: &mut Frame<'a>,
+    ) -> Result<(Cow<'k, PropertyKey>, &'k PropertyHint), Error> {
+        match key {
+            PropKey::Static(key) => Ok((Cow::Borrowed(&key.key), &key.hint)),
+            PropKey::Computed(expr) => {
+                let value = self.eval(expr, frame)?;
+                Ok((Cow::Owned(self.value_key(&value)?), &COMPUTED_HINT))
+            }
+        }
     }
 
-    fn key_value(&mut self, key: &PropKey, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
+    /// The key of a write, whose computed key was evaluated to `value`
+    /// before the right-hand side: converted now, after it.
+    fn write_key<'k>(
+        &mut self,
+        key: &'k PropKey,
+        value: &JsValue,
+    ) -> Result<(Cow<'k, PropertyKey>, &'k PropertyHint), Error> {
         match key {
-            PropKey::Static(name) => Ok(JsValue::String(Arc::clone(name))),
-            PropKey::Computed(expr) => self.eval(expr, frame),
+            PropKey::Static(key) => Ok((Cow::Borrowed(&key.key), &key.hint)),
+            PropKey::Computed(_) => Ok((Cow::Owned(self.value_key(value)?), &COMPUTED_HINT)),
         }
+    }
+
+    /// `receiver[key]`: a data property or an element straight from the
+    /// object, anything else through [`builtins::get`].
+    fn get_prop(
+        &mut self,
+        receiver: &JsValue,
+        key: &PropertyKey,
+        hint: &PropertyHint,
+    ) -> Result<JsValue, Error> {
+        if let Some(object) = receiver.as_object()
+            && let Some(value) = heap::get_data(object, key, hint)
+        {
+            return Ok(value);
+        }
+        builtins::get(self, receiver, key)
+    }
+
+    /// `receiver[key] = value`: an existing writable data property or
+    /// element straight into the object, anything else through
+    /// [`builtins::set`].
+    fn set_prop(
+        &mut self,
+        receiver: &JsValue,
+        key: &PropertyKey,
+        value: JsValue,
+        strict: bool,
+        hint: &PropertyHint,
+    ) -> Result<(), Error> {
+        let value = match receiver.as_object() {
+            Some(object) => match heap::set_data(object, key, value, hint) {
+                Ok(()) => return Ok(()),
+                Err(value) => value,
+            },
+            None => value,
+        };
+        builtins::set(self, receiver, key, value, strict)
     }
 
     fn dynamic(
@@ -1270,9 +1332,9 @@ impl<'a> Machine<'a> {
                 let Some(receiver) = self.chain(object, frame)? else {
                     return Ok(None);
                 };
-                let key = self.prop_key(key, frame)?;
+                let (key, hint) = self.prop_key(key, frame)?;
                 self.counters.dynamic += 1;
-                Ok(Some(builtins::get(self, &receiver, &key)?))
+                Ok(Some(self.get_prop(&receiver, &key, hint)?))
             }
             ExprKind::CallMethod {
                 object,
@@ -1284,8 +1346,8 @@ impl<'a> Machine<'a> {
                 let Some(receiver) = self.chain(object, frame)? else {
                     return Ok(None);
                 };
-                let key = self.prop_key(key, frame)?;
-                let callee = builtins::get(self, &receiver, &key)?;
+                let (key, hint) = self.prop_key(key, frame)?;
+                let callee = self.get_prop(&receiver, &key, hint)?;
                 if *optional && matches!(callee, JsValue::Undefined | JsValue::Null) {
                     return Ok(None);
                 }
@@ -1339,8 +1401,8 @@ impl<'a> Machine<'a> {
                 ..
             } => {
                 let receiver = self.eval(object, frame)?;
-                let key = self.prop_key(key, frame)?;
-                (builtins::get(self, &receiver, &key)?, receiver, args, text)
+                let (key, hint) = self.prop_key(key, frame)?;
+                (self.get_prop(&receiver, &key, hint)?, receiver, args, text)
             }
             _ => return Err(internal("not a call")),
         };
@@ -1598,7 +1660,7 @@ impl<'a> Machine<'a> {
                 call,
             } => {
                 let receiver = self.eval(this, frame)?;
-                let key = self.prop_key(key, frame)?;
+                let (key, _) = self.prop_key(key, frame)?;
                 let class = self.eval(class, frame)?;
                 let home = if *is_static {
                     class

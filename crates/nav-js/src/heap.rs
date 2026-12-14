@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::ast::{FuncId, FunctionKind};
 use crate::builtins::{self, Builtin, Global, KeyIndex, Member};
@@ -2886,6 +2886,160 @@ fn accessor_write(
         return Ok(Assigned::Done);
     }
     Ok(Assigned::Setter(set))
+}
+
+/// Where a property access of the script last found its property in the
+/// list of an object. It is only a guess, checked at each use: a site that
+/// keeps meeting objects built alike compares one key instead of scanning
+/// the list.
+#[derive(Debug, Default)]
+pub(crate) struct PropertyHint(AtomicU32);
+
+impl PropertyHint {
+    pub(crate) const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed) as usize
+    }
+
+    fn set(&self, position: usize) {
+        self.0.store(
+            u32::try_from(position).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// The position of the property named `name` in `properties`, trying the
+/// place `hint` remembers first.
+fn find_named(properties: &[Property], name: &Arc<str>, hint: &PropertyHint) -> Option<usize> {
+    let guess = hint.get();
+    if properties
+        .get(guess)
+        .is_some_and(|property| property.key == *name)
+    {
+        return Some(guess);
+    }
+    let position = properties
+        .iter()
+        .position(|property| property.key == *name)?;
+    hint.set(position);
+    Some(position)
+}
+
+/// `object[key]` when it is an element of an array, the length of an
+/// array, or a data property of the object or of the plain objects of its
+/// prototype chain: what most reads of a script find, answered without
+/// cloning the key. `None` when anything else may answer (an accessor, a
+/// cell, a built-in member or prototype, a missing property): the caller
+/// then takes [`lookup`], which gives the same answer the long way.
+pub(crate) fn get_data(
+    object: &ObjectRef,
+    key: &PropertyKey,
+    hint: &PropertyHint,
+) -> Option<JsValue> {
+    let proto = {
+        let inner = object.0.borrow();
+        let name = match (inner.class, key) {
+            (Class::Array, PropertyKey::Index(index)) => {
+                return inner.elements.get(*index as usize).cloned();
+            }
+            (Class::Array, PropertyKey::Name(name)) if &**name == "length" => {
+                return Some(JsValue::Number(inner.elements.len() as f64));
+            }
+            (_, PropertyKey::Name(name)) => name,
+            (_, PropertyKey::Index(_)) => return None,
+        };
+        if let Some(position) = find_named(&inner.properties, name, hint) {
+            return match &inner.properties[position].slot {
+                Slot::Data(value) => Some(value.clone()),
+                Slot::Accessor { .. } | Slot::Cell(_) => None,
+            };
+        }
+        // Only a plain object has nothing of its own beyond its list.
+        if inner.class != Class::Object {
+            return None;
+        }
+        inner.proto.clone()
+    };
+    let PropertyKey::Name(name) = key else {
+        return None;
+    };
+    let JsValue::Object(mut current) = proto else {
+        return None;
+    };
+    for _ in 0..MAX_PROTO_CHAIN {
+        let next = {
+            let inner = current.0.borrow();
+            if inner.class != Class::Object {
+                return None;
+            }
+            if let Some(property) = inner
+                .properties
+                .iter()
+                .find(|property| property.key == *name)
+            {
+                return match &property.slot {
+                    Slot::Data(value) => Some(value.clone()),
+                    Slot::Accessor { .. } | Slot::Cell(_) => None,
+                };
+            }
+            inner.proto.clone()
+        };
+        match next {
+            JsValue::Object(next) => current = next,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// `object[key] = value` when it replaces an element of an array or the
+/// value of an own writable data property of an ordinary object, a write
+/// that runs no code and adds nothing. Gives `value` back when anything
+/// else may happen: the caller then takes [`assign`].
+pub(crate) fn set_data(
+    object: &ObjectRef,
+    key: &PropertyKey,
+    value: JsValue,
+    hint: &PropertyHint,
+) -> Result<(), JsValue> {
+    let previous = {
+        let mut inner = object.0.borrow_mut();
+        let inner = &mut *inner;
+        match (inner.class, key) {
+            // These classes look at their own list first; namespaces, cells
+            // and objects of built-in kinds have their own rules.
+            (
+                Class::Object | Class::Error | Class::Array | Class::Function,
+                PropertyKey::Name(name),
+            ) => {
+                let Some(position) = find_named(&inner.properties, name, hint) else {
+                    return Err(value);
+                };
+                match &mut inner.properties[position] {
+                    Property {
+                        slot: Slot::Data(slot),
+                        writable: true,
+                        ..
+                    } => std::mem::replace(slot, value),
+                    _ => return Err(value),
+                }
+            }
+            // An array whose list could hold an index takes the long way.
+            (Class::Array, PropertyKey::Index(index)) if inner.properties.is_empty() => {
+                match inner.elements.get_mut(*index as usize) {
+                    Some(slot) => std::mem::replace(slot, value),
+                    None => return Err(value),
+                }
+            }
+            _ => return Err(value),
+        }
+    };
+    drop(previous);
+    Ok(())
 }
 
 /// The `arguments` object of a call with `values`: indexed properties,

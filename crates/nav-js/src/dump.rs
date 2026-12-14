@@ -269,7 +269,7 @@ impl Printer<'_> {
 
     fn key(&self, key: &PropKey) -> String {
         match key {
-            PropKey::Static(name) => format!("{name:?}"),
+            PropKey::Static(key) => format!("{:?}", key.name),
             PropKey::Computed(expr) => self.expr(expr),
         }
     }

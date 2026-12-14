@@ -15,6 +15,8 @@
 //! are folded. Passes that reason about how a variable is used, such as
 //! [`crate::reuse`], rely on seeing every read in the IR.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::ast::{
@@ -22,7 +24,7 @@ use crate::ast::{
     Script, UnaryOp, Var,
 };
 use crate::builtins::Global;
-use crate::heap::FunctionMeta;
+use crate::heap::{FunctionMeta, PropertyHint, PropertyKey};
 use crate::infer::{Analysis, SpecId, call_key, generic_key, is_length};
 use crate::types::{self, Kind, TypeSet};
 use crate::value::{self, JsValue, Value};
@@ -524,8 +526,31 @@ pub(crate) enum InitTarget {
 /// The key of a property access.
 #[derive(Debug)]
 pub(crate) enum PropKey {
-    Static(Arc<str>),
+    Static(StaticKey),
     Computed(Box<Expr>),
+}
+
+/// A key written in the source, `o.name` or `{name: …}`.
+#[derive(Debug)]
+pub(crate) struct StaticKey {
+    /// The text; one shared string per name in a script, so that comparing
+    /// it with the keys of objects the script built is often a pointer
+    /// comparison.
+    pub(crate) name: Arc<str>,
+    /// The key after `ToPropertyKey`, made once at compile time.
+    pub(crate) key: PropertyKey,
+    /// Where the property was last found, for the next access.
+    pub(crate) hint: PropertyHint,
+}
+
+impl StaticKey {
+    fn new(name: Arc<str>) -> Self {
+        Self {
+            key: PropertyKey::from_name(Arc::clone(&name)),
+            name,
+            hint: PropertyHint::default(),
+        }
+    }
 }
 
 impl Expr {
@@ -1128,6 +1153,7 @@ pub(crate) fn function_metas(script: &Script) -> Vec<Arc<FunctionMeta>> {
 /// Lowers every specialisation of `analysis`, keeping their identifiers.
 pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, Error> {
     let metas = function_metas(script);
+    let names = RefCell::new(HashSet::new());
     analysis
         .specs
         .iter()
@@ -1137,6 +1163,7 @@ pub(crate) fn lower(script: &Script, analysis: &Analysis) -> Result<Vec<Spec>, E
                 script,
                 analysis,
                 metas: &metas,
+                names: &names,
                 func: info.key.func,
                 locals: &info.locals,
                 is_script: info.key.func == SCRIPT,
@@ -1263,6 +1290,8 @@ struct Lowerer<'a> {
     script: &'a Script,
     analysis: &'a Analysis,
     metas: &'a [Arc<FunctionMeta>],
+    /// The names of written property keys, one string each.
+    names: &'a RefCell<HashSet<Arc<str>>>,
     func: FuncId,
     locals: &'a [TypeSet],
     is_script: bool,
@@ -2026,10 +2055,23 @@ impl Lowerer<'_> {
         })
     }
 
+    /// The one string of the script for the written key `name`.
+    fn name(&self, name: &Arc<str>) -> Arc<str> {
+        let mut names = self.names.borrow_mut();
+        if let Some(shared) = names.get(name) {
+            return Arc::clone(shared);
+        }
+        names.insert(Arc::clone(name));
+        Arc::clone(name)
+    }
+
     /// Lowers a property key, with its type.
     fn key(&self, key: &ast::Key) -> Result<(PropKey, TypeSet), Error> {
         Ok(match key {
-            ast::Key::Static(name) => (PropKey::Static(Arc::clone(name)), TypeSet::STRING),
+            ast::Key::Static(name) => (
+                PropKey::Static(StaticKey::new(self.name(name))),
+                TypeSet::STRING,
+            ),
             ast::Key::Computed(expr) => {
                 let expr = self.expr(expr)?;
                 let ty = expr.ty;
