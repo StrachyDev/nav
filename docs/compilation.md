@@ -3376,6 +3376,123 @@ interprètes. Changé dans les tests existants : `typeof PerformanceTiming`,
 `Symbol.toStringTag in document` ne sont plus refusés ; les membres des
 interfaces SVG sont cherchés sur l'interface qui les a, non plus sur `g`.
 
+### M6ag — `Image`, et ce que demanderait le chargement des images (étape 6, reprise pour YouTube)
+
+Un script de YouTube s'arrêtait sur le global `Image`. Relevé dans Chromium
+156 (`156.0.8078.129`), sur une page vide servie en HTTP.
+
+**Le constructeur nommé.** `Image` est une propriété propre de la fenêtre
+`{writable, configurable}`, une fonction de `name` `Image` et de `length` 0,
+qui hérite de `Function.prototype` (et non d'`HTMLImageElement`), dont le
+`prototype` (fixe) est `HTMLImageElement.prototype` ; ce prototype a pour
+`constructor` `HTMLImageElement`, et `Image !== HTMLImageElement`.
+`Image()` sans `new` lève `TypeError: Failed to construct 'Image': Please
+use the 'new' operator, this DOM object constructor cannot be called as a
+function.` `new Image(width, height)` fait un `img` détaché du document
+(`tagName` `IMG`, `localName` `img`, espace HTML, `parentNode` `null`,
+`[object HTMLImageElement]`, `instanceof Image` vrai), avec un attribut
+`width`, puis `height`, pour chaque argument donné ; un `undefined` final
+n'est pas un argument (`new Image(4, undefined)` n'a pas de `height`), un
+`undefined` suivi d'un autre vaut 0. Chaque argument passe par `ToNumber`,
+dans l'ordre, puis l'`unsigned long` de Web IDL (troncature, modulo 2^32,
+`NaN` et les infinis à 0) et la règle de HTML des `unsigned long` reflétés :
+au-delà de 2^31 − 1, l'attribut vaut 0 (`-1`, `2^31`, `4294967295`, `1e21`
+donnent `"0"`, `2^32 + 3` donne `"3"`, `5.7` `"5"`, `" 3 "` `"3"`, `"0x10"`
+`"16"`, `null`, `false`, `[]` `"0"`, `true` `"1"`) ; un symbole lève `Failed
+to construct 'Image': Cannot convert a Symbol value to a number`, et une
+exception du premier arrête avant le second. Ajouté au document, il
+s'écrit `<img width="3" height="4">`.
+
+Nav fournit ce constructeur (`Host::named_constructors`, M6af), avec ces
+conversions et les attributs, l'élément étant fait comme ceux de
+`createElement('img')`.
+
+**Ce que fait Chromium ensuite.** Relevé dans des cadres `srcdoc`, sur une
+image GIF de 1 × 1 servie par le même serveur, une absente (404) et une
+servie après 0,5 s :
+
+- `new Image()` : `complete` vrai, `naturalWidth` 0. Après `src = url`,
+  `complete` devient faux, la requête part aussitôt, et l'image détachée
+  reçoit plus tard `load` (`complete` vrai, `naturalWidth` et
+  `naturalHeight` 1) ou `error` (404 : `Event` `error`, sans remontée,
+  `complete` vrai, `naturalWidth` 0). Un événement sûr, `Event`, sans
+  `bubbles` ni `cancelable`.
+- Une image faite pendant l'analyse retarde `load` de la fenêtre :
+  `DOMContentLoaded`, puis `load` de l'image, puis `load` de la fenêtre ; de
+  même pour un `<img>` du document servi lentement, `complete` faux pendant
+  le script qui le suit.
+- Deux `src` de suite ne donnent qu'un `load`, celui du second.
+- `decode()` rend une promesse, résolue une fois l'image décodée.
+
+**Ce que fait Nav aujourd'hui.** `nav-engine` exécute les scripts dans la
+page `nav-dom-js` avant `build`, qui charge ensuite les feuilles et les
+images du document laissé par les scripts (`load_subresources`) ; il envoie
+`DOMContentLoaded` puis `load` à la fenêtre aussitôt après les scripts.
+Rien ne charge une image pour un script, et aucun `load` ni `error` n'est
+jamais envoyé à un `<img>`, du document ou non : jusqu'ici, `img.onload = f`
+et `img.addEventListener('load', f)` étaient acceptés et `f` ne venait
+jamais, un écart silencieux.
+
+**La ligne tracée.** Est refusé ce dont un script pourrait observer que
+Nav le fait autrement :
+
+- `src`, `srcset`, `currentSrc`, `complete`, `naturalWidth`,
+  `naturalHeight`, `width`, `height` (lus comme propriétés : ils dépendent
+  du chargement et de la mise en page), `decode()` : tous les membres
+  d'`HTMLImageElement`, comme M6af les refuse déjà. Écrire `src` est refusé
+  et non ignoré : l'écriture déclenche une requête dans Chromium (un pixel
+  de suivi la fait sans rien écouter) ; Nav ne la ferait pas, et un script
+  qui lit ensuite `complete` verrait la différence.
+- Écouter `load` ou `error` sur un `img` : `addEventListener` et les
+  gestionnaires `onload`/`onerror` (les poser ; les lire, les ôter et les
+  remettre à `null` restent permis), pour les images du document aussi,
+  puisque Nav n'envoie jamais ces événements. C'est un refus nouveau sur
+  des scripts qui allaient plus loin en silence.
+- `setAttribute('src', …)` reste permis, comme toute écriture d'attribut :
+  sans écouteur ni lecture de l'état, un script ne voit pas la différence ;
+  seul le réseau la verrait (Nav ne charge pas l'image).
+
+**Conception du chargement, non faite.** Ce qu'il faudrait pour fournir
+`src`, les événements et l'état :
+
+- **Qui charge.** `nav-dom-js` ne fait pas de réseau. La page recevrait de
+  l'embarqueur un chargeur `Send` (`Page::set_image_loader(Box<dyn
+  ImageLoader>)`) qui prend une URL déjà résolue et rend, plus tard, les
+  dimensions décodées ou l'échec : `nav-engine` l'implémente avec son
+  `Fetcher` et le décodage de `subresources.rs`, sur son fil de réseau, en
+  partageant le cache des images que `build` chargera ensuite.
+- **URL.** `src` se résout contre l'URL de base du document, que la page ne
+  connaît pas encore : l'embarqueur la donne avec le chargeur.
+- **État.** Par élément : l'URL demandée, une génération (chaque `src`
+  l'avance, seule la dernière réponse compte : un seul `load` pour deux
+  `src`), `complete`, `naturalWidth`/`naturalHeight`. `complete` est vrai
+  sans `src`, faux pendant la requête.
+- **Événements et ordre.** Une réponse devient une tâche de la boucle de
+  la page, qui envoie `load` ou `error` (`Event` sûr, sans remontée) à
+  l'élément. Les requêtes partie pendant l'analyse retardent `load` de la
+  fenêtre : l'embarqueur n'envoie `load` qu'une fois elles finies, ce qui
+  change `scripts.rs`, qui l'envoie aujourd'hui tout de suite. Les images du
+  document doivent alors passer par le même chemin, sinon un `<img>` du
+  document garde le refus.
+- **Horloge.** Les réponses viennent dans le temps réel, alors que
+  l'horloge du royaume est virtuelle (M6r) : leurs tâches s'entrelacent
+  avec les minuteries dans un ordre que la table de l'oracle ne peut pas
+  fixer, sauf à donner aux réponses un instant virtuel (l'instant de la
+  demande, par exemple), ce qui est un choix, à documenter et à tester sous
+  l'horloge virtuelle.
+- **`decode()`** : une promesse de l'hôte, que `nav-js` ne sait pas encore
+  rendre depuis l'hôte.
+
+Ce n'est pas petit (un chargeur de l'embarqueur, des tâches de l'hôte dans
+la boucle du royaume, le report de `load` de la fenêtre, les images du
+document sur le même chemin) : tout cela reste refusé.
+
+Vérification : 5 cas calculés par Chromium dans `tests/data/image.tsv`
+(`tests/data/gen-image.js` : le constructeur et ses descripteurs, l'élément
+fait, 20 paires d'arguments, l'ordre des conversions et leurs erreurs,
+l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
+événements et l'ôtement, permis, dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3446,6 +3563,7 @@ interfaces SVG sont cherchés sur l'interface qui les a, non plus sur `g`.
 | 2026-12-14 | — | M6ad | `createElementNS` (espaces HTML, SVG, MathML, `null` et autres ; classes `SVGElement` et `MathMLElement` ; `namespaceURI`, `prefix`, `localName`), `createEvent` (`Event` et ses alias, `MouseEvent(s)`), `initEvent`, `dispatchEvent`, `timeStamp` sur l'horloge du royaume ; préfixes, `DOMException`, options, autres interfaces d'événements et sélecteurs près d'un élément hors HTML refusés | 44 cas identiques à Chromium, 511 membres relevés, 84 refus ; YouTube : toujours 12 scripts en échec, plus aucun sur `createElementNS` ni `createEvent` (à leur place : `animate` d'`Element` et `navigator` de la fenêtre) |
 | 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
 | 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 36 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
+| 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
 
 ## 8. Questions ouvertes
 

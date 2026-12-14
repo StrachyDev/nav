@@ -974,7 +974,74 @@ fn dom_string(
     cx.to_string(value)
 }
 
+/// An `unsigned long` argument of `new Image` as the attribute it sets: Web
+/// IDL's conversion, modulo 2^32, then HTML's rule for reflected unsigned
+/// longs, which writes 0 for a value above 2^31 - 1.
+fn image_dimension(cx: &mut HostContext<'_>, value: &HostValue) -> Result<String, Error> {
+    if cx.is_symbol(value) {
+        return Err(script_error(
+            "TypeError",
+            "Failed to construct 'Image': Cannot convert a Symbol value to a number",
+        ));
+    }
+    let number = cx.to_number(value)?;
+    let value = if number.is_finite() {
+        number.trunc().rem_euclid(4_294_967_296.0)
+    } else {
+        0.0
+    };
+    // Whole, from 0 to 2^31 - 1 (`-0` is 0): exact as an integer.
+    Ok(if value > 2_147_483_647.0 {
+        "0".to_owned()
+    } else {
+        (value as u32).to_string()
+    })
+}
+
 impl Dom {
+    /// `new Image(width, height)`: an `img` of the document, detached,
+    /// whose `width` and `height` attributes are the arguments given,
+    /// converted in order; a trailing `undefined` is no argument, as Web
+    /// IDL's overload resolution drops it.
+    fn construct_image(
+        &self,
+        cx: &mut HostContext<'_>,
+        args: &[HostValue],
+    ) -> Result<HostValue, Error> {
+        let mut given = args.len().min(2);
+        while given > 0 && matches!(args[given - 1], HostValue::Undefined) {
+            given -= 1;
+        }
+        let mut attributes = Vec::new();
+        for (index, name) in ["width", "height"].into_iter().enumerate().take(given) {
+            let value = image_dimension(cx, &args[index])?;
+            attributes.push(nav_dom::Attribute::new(name, value));
+        }
+        let mut document = self.document.borrow_mut();
+        let image = document.create_element("img", attributes);
+        Ok(wrap(&document, Some(image)))
+    }
+
+    /// Whether `kind` is an event of images `target` would fire: Nav never
+    /// fetches an image for a script, nor fires `load` or `error` at an
+    /// `img`, where Chromium does, so listening for them is refused.
+    fn refuse_image_listener(&self, target: Target, kind: &str) -> Result<(), Error> {
+        let Target::Node(node) = target else {
+            return Ok(());
+        };
+        let is_image = matches!(
+            self.document.borrow().node(node).map(nav_dom::Node::data),
+            Some(NodeData::Element(element))
+                if element.namespace() == HTML_NAMESPACE && element.name() == "img"
+        );
+        if is_image && matches!(kind, "load" | "error") {
+            return Err(unsupported(format!(
+                "listening for `{kind}` on an image is not supported yet: the engine does not fire it"
+            )));
+        }
+        Ok(())
+    }
+
     /// `new Event(type, eventInitDict)`: an event as `createEvent` and
     /// `initEvent` make one, not trusted, with the members of the
     /// dictionary read in their order, `bubbles`, `cancelable`, `composed`,
@@ -1398,6 +1465,9 @@ impl Dom {
             }
         };
         let adding = member.name == "addEventListener";
+        if adding {
+            self.refuse_image_listener(target, &kind)?;
+        }
         let (capture, once, passive) = Self::listener_options(cx, &arg(2), adding)?;
         let existing = self.listeners.borrow().get(&target).and_then(|list| {
             list.iter()
@@ -1499,6 +1569,9 @@ impl Dom {
             }
             _ => None,
         };
+        if callback.is_some() {
+            self.refuse_image_listener(target, kind)?;
+        }
         let mut listeners = self.listeners.borrow_mut();
         let list = listeners.entry(target).or_default();
         let existing = list
@@ -2329,6 +2402,12 @@ impl Host for Dom {
         Some(THE_WINDOW)
     }
 
+    fn named_constructors(&self) -> Vec<(&'static str, u32, u32)> {
+        class_index("HTMLImageElement")
+            .map(|class| vec![("Image", class, 0)])
+            .unwrap_or_default()
+    }
+
     fn refused_globals(&self) -> Vec<&'static str> {
         crate::interfaces::WINDOW_NAMES.split(' ').collect()
     }
@@ -2341,6 +2420,7 @@ impl Host for Dom {
     ) -> Result<HostValue, Error> {
         match name {
             "Event" => self.construct_event(cx, &args),
+            "Image" => self.construct_image(cx, &args),
             // `optional DOMString data = ""`.
             "Text" | "Comment" => {
                 let data = match args.first() {

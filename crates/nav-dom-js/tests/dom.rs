@@ -168,6 +168,65 @@ fn interfaces_are_as_in_a_browser() {
     check_table(include_str!("data/interfaces.tsv"), 36);
 }
 
+/// `new Image(width, height)` and the element it makes;
+/// `tests/data/gen-image.js` generates the table.
+#[test]
+fn images_are_made_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/image.tsv"), 5);
+}
+
+/// What an image would fetch and fire is refused: Nav fetches no image for
+/// a script and fires no `load` or `error` at an `img`, so `src`, the
+/// listeners of those events, and what they would report are refused.
+#[test]
+fn what_images_would_load_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><img id=i src=a.png></body></html>";
+    for script in [
+        "new Image().src = 'a.png'",
+        "new Image().src",
+        "new Image().onload = () => 1",
+        "new Image().onerror = () => 1",
+        "new Image().addEventListener('load', () => 1)",
+        "new Image().addEventListener('error', () => 1, {once: true})",
+        "document.getElementById('i').onload = () => 1",
+        "document.getElementById('i').addEventListener('load', () => 1)",
+        "document.createElement('img').addEventListener('error', () => 1)",
+        "new Image().complete",
+        "new Image().naturalWidth",
+        "new Image().decode()",
+        "new Image().width",
+        "new Image(3).height",
+        "new Image().currentSrc",
+        "new Image().srcset = 'a.png 1x'",
+        "class X extends Image {} new X()",
+    ] {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
+    // What does not wait for the image is given: other events, and
+    // removing a listener.
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const i = new Image(); const f = () => 1; i.addEventListener('click', f); i.removeEventListener('load', f); i.onload = null; [i.onload, typeof i.onclick].join()",
+        );
+        assert_eq!(result.expect("listens").to_string(), "\",object\"");
+        page.close().expect("the page closes");
+    }
+}
+
 /// What the interface objects cannot do exactly is refused: constructors
 /// the engine does not have, subclasses, `var` and functions declared over
 /// them, the window's globals the engine lacks, and the well-known symbols
