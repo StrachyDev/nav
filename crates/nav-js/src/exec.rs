@@ -1000,12 +1000,31 @@ impl<'a> Machine<'a> {
         operands: &[Expr],
         frame: &mut Frame<'a>,
     ) -> Result<JsValue, Error> {
-        let mut values = Vec::with_capacity(operands.len());
-        for operand in operands {
-            values.push(self.eval(operand, frame)?);
-        }
+        // One or two operands, kept on the stack: a vector here cost an
+        // allocation for every dynamic operation.
+        let single;
+        let pair;
+        let values: &[JsValue] = match operands {
+            [a] => {
+                single = [self.eval(a, frame)?];
+                &single
+            }
+            [a, b] => {
+                let a = self.eval(a, frame)?;
+                pair = [a, self.eval(b, frame)?];
+                &pair
+            }
+            _ => {
+                for operand in operands {
+                    self.eval(operand, frame)?;
+                }
+                return Err(internal(
+                    "a dynamic operation has the wrong number of operands",
+                ));
+            }
+        };
         self.counters.dynamic += 1;
-        Ok(match (op, values.as_slice()) {
+        Ok(match (op, values) {
             (DynamicOp::Add, [a, b]) => {
                 let result = builtins::convert::add(self, a, b)?;
                 self.charge_string(&result)?;
