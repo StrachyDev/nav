@@ -2429,7 +2429,8 @@ Ajouté, comme V8 l'a :
   script, `valueOf` d'un objet compris, dans l'ordre du standard. Ailleurs,
   une conversion faite hors de l'interprète refuse une date plutôt que de
   la convertir sans la bonne préférence (`'abc'.indexOf(date)`,
-  `parseInt(date)`) ;
+  `parseInt(date)`, le tri par défaut d'un tableau de dates, une date
+  lancée et non rattrapée) ;
 - `Object.prototype.toString` donne `[object Date]` (et `[object Object]`
   pour `Date.prototype`, objet ordinaire depuis ES2015) ; les erreurs de
   receveur de V8, qui diffèrent selon que la méthode est écrite en C++
@@ -2604,7 +2605,7 @@ noté après M6p.
 | 2026-12-14 | `405e36d` | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
 | 2026-12-14 | `646eff0` | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
 | 2026-12-14 | — | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
-| 2026-12-14 | `f40d9ef`, `585ef75` | M6y | `Date` en UTC : constructeur, `parse`, `UTC`, accesseurs, formats, horloge des royaumes (travail d'un agent) | 925 cas et 5 300 programmes aléatoires identiques à Node.js ; 20 000 chaînes mutées sans différence  ; interprète typé et code natif inchangés, interprète de référence 5 à 6 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée |
+| 2026-12-14 | `f40d9ef`, `585ef75` | M6y | `Date` en UTC : constructeur, `parse`, `UTC`, accesseurs, formats, horloge des royaumes (travail d'un agent) | 925 cas et 5 300 programmes aléatoires identiques à Node.js ; 20 000 chaînes mutées sans différence ; interprète typé et code natif inchangés, interprète de référence 5 à 6 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée |
 
 ## 8. Questions ouvertes
 
