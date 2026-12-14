@@ -105,8 +105,14 @@ pub trait Host {
     /// The classes, numbered by their place in the list.
     fn classes(&self) -> Vec<HostClass>;
 
-    /// The global names the host defines, such as `document`.
+    /// The global names the host defines as bindings of the realm.
     fn globals(&self) -> Vec<(&'static str, HostValue)>;
+
+    /// The host object that is the realm's global object, such as a
+    /// window: its class's members are then globals too.
+    fn global(&self) -> Option<HostObject> {
+        None
+    }
 
     /// Runs `member` on `this`, an object of its class or of a subclass:
     /// a call with `args`, a read, or a write of `args[0]`. What it
@@ -328,7 +334,11 @@ fn missing_host() -> Error {
 
 /// Installs `host` in the realm of this thread: a prototype for each class,
 /// then its globals. Returns the globals, as script values.
-pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>, Error> {
+/// What installing a host gives the realm: the globals it defines as
+/// bindings, and the wrapper of its global object, if it has one.
+pub(crate) type HostSetup = (Vec<(&'static str, JsValue)>, Option<ObjectRef>);
+
+pub(crate) fn install(host: Rc<dyn Host>) -> Result<HostSetup, Error> {
     let classes = host.classes();
     let mut prototypes: Vec<ObjectRef> = Vec::with_capacity(classes.len());
     let mut members = Vec::new();
@@ -462,6 +472,7 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
         prototypes.push(prototype);
     }
     let globals = host.globals();
+    let global = host.global();
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.host = Some(host);
@@ -473,7 +484,11 @@ pub(crate) fn install(host: Rc<dyn Host>) -> Result<Vec<(&'static str, JsValue)>
     for (name, value) in globals {
         values.push((name, to_script(value)?));
     }
-    Ok(values)
+    let global = match global {
+        Some(object) => Some(wrapper(object)?),
+        None => None,
+    };
+    Ok((values, global))
 }
 
 /// Lets go of everything the host and its wrappers hold, as the realm ends.

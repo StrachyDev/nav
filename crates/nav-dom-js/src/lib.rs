@@ -93,6 +93,14 @@ impl Page {
             .run_host(move |cx| dom::fire_at_document(cx, &kind, bubbles, cancelable))
     }
 
+    /// Fires a trusted event `kind` at the window, as a browser fires
+    /// `load`; returns the lines printed and what it threw.
+    pub fn fire_at_window(&mut self, kind: &str) -> (Result<Value, Error>, Vec<String>) {
+        let kind = kind.to_owned();
+        self.realm
+            .run_host(move |cx| dom::fire_at_window(cx, &kind))
+    }
+
     /// A copy of the document as the scripts left it; node indices are
     /// those of the page.
     pub fn document(&mut self) -> Option<nav_dom::Document> {

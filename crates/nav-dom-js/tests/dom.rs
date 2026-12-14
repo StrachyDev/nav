@@ -257,3 +257,37 @@ fn events_do_not_pile_up() {
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }
 }
+
+/// The window is the global object: `window`, `self`, `globalThis` and
+/// `this` at the top level, its members as globals, and the end of the
+/// path of events.
+#[test]
+fn the_window_is_the_global_object() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        let mut run = |script: &str| {
+            let (result, output) = page.run_script(script);
+            (
+                result
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|error| format!("!! {}", error.message())),
+                output,
+            )
+        };
+        assert_eq!(
+            run("[window === self, window === globalThis, window.window === window, window.document === document, this === window, window.top === window].join()").0,
+            "\"true,true,true,true,true,true\""
+        );
+        assert_eq!(run("var gx = 1; window.gy = 2;").0, "2");
+        assert_eq!(run("[window.gx, gy, typeof window.addEventListener, (function () { return this; })() === window].join()").0, "\"1,2,function,true\"");
+        let (_, output) = run(
+            "window.addEventListener('click', (e) => console.log('window', e.eventPhase, e.currentTarget === window, e.target.id)); document.getElementById('b').click();",
+        );
+        assert_eq!(output, ["window 3 true b"]);
+        assert!(run("window.location").0.starts_with("!! "), "refused");
+        assert!(run("fetch").0.starts_with("!! "), "refused");
+        page.close().expect("the page closes");
+    }
+}

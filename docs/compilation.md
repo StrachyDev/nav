@@ -633,7 +633,7 @@ avec `nav-js bench`, documentée ici et commitée à part :
 | ✅ 3 | Bibliothèque de base (M6e) | fait : `Math`, méthodes des chaînes, des tableaux et des nombres, `Object`, `JSON`, `console` ; reste : expressions régulières, `Map`/`Set`, `Date`, `localeCompare`, `toPrecision` | le code utilitaire courant |
 | ◐ 4 | Reste de la syntaxe (M6f…) | fait (4a, 4c, 4d, 4e, 4f) : `==`, `**`, opérateurs bit à bit, `??`, `?.`, virgule, `void`, gabarits, `do`, `switch`, étiquettes, `var`, `in`, `delete`, chaînes de prototypes, accesseurs, `Object.create`, `defineProperty`, `throw`, `try`/`catch`/`finally`, `Error` et ses sortes, `new`, `instanceof`, classes, `extends`, `super`, champs, paramètres de reste, déstructuration, étalement, paramètres par défaut, `for…of`, `for…in` ; reste : générateurs (refusés) | du code écrit comme sur le web |
 | ✅ 5 | Asynchrone (M6l, M6n) | fait : promesses, microtâches, `async`/`await` ; refusé : générateurs, `for await`, `await` dans `finally` | le code qui attend le réseau |
-| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6f) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements, branchement dans le moteur et le visualiseur sur option (fonctionnalité `scripts`) ; reste : constructeurs (`new Event`), collections, styles, `fetch`, `window`, invalidation fine dans le moteur (M5) | les premiers sites interactifs |
+| ◐ 6 | Branchement au navigateur (M6q…) | fait (6a à 6f) : royaume de plusieurs scripts, minuteries et tâches, objets de l'hôte, premières liaisons DOM, événements, branchement dans le moteur et le visualiseur sur option (fonctionnalité `scripts`), objet global (`window`) ; reste : `arguments`, `Symbol`, constructeurs (`new Event`, `Image`), collections, styles, `fetch`, mesures de mise en page, invalidation fine dans le moteur (M5) | les premiers sites interactifs |
 | 7 | Vitesse partout | code natif pour chaînes et objets, entiers 32 bits | rattraper V8 hors calcul |
 | 8 | Vidéo | `<video>`, Media Source Extensions, décodage par FFmpeg en processus séparé (VP9, AV1, Opus), sortie audio, synchronisation | YouTube, avec les étapes 4 à 6 |
 
@@ -2338,6 +2338,40 @@ minuterie à 0 ms, une erreur qui n'arrête pas les scripts suivants, deux
 clics qui changent la page et son style, et rien sans l'option ; une page
 construite par ses scripts rendue par `nav-cli`.
 
+### M6w — objet global (étape 6g)
+
+Relevé sur la page d'accueil de YouTube avec la fonctionnalité `scripts` :
+42 scripts sur 42 échouaient à la compilation, presque tous sur `window`,
+`self` ou `globalThis`. Un royaume a maintenant un objet global : la fenêtre
+de l'hôte (`Host::global`) ou, sans hôte, un objet ordinaire.
+
+- Il porte les globales du moteur (`Map`, `JSON`, `setTimeout`…) et
+  `globalThis`, non énumérables ; la fenêtre ajoute `window`, `self`,
+  `frames`, `parent`, `top` et `document` par sa classe `Window`, et liste
+  ce qu'elle ne fournit pas encore (`location`, `navigator`, `fetch`…).
+- `var` et les fonctions déclarées au niveau supérieur sont des propriétés
+  adossées à leur cellule (`Slot::Cell`) : `window.x` et `x` sont la même
+  case, la propriété n'est pas configurable ; un `var` posé sur une
+  propriété existante en prend la valeur.
+- Un nom qu'aucun script ne déclare est cherché sur l'objet global et ses
+  prototypes, getters compris ; l'affecter hors du mode strict crée la
+  propriété ; `this` au niveau supérieur, et dans une fonction non stricte
+  appelée sans `this`, est l'objet global.
+- Un nom que les navigateurs ont et que le moteur ne fournit pas
+  (`Symbol`, `MutationObserver`…) n'est plus refusé à la compilation mais à
+  l'exécution, quand il est lu : un script qui ne l'atteint pas tourne, et
+  une prothèse posée sur `window` sert. Remplacer une globale du moteur
+  (`Map = …`) est refusé, car le moteur la lit statiquement.
+- Les événements remontent du document à la fenêtre (sauf `load`), et le
+  moteur envoie `load` à la fenêtre après `DOMContentLoaded`.
+
+Vérification : 27 cas de plus dans l'oracle des royaumes (Node.js, objet
+global d'un contexte `vm`), tous identiques ; tests de la fenêtre dans
+`nav-dom-js`. Sur YouTube, 16 scripts échouent encore, chacun sur un
+obstacle différent (`arguments`, `Object.defineProperties`, `Symbol`,
+`Image`, `performance`, `fetch`, `clientWidth`…), qui fixent les étapes
+suivantes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2395,7 +2429,8 @@ construite par ses scripts rendue par `nav-cli`.
 | 2026-12-12 | `ab1de0b` | M6s (6c) | Objets et fonctions de l'hôte, enveloppes, poignées | tests d'hôte identiques dans les deux interprètes, aucune fuite |
 | 2026-12-12 | `5de8f80`, `c187381` | M6t (6d) | Crate `nav-dom-js` : premières liaisons DOM, `innerHTML` en écriture | 43 cas identiques à Chromium |
 | 2026-12-12 | `a5de4b2` | M6u (6e) | Événements : écouteurs, distribution, `click()` | 21 cas identiques à Chromium ; 5 000 clics dans 3 000 objets |
-| 2026-12-14 | — | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
+| 2026-12-14 | `405e36d` | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
+| 2026-12-14 | — | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
 
 ## 8. Questions ouvertes
 

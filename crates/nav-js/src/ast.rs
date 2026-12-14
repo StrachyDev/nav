@@ -611,6 +611,8 @@ pub(crate) enum Intrinsic {
     RealmTypeof(Arc<str>),
     /// Assigns the operand to such a global.
     RealmSet { name: Arc<str>, strict: bool },
+    /// The global object: `this` at the top level of a script of a realm.
+    GlobalThis,
     /// `++` or `--` on such a global.
     RealmUpdate {
         name: Arc<str>,

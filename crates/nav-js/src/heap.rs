@@ -327,13 +327,20 @@ struct Property {
 #[derive(Clone)]
 enum Slot {
     Data(JsValue),
-    Accessor { get: JsValue, set: JsValue },
+    Accessor {
+        get: JsValue,
+        set: JsValue,
+    },
+    /// A data property whose value lives in a cell, which a variable of
+    /// the script shares: a `var` or a function declared at the top level,
+    /// as a property of the global object.
+    Cell(JsValue),
 }
 
 impl Slot {
     fn values(&self) -> impl Iterator<Item = &JsValue> {
         let (first, second) = match self {
-            Slot::Data(value) => (Some(value), None),
+            Slot::Data(value) | Slot::Cell(value) => (Some(value), None),
             Slot::Accessor { get, set } => (Some(get), Some(set)),
         };
         first.into_iter().chain(second)
@@ -341,7 +348,7 @@ impl Slot {
 
     fn values_mut(&mut self) -> impl Iterator<Item = &mut JsValue> {
         let (first, second) = match self {
-            Slot::Data(value) => (Some(value), None),
+            Slot::Data(value) | Slot::Cell(value) => (Some(value), None),
             Slot::Accessor { get, set } => (Some(get), Some(set)),
         };
         first.into_iter().chain(second)
@@ -2017,7 +2024,7 @@ fn collect_cycles() {
             let properties = std::mem::take(&mut object.properties);
             for property in properties {
                 match property.slot {
-                    Slot::Data(value) => contents.push(value),
+                    Slot::Data(value) | Slot::Cell(value) => contents.push(value),
                     Slot::Accessor { get, set } => {
                         contents.push(get);
                         contents.push(set);
@@ -2245,6 +2252,7 @@ fn own_lookup(
             {
                 return Ok(Some(match &property.slot {
                     Slot::Data(value) => Found::Value(value.clone()),
+                    Slot::Cell(cell) => Found::Value(cell_value(cell)),
                     Slot::Accessor { get, .. } => Found::Getter(get.clone()),
                 }));
             }
@@ -2696,7 +2704,15 @@ fn object_assign(
             .map(|property| (property.slot.clone(), property.writable))
     };
     match own {
-        Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
+        Some((Slot::Data(_) | Slot::Cell(_), false)) => {
+            return read_only(describe_target(object));
+        }
+        Some((Slot::Cell(cell), true)) => {
+            if let JsValue::Object(cell) = cell {
+                cell_init(&cell, value);
+            }
+            return Ok(Assigned::Done);
+        }
         Some((Slot::Accessor { set, .. }, _)) => return accessor_write(object, &name, set, strict),
         Some((Slot::Data(_), true)) => {
             let previous = {
@@ -2800,8 +2816,10 @@ fn object_assign(
             Some((Slot::Accessor { set, .. }, _)) => {
                 return accessor_write(object, &name, set, strict);
             }
-            Some((Slot::Data(_), false)) => return read_only(describe_target(object)),
-            Some((Slot::Data(_), true)) => break,
+            Some((Slot::Data(_) | Slot::Cell(_), false)) => {
+                return read_only(describe_target(object));
+            }
+            Some((Slot::Data(_) | Slot::Cell(_), true)) => break,
             // `constructor` of `%IteratorPrototype%`: its setter defines an
             // own property, except on the prototype itself.
             None if matches!(
@@ -2867,6 +2885,62 @@ fn accessor_write(
     Ok(Assigned::Setter(set))
 }
 
+/// The value a cell holds; `undefined` while it is in its dead zone.
+fn cell_value(cell: &JsValue) -> JsValue {
+    match cell {
+        JsValue::Object(cell) => cell
+            .0
+            .borrow()
+            .elements
+            .first()
+            .cloned()
+            .unwrap_or(JsValue::Undefined),
+        _ => JsValue::Undefined,
+    }
+}
+
+/// Makes property `name` of `object` the variable that lives in `cell`, as
+/// `var` and function declarations of a script do on the global object: a
+/// data property, not configurable, whose value is the cell's. A data
+/// property already there gives the variable its value, as a global
+/// property assigned before the declaration does; an accessor there is
+/// refused.
+pub(crate) fn define_cell(object: &ObjectRef, name: &str, cell: &ObjectRef) -> Result<(), Error> {
+    let key: Arc<str> = Arc::from(name);
+    let existing = object
+        .0
+        .borrow()
+        .properties
+        .iter()
+        .find(|property| property.key == key)
+        .map(|property| property.slot.clone());
+    match existing {
+        Some(Slot::Cell(JsValue::Object(current))) if current.ptr_eq(cell) => return Ok(()),
+        Some(Slot::Data(value)) => cell_init(cell, value),
+        Some(Slot::Accessor { .. }) => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "declaring `{name}` over an accessor of the global object is not supported yet"
+                ),
+            ));
+        }
+        _ => {}
+    }
+    let previous = put_property(
+        &mut object.0.borrow_mut().properties,
+        Property {
+            key,
+            slot: Slot::Cell(JsValue::Object(cell.clone())),
+            enumerable: true,
+            writable: true,
+            configurable: false,
+        },
+    );
+    drop(previous);
+    Ok(())
+}
+
 /// Defines an own property, as an object literal, `Object.defineProperty`
 /// or a class does: a data property replaces whatever was there; a getter
 /// or a setter alone keeps the other half of an existing accessor.
@@ -2895,25 +2969,56 @@ pub(crate) fn define_own(
             .iter()
             .find(|property| property.key == name)
             .map(|property| property.slot.clone());
-        let property = match definition {
-            Definition::Data {
-                value,
-                enumerable,
-                writable,
-                configurable,
-            } => Property {
+        let property = match (definition, existing.clone()) {
+            // A variable of the script stays linked to its property.
+            (
+                Definition::Data {
+                    value,
+                    enumerable,
+                    writable,
+                    configurable,
+                },
+                Some(Slot::Cell(JsValue::Object(cell))),
+            ) => {
+                cell_init(&cell, value);
+                Property {
+                    key: name,
+                    slot: Slot::Cell(JsValue::Object(cell)),
+                    enumerable,
+                    writable,
+                    configurable,
+                }
+            }
+            (Definition::Accessor { .. }, Some(Slot::Cell(_))) => {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "making a global variable an accessor is not supported yet",
+                ));
+            }
+            (
+                Definition::Data {
+                    value,
+                    enumerable,
+                    writable,
+                    configurable,
+                },
+                _,
+            ) => Property {
                 key: name,
                 slot: Slot::Data(value),
                 enumerable,
                 writable,
                 configurable,
             },
-            Definition::Accessor {
-                get,
-                set,
-                enumerable,
-                configurable,
-            } => {
+            (
+                Definition::Accessor {
+                    get,
+                    set,
+                    enumerable,
+                    configurable,
+                },
+                _,
+            ) => {
                 let (old_get, old_set) = match existing {
                     Some(Slot::Accessor { get, set }) => (get, set),
                     _ => (JsValue::Undefined, JsValue::Undefined),
@@ -3022,7 +3127,7 @@ pub(crate) fn own_accessor(object: &ObjectRef, name: &str) -> Option<(bool, bool
                 !matches!(get, JsValue::Undefined),
                 !matches!(set, JsValue::Undefined),
             )),
-            Slot::Data(_) => None,
+            Slot::Data(_) | Slot::Cell(_) => None,
         })
 }
 
@@ -3345,6 +3450,7 @@ fn render_into(object: &ObjectRef, text: &mut String, active: &mut Vec<usize>) {
         text.push_str(": ");
         match &property.slot {
             Slot::Data(value) => render_value(value, text, active),
+            Slot::Cell(cell) => render_value(&cell_value(cell), text, active),
             Slot::Accessor { get, set } => text.push_str(
                 match (
                     matches!(get, JsValue::Undefined),

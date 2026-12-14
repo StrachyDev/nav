@@ -1752,6 +1752,11 @@ fn unbound(name: &str) -> Error {
 fn check_this(this: JsValue, strict: bool) -> Result<JsValue, Error> {
     if strict || this.as_object().is_some() {
         Ok(this)
+    } else if matches!(this, JsValue::Undefined | JsValue::Null)
+        && let Some(global) = crate::realm::global_object()
+    {
+        // In a realm, the global object.
+        Ok(JsValue::Object(global))
     } else {
         Err(Error::new(
             ErrorKind::Unsupported,

@@ -46,6 +46,15 @@ const cases = [
   ["let fail = () => { throw new TypeError('bad'); };", "let r; try { fail(); } catch (e) { r = e instanceof TypeError; } r"],
   ["async function load() { await null; return 'loaded'; }", "let result; load().then((v) => { result = v; });", "result"],
   ["let pending = []; function later(f) { pending.push(f); }", "later(() => console.log('ran later')); pending.length", "pending.forEach((f) => f()); 'flushed'"],
+  // The global object.
+  ["var x = 1;", "globalThis.x"], ["globalThis.y = 2;", "y"], ["var z = 1; globalThis.z = 5;", "z"], ["function f() {}", "typeof globalThis.f"], ["let l = 1;", "globalThis.l"],
+  ["this === globalThis"], ["function f() { return this; }", "f() === globalThis"], ["'use strict'; function f() { return this; }", "f()"], ["undeclared = 3;", "undeclared + globalThis.undeclared"],
+  ["'use strict'; undeclared = 3"], ["globalThis.Map === Map"], ["var x = 1;", "Object.keys(globalThis).includes('x')"], ["var x = 1;", "[delete globalThis.x, x]"],
+  ["globalThis.g = 1;", "delete globalThis.g; typeof g"], ["globalThis.p = 7;", "var p; p"], ["globalThis.p = 7;", "var p = 8; globalThis.p"], ["const arrow = () => this; arrow() === globalThis"],
+  ["typeof globalThis"], ["globalThis.n = 1;", "n++; n"], ["var counter = 0; function inc() { counter++; }", "globalThis.inc(); globalThis.inc(); counter"],
+  ["Object.defineProperty(globalThis, 'ro', { value: 1, writable: false }); 0", "ro = 2; ro"], ["function g() { return 1; }", "globalThis.g = () => 2; g()"],
+  ["var later;", "function read() { return later; }", "globalThis.later = 'set'; read()"], ["const o = { m() { return this === globalThis; } }; const m = o.m;", "[o.m(), m()]"],
+  ["typeof notThere"], ["globalThis.notThere"], ["let r; try { notThere; } catch (e) { r = e.message; } r"],
   // Microtasks after each script.
   ["let log = []; Promise.resolve().then(() => log.push('micro1'));", "log.push('script2'); log.join()"],
   ["async function f() { await null; return 'done'; }", "f().then((v) => console.log(v)); 'sync'", "'third'"],

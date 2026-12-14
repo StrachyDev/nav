@@ -14,9 +14,11 @@
 //! its globals, so they have any type, and its functions are reached
 //! through their cells.
 //!
-//! The global object (`globalThis`, a `var` as its property, `this` at the
-//! top level) is not provided: a name nobody declares is assigned only in
-//! strict code, where it throws.
+//! The realm has a global object: the host's window, or a plain object.
+//! It has the engine's globals and `globalThis`; a `var` or function
+//! declared at the top level is its property, sharing the variable's
+//! cell; a name nobody declares is looked up on it, and assigned on it
+//! outside strict mode; `this` at the top level is it.
 //!
 //! Timers run on a virtual clock that [`Realm::advance`] moves: each due
 //! timer is a task, followed by the microtasks it queued, in the order the
@@ -30,7 +32,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
 use crate::ast::{DeclarationKind, RealmDeclaration, Script};
-use crate::heap::{self, MemoryStats, ObjectRef};
+use crate::builtins::Invoke;
+use crate::heap::{self, MemoryStats, ObjectRef, PropertyKey};
 use crate::host::HostTask;
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind, Limits, Value, ir};
@@ -41,6 +44,8 @@ struct Binding {
 }
 
 thread_local! {
+    /// The global object of the realm of this thread.
+    static GLOBAL: RefCell<Option<ObjectRef>> = const { RefCell::new(None) };
     /// The globals of the realm of this thread, by name.
     static BINDINGS: RefCell<HashMap<Arc<str>, Binding>> = RefCell::new(HashMap::new());
     /// Its clock and timers.
@@ -209,54 +214,179 @@ fn binding(name: &str) -> Option<(ObjectRef, DeclarationKind)> {
     })
 }
 
-/// Whether the realm has a global named `name`, the host's included.
-pub(crate) fn is_declared(name: &str) -> bool {
-    binding(name).is_some()
-}
-
 /// Reads global `name`. One still in its dead zone, because its script
 /// failed before its declaration ran, reads as not defined, as in V8.
-pub(crate) fn get(name: &str) -> Result<JsValue, Error> {
-    match binding(name) {
-        Some((cell, _)) => heap::cell_get(&cell, name).map_err(|_| not_defined(name)),
-        None => Err(not_defined(name)),
+/// The global object of the realm of this thread, once it has one.
+pub(crate) fn global_object() -> Option<ObjectRef> {
+    GLOBAL.with(|global| global.borrow().clone())
+}
+
+fn global_key(name: &str) -> PropertyKey {
+    PropertyKey::from_name(Arc::from(name))
+}
+
+/// Whether the global object, or what it inherits from, has `name`.
+fn global_has(name: &str) -> Result<Option<ObjectRef>, Error> {
+    let Some(global) = global_object() else {
+        return Ok(None);
+    };
+    let found = heap::has_in(&JsValue::string(name), &JsValue::Object(global.clone()))?;
+    Ok(found.then_some(global))
+}
+
+/// A name nobody declared: an error, or a refusal for a global browsers
+/// have that the engine does not provide yet.
+fn missing(name: &str) -> Error {
+    if crate::parser::UNSUPPORTED_GLOBALS.contains(&name) {
+        Error::new(
+            ErrorKind::Unsupported,
+            format!("the global `{name}` is not supported yet"),
+        )
+    } else {
+        not_defined(name)
     }
 }
 
-/// Reads global `name` for `++` or `--`.
-pub(crate) fn get_for_update(name: &str) -> Result<JsValue, Error> {
-    get(name)
+/// Reads global `name`: a declaration of a script, then a property of the
+/// global object. One still in its dead zone, because its script failed
+/// before its declaration ran, reads as not defined, as in V8.
+pub(crate) fn get(invoke: &mut dyn Invoke, name: &str) -> Result<JsValue, Error> {
+    if let Some((cell, _)) = binding(name) {
+        return heap::cell_get(&cell, name).map_err(|_| not_defined(name));
+    }
+    match global_has(name)? {
+        Some(global) => crate::builtins::get(invoke, &JsValue::Object(global), &global_key(name)),
+        None => Err(missing(name)),
+    }
 }
 
 /// `typeof name`: `"undefined"` when nobody declared it.
-pub(crate) fn type_of(name: &str) -> Result<JsValue, Error> {
-    match binding(name) {
-        Some(_) => Ok(JsValue::string(value::type_of(&get(name)?))),
-        None => Ok(JsValue::string("undefined")),
+pub(crate) fn type_of(invoke: &mut dyn Invoke, name: &str) -> Result<JsValue, Error> {
+    if binding(name).is_some() || global_has(name)?.is_some() {
+        return Ok(JsValue::string(value::type_of(&get(invoke, name)?)));
     }
+    if crate::parser::UNSUPPORTED_GLOBALS.contains(&name) {
+        return Err(missing(name));
+    }
+    Ok(JsValue::string("undefined"))
 }
 
-/// Assigns global `name`. Outside strict mode, assigning a name nobody
-/// declared would create a property of the global object.
-pub(crate) fn set(name: &str, value: JsValue, strict: bool) -> Result<(), Error> {
+/// Assigns global `name`: a declaration of a script, a property of the
+/// global object, or, outside strict mode, a new property of it.
+pub(crate) fn set(
+    invoke: &mut dyn Invoke,
+    name: &str,
+    value: JsValue,
+    strict: bool,
+) -> Result<(), Error> {
     match binding(name) {
-        Some((_, DeclarationKind::Const)) => Err(Error::new(
-            ErrorKind::Uncaught,
-            "TypeError: Assignment to constant variable.",
-        )),
-        Some((_, DeclarationKind::Host)) => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("assigning `{name}`, a global of the host, is not supported yet"),
-        )),
-        Some((cell, _)) => heap::cell_set(&cell, value, name),
-        None if strict => Err(not_defined(name)),
-        None => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "assigning `{name}`, which is not declared, would create a property of the global object, which is not supported yet"
-            ),
-        )),
+        Some((_, DeclarationKind::Const)) => {
+            return Err(Error::new(
+                ErrorKind::Uncaught,
+                "TypeError: Assignment to constant variable.",
+            ));
+        }
+        Some((_, DeclarationKind::Host)) => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("assigning `{name}`, a global of the host, is not supported yet"),
+            ));
+        }
+        Some((cell, _)) => return heap::cell_set(&cell, value, name),
+        None => {}
     }
+    // The engine reads its own globals statically: replacing one would not
+    // be seen.
+    if crate::builtins::Global::from_name(name).is_some() {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("replacing the global `{name}` of the engine is not supported yet"),
+        ));
+    }
+    let global = match global_has(name)? {
+        Some(global) => global,
+        None if strict || global_object().is_none() => return Err(missing(name)),
+        None => match global_object() {
+            Some(global) => global,
+            None => return Err(missing(name)),
+        },
+    };
+    crate::builtins::set(
+        invoke,
+        &JsValue::Object(global),
+        &global_key(name),
+        value,
+        strict,
+    )
+}
+
+/// The engine's globals, which the global object also has as properties.
+const ENGINE_GLOBALS: &[&str] = &[
+    "Math",
+    "JSON",
+    "console",
+    "Object",
+    "Function",
+    "Array",
+    "String",
+    "Number",
+    "Boolean",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "EvalError",
+    "URIError",
+    "AggregateError",
+    "Promise",
+    "queueMicrotask",
+    "Map",
+    "Set",
+    "RegExp",
+    "setTimeout",
+    "setInterval",
+    "clearTimeout",
+    "clearInterval",
+];
+
+/// Makes the global object: the host's, or a plain object, with the
+/// engine's globals and `globalThis` as properties, not enumerable.
+fn make_global(host_global: Option<ObjectRef>) -> Result<(), Error> {
+    let global = match host_global {
+        Some(global) => global,
+        None => heap::new_object(Vec::new())?,
+    };
+    for &name in ENGINE_GLOBALS {
+        if let Some(builtin) = crate::builtins::Global::from_name(name) {
+            heap::define_own(
+                &global,
+                &global_key(name),
+                heap::Definition::Data {
+                    value: heap::global(builtin)?,
+                    enumerable: false,
+                    writable: true,
+                    configurable: true,
+                },
+            )?;
+        }
+    }
+    heap::define_own(
+        &global,
+        &global_key("globalThis"),
+        heap::Definition::Data {
+            value: JsValue::Object(global.clone()),
+            enumerable: false,
+            writable: true,
+            configurable: true,
+        },
+    )?;
+    GLOBAL.with(|slot| *slot.borrow_mut() = Some(global));
+    Ok(())
 }
 
 /// `GlobalDeclarationInstantiation`: checks that the declarations of a new
@@ -297,6 +427,13 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
                 heap::new_cell(initial)?
             }
         };
+        if matches!(
+            declaration.kind,
+            DeclarationKind::Var | DeclarationKind::Function
+        ) && let Some(global) = global_object()
+        {
+            heap::define_cell(&global, &declaration.name, &cell)?;
+        }
         BINDINGS.with(|bindings| {
             bindings.borrow_mut().insert(
                 Arc::clone(&declaration.name),
@@ -314,7 +451,9 @@ fn instantiate(declarations: &[RealmDeclaration]) -> Result<Vec<(usize, ObjectRe
 /// Installs the host: its classes, then its globals, as bindings scripts
 /// may read but not declare or assign.
 fn install_host(host: std::rc::Rc<dyn crate::Host>) -> Result<(), Error> {
-    for (name, value) in crate::host::install(host)? {
+    let (globals, global) = crate::host::install(host)?;
+    make_global(global)?;
+    for (name, value) in globals {
         let cell = heap::new_cell(Some(value))?;
         BINDINGS.with(|bindings| {
             bindings.borrow_mut().insert(
@@ -462,11 +601,13 @@ impl Realm {
                 heap::begin_run(limits.max_objects);
                 let ready = match host {
                     Some(factory) => install_host(factory()),
-                    None => Ok(()),
+                    None => make_global(None),
                 };
                 let failed = ready.is_err();
                 if reply.send(Reply::Ready(ready)).is_err() || failed {
                     crate::host::uninstall();
+                    let global = GLOBAL.with(|global| global.borrow_mut().take());
+                    drop(global);
                     BINDINGS.with(|bindings| bindings.borrow_mut().clear());
                     let _ = report.send(heap::end_run());
                     return;
@@ -517,6 +658,8 @@ impl Realm {
                 }
                 drop(engine);
                 crate::host::uninstall();
+                let global = GLOBAL.with(|global| global.borrow_mut().take());
+                drop(global);
                 let timers = CLOCK.with(|clock| std::mem::take(&mut *clock.borrow_mut()));
                 drop(timers);
                 BINDINGS.with(|bindings| bindings.borrow_mut().clear());

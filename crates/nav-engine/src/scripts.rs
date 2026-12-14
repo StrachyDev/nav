@@ -8,8 +8,8 @@
 //!
 //! The classic `<script>` elements of the document, inline or fetched with
 //! `src`, run in document order in a `nav-dom-js` page once the document
-//! is parsed; then `DOMContentLoaded` fires at the document, and the
-//! timers due at once run. A browser runs a classic script as the parser
+//! is parsed; then `DOMContentLoaded` fires at the document, `load` at
+//! the window, and the timers due at once run. A browser runs a classic script as the parser
 //! reaches it, so a script that reads the elements after it, or writes the
 //! document, behaves differently here. Module scripts and data blocks are
 //! skipped. The page keeps its realm: a click runs its listeners, and the
@@ -151,6 +151,13 @@ impl Scripts {
             }
         }
         let (result, lines) = page.fire_at_document("DOMContentLoaded", true, false);
+        output.extend(lines);
+        if let Err(error) = result {
+            output.push(error_line(&error));
+        }
+        // The page's subresources are loaded with the document, after the
+        // scripts: `load` comes at once.
+        let (result, lines) = page.fire_at_window("load");
         output.extend(lines);
         if let Err(error) = result {
             output.push(error_line(&error));

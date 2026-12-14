@@ -924,6 +924,14 @@ impl Resolver<'_> {
                 self.expr(this)
             }
             Expr::Function(func) => self.function(*func),
+            // In a realm, `this` at the top level is the global object.
+            Expr::This { .. } if self.open && self.this_is_global() => {
+                *expr = Expr::Intrinsic {
+                    op: Intrinsic::GlobalThis,
+                    args: Vec::new(),
+                };
+                Ok(())
+            }
             Expr::This {
                 offset,
                 var,
@@ -1162,7 +1170,9 @@ impl Resolver<'_> {
         {
             return Ok((Found::Global(global), false));
         }
-        if UNSUPPORTED_GLOBALS.contains(&name) && !(self.open && crate::realm::is_declared(name)) {
+        // In a realm, the global object may have it, or a script add it:
+        // looked up when it runs, and refused then if it is still missing.
+        if UNSUPPORTED_GLOBALS.contains(&name) && !self.open {
             return Err(self.error(
                 ErrorKind::Unsupported,
                 format!("the global `{name}` is not supported yet"),
@@ -1249,6 +1259,15 @@ impl Resolver<'_> {
             self.function(func)?;
         }
         Ok(())
+    }
+
+    /// Whether `this` here is the script's: outside any function but arrows.
+    fn this_is_global(&self) -> bool {
+        let mut depth = self.stack.len() - 1;
+        while depth > 0 && self.stack[depth].arrow {
+            depth -= 1;
+        }
+        self.stack[depth].func == SCRIPT
     }
 
     fn this(&mut self, offset: usize) -> Result<(Var, bool), Error> {

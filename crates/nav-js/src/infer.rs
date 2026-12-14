@@ -130,6 +130,7 @@ pub(crate) fn intrinsic_result(op: &Intrinsic) -> TypeSet {
         Intrinsic::Iterator { .. } | Intrinsic::RegExp { .. } => TypeSet::OBJECT,
         Intrinsic::RealmGet(_) | Intrinsic::RealmSet { .. } => TypeSet::ANY,
         Intrinsic::RealmTypeof(_) => TypeSet::STRING,
+        Intrinsic::GlobalThis => TypeSet::OBJECT,
         Intrinsic::RealmUpdate { .. } => TypeSet::NUMBER,
         Intrinsic::IterValue | Intrinsic::IterAt(_) => TypeSet::ANY,
         Intrinsic::RequireObject { .. } => TypeSet::ANY,

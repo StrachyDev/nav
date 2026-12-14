@@ -644,6 +644,13 @@ impl Machine<'_> {
                     return Err(internal("`this` was not resolved"));
                 };
                 let this = self.read(*var, frame)?;
+                let this = match (&this, crate::realm::global_object()) {
+                    // In a realm, the global object.
+                    (JsValue::Undefined | JsValue::Null, Some(global)) if !*strict => {
+                        JsValue::Object(global)
+                    }
+                    _ => this,
+                };
                 if !*strict && this.as_object().is_none() {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
