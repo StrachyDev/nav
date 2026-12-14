@@ -2393,6 +2393,157 @@ tableau qui rappellent du code sur un `arguments`.
 Vérification : 37 cas calculés par Node.js (`tests/data/gen-arguments.js`)
 dans les trois exécutions, et les refus du lien aux paramètres.
 
+### M6y — `Date`
+
+Ajouté, comme V8 l'a :
+
+- le constructeur sous toutes ses formes : sans argument, l'heure courante ;
+  avec un seul, la valeur d'une date copiée, une chaîne lue comme par
+  `Date.parse`, toute autre valeur convertie en primitive puis en nombre ;
+  avec deux à sept, l'année, le mois… en heure locale, une année de 0 à 99
+  comptée dans les années 1900, les arguments en trop ni lus ni convertis.
+  Appelé sans `new`, `Date` rend la chaîne de l'heure courante et ignore ses
+  arguments. `Date.now`, `Date.parse`, `Date.UTC` ;
+- tous les `get*` et `set*`, locaux et UTC, `getTime`, `valueOf`, `setTime`,
+  `getTimezoneOffset`, `getYear` et `setYear` ; `toString`, `toDateString`,
+  `toTimeString`, `toUTCString` et `toGMTString` (la même fonction, nommée
+  `toUTCString`), `toISOString` (`RangeError: Invalid time value` pour une
+  date invalide), `toJSON`, qui sert à tout objet ayant un `toISOString` ;
+  les dates invalides (`NaN`, `Invalid Date`) et le rognage à ±8,64e15 ms ;
+- l'arithmétique de `MakeDay`, `MakeTime`, `MakeDate` et `TimeClip` de V8,
+  dans le même ordre d'opérations flottantes
+  (`Date.UTC(1970, 0, 1, 1e17, -6e18)` vaut 0 par compensation exacte), et
+  les bornes que le `MakeDay` de V8 met à l'année et au mois avant de les
+  tronquer : `Date.UTC(835303, -1e7 - 0.5)` est NaN quand
+  `Date.UTC(835303, -1e7 + 0.5)` ne l'est pas, ce que le standard ne dit
+  pas ;
+- l'ordre de V8 dans les setters, relevé avec des `valueOf` qui changent la
+  date : le premier argument converti, puis la date lue, puis les autres
+  arguments convertis, tous, même pour une date invalide ; `setUTCHours`
+  lit la date après tous ses arguments. Le standard lit la date d'abord ;
+- les conversions : une date passe par ses méthodes, `toString` d'abord
+  sans préférence, comme le veut `Date.prototype[Symbol.toPrimitive]`, et
+  de même un objet qui hérite de `Date.prototype` (`+`, gabarits,
+  comparaisons, `==`, `join`, clés de propriétés, `toJSON`). `Math.*`,
+  `isNaN` et `isFinite` convertissent maintenant leurs arguments par le
+  script, `valueOf` d'un objet compris, dans l'ordre du standard. Ailleurs,
+  une conversion faite hors de l'interprète refuse une date plutôt que de
+  la convertir sans la bonne préférence (`'abc'.indexOf(date)`,
+  `parseInt(date)`) ;
+- `Object.prototype.toString` donne `[object Date]` (et `[object Object]`
+  pour `Date.prototype`, objet ordinaire depuis ES2015) ; les erreurs de
+  receveur de V8, qui diffèrent selon que la méthode est écrite en C++
+  (`Method Date.prototype.setHours called on incompatible receiver #<Object>`)
+  ou générée (`this is not a Date object.`) ;
+- `console.log` comme Node 24 : la chaîne ISO ou `Invalid Date`, les
+  propriétés propres ensuite, `[Date]` au-delà de la profondeur pour une
+  date qui en a, un constructeur `Object` montré comme un objet ordinaire,
+  `<ref *1>` ; `%s`, `%d` (la valeur de temps), `%i` et `%f` (NaN), `%j` et
+  `%o` d'une date sans propriétés propres. `JSON.stringify` passe par
+  `toJSON`.
+
+Fuseau horaire : l'heure locale dépend d'un réglage de l'exécution,
+`TimeZone`, une énumération qui n'a qu'une valeur, UTC, défaut de
+`Program::run`, de `evaluate` et des royaumes (`Realm::set_time_zone` pour
+la suite). En UTC, les méthodes locales égalent les méthodes UTC et
+`toString` finit par `GMT+0000 (Coordinated Universal Time)`, comme V8 lancé
+avec `TZ=UTC`. Le moteur n'a pas de base de données des fuseaux : aucun
+autre décalage n'est deviné, une étape ultérieure ajoutera des variantes.
+
+Horloge : `Date.now()` et `new Date()` lisent l'horloge du système ; dans un
+royaume, l'heure du système à son démarrage plus son horloge virtuelle,
+pour que dates et minuteries s'accordent : avancer le royaume de 50 ms
+avance `Date.now()` de 50 ms exactement, et une minuterie voit l'heure de
+son échéance.
+
+Lecture des chaînes (`Date.parse` et le constructeur) : le format ISO tel
+que le lit `ParseES5DateTime` de V8, extensions comprises (décalage
+`+hhmm`, millisecondes de longueur quelconque, dont V8 garde les trois
+premiers chiffres significatifs — `.0001234567891` donne 123 —, `24:00`,
+`t` et `z` minuscules, années de six chiffres signées, jours jusqu'à 31 quel
+que soit le mois) ; une chaîne que ce lecteur rejette après le `T` vaut NaN
+sans autre essai, comme dans V8. Puis les formes que produisent
+`toString`, `toUTCString` et `toDateString`, avec ce qu'en fait l'analyseur
+historique de V8 : années de 0 à 99 dans les années 2000 ou 1900, année
+négative illisible (NaN), décalage `GMT±hhmm` sans contrôle des minutes,
+nom du fuseau entre parenthèses ignoré. Une chaîne sans chiffre hors des
+parenthèses vaut NaN, puisque tout lecteur de V8 a besoin d'un nombre pour
+le jour.
+
+Refusé plutôt qu'approché :
+
+- toute autre chaîne : V8 la passe à un analyseur historique qui accepte
+  beaucoup, et pas toujours ce qu'on attend (`2020-6-15`, `2020-06-15 10:20`,
+  `2020/06/15`, `-000000-06-15` qui donne le 15 juin 2001) ; le refus vaut
+  mieux qu'une imitation partielle, ainsi que les champs des formes
+  ci-dessus que V8 traite de façon étrange (secondes à partir de 60, jour
+  hors de 1 à 31, parenthèses imbriquées) ;
+- les fuseaux autres que UTC, faute de base de données ;
+- `toLocaleString`, `toLocaleDateString` et `toLocaleTimeString`, qui
+  demandent une locale ;
+- changer le prototype d'une date (le défaut de conversion et l'affichage
+  en dépendent), une classe qui étend `Date` ;
+- `%s`, `%j`… d'une date qui a des propriétés propres, que Node inspecte à
+  une autre profondeur ou convertit par son propre `toString` ;
+- `Date.prototype[Symbol.toPrimitive]`, comme les autres symboles bien
+  connus des prototypes intégrés.
+
+Où vit une date : un objet interne (`Internal::Date`) dont le premier
+élément est la valeur de temps, un nombre ; aucun champ de plus dans
+`JsObject`, rien à voir pour la passe de cycles hors des propriétés
+propres. Le code est dans `src/builtins/date.rs` ; les fichiers partagés
+gagnent les entrées de `Date` (`builtins/mod.rs`, `heap.rs`), la préférence
+de chaîne (`convert.rs`), l'affichage (`console.rs`), l'horloge et le
+réglage du fuseau (`realm.rs`, `lib.rs`).
+
+Vérification :
+
+- 925 cas calculés par Node.js 24 lancé avec `TZ=UTC`
+  (`tests/data/gen-dates.js`), chacun dans un contexte neuf et par les
+  trois exécutants : chaque forme du constructeur, `Date.UTC` aux bornes de
+  `MakeDay`, chaque format et chaque getter de 32 valeurs de temps (époque,
+  29 février, années 0 à 99, années négatives, à cinq et six chiffres,
+  extrêmes), chaque setter sur une date valide et invalide avec des
+  arguments qui notent leur conversion et changent la date, débordements,
+  années bissextiles, 122 chaînes à lire et la relecture des quatre formats
+  de ces 32 dates, conversions, JSON, `console.log`, erreurs de V8. Node
+  nomme le fuseau dans la locale d'ICU, qui sous Windows est celle du
+  système (`temps universel coordonné`) et ne se change pas par
+  l'environnement : le générateur remplace ce nom par celui qu'ICU donne en
+  `en-US`, et aucun cas ne dépend de sa longueur ;
+- 300 programmes aléatoires dans les tests
+  (`tests/data/gen-date-programs.js`), 5 000 de plus hors du dépôt avec
+  `nav-js batch`, tous identiques à Node.js ; 20 000 chaînes obtenues en
+  mutant des chaînes lisibles, lues par `Date.parse` : 7 951 identiques,
+  12 049 refusées (l'analyseur historique), aucune différente ;
+- les refus ci-dessus, l'horloge hors royaume (par relations) et dans un
+  royaume des deux interprètes (50 ms exactement), la mémoire
+  (`tests/leaks.rs` : dates en cycle, conversions et `console.log` en
+  boucle, setters dont l'argument retient un cycle, exceptions, refus et
+  limite de pas après des cycles : aucun objet vivant).
+
+Mesures release, médiane de 7 exécutions, trois tours alternés avec le
+binaire d'avant (`b3bb8ad`) : l'interprète typé et le code natif ne bougent
+pas (`fib` 42,3–42,7 contre 41,4–42,1 ms, 450 µs des deux côtés ;
+`numeric-loop` 65,5–66,9 contre 65,3–67,0 ms ; `collatz` 58,8–59,0 contre
+58,1–58,3 ms). L'interprète de référence, lui, est plus lent de façon
+reproductible sur les charges numériques, qui n'exécutent aucune date :
+`fib` 51,5–51,7 contre 53,6–54,7 ms (environ 5 %), `numeric-loop`
+84,1–86,1 contre 89,7–92,3 ms (environ 6 %), `collatz` 64,6–65,8 contre
+68,0–70,2 ms ; les autres charges restent dans le bruit de ce tour. Les
+accélérations plus fortes du tableau (`fib` 114× → 121×) viennent de cette
+référence plus lente, pas d'un gain. La cause n'est pas isolée : ni le
+chemin de conversion (gardé hors ligne, `through_script`), ni `math.rs` et
+`number.rs`, ni la porte de `heap.rs`, ni `#[inline(never)]` sur
+`date::call` et `date::construct`, ni le passage de `Builtin` à plus de
+256 variantes (46 variantes factices seules : pas d'écart), ni les seules
+variantes de `Internal` et de `Global`, ni une seule unité de génération de
+code, ni l'alignement forcé de toutes les fonctions et de tous les blocs ne
+font disparaître l'écart, qui n'apparaît qu'avec le module complet ;
+c'est vraisemblablement la façon dont le compilateur construit la boucle
+de l'interprète de référence, comme pour l'écart de même taille sur `fib`
+noté après M6p.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -2453,6 +2604,7 @@ dans les trois exécutions, et les refus du lien aux paramètres.
 | 2026-12-14 | `405e36d` | M6v (6f) | Scripts dans le moteur et le visualiseur, sur option | tests du moteur avec `scripts` ; bancs de `nav-js` inchangés |
 | 2026-12-14 | `646eff0` | M6w (6g) | Objet global, `window`, noms cherchés à l'exécution | 113 suites identiques à Node.js ; YouTube : 42 → 16 scripts en échec |
 | 2026-12-14 | — | M6x | `arguments`, `Object.defineProperties`, noms Unicode | 37 cas identiques à Node.js |
+| 2026-12-14 | `f40d9ef`, `585ef75` | M6y | `Date` en UTC : constructeur, `parse`, `UTC`, accesseurs, formats, horloge des royaumes (travail d'un agent) | 925 cas et 5 300 programmes aléatoires identiques à Node.js ; 20 000 chaînes mutées sans différence  ; interprète typé et code natif inchangés, interprète de référence 5 à 6 % plus lent sur `fib`, `numeric-loop` et `collatz`, cause non isolée |
 
 ## 8. Questions ouvertes
 
