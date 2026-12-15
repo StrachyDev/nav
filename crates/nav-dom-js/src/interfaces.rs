@@ -261,6 +261,16 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Constructor(1),
     },
+    // From tests/data/gen-post-message.js, checked by
+    // tests/data/post-message.tsv.
+    Chromium {
+        name: "MessageEvent",
+        parent: "Event",
+        members: "data origin lastEventId source ports userActivation initMessageEvent",
+        constants: &[],
+        statics: "",
+        interface: Interface::Constructor(1),
+    },
     // From tests/data/gen-blob.js, checked by tests/data/blob.tsv.
     Chromium {
         name: "Blob",

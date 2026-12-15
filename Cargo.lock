@@ -1413,6 +1413,7 @@ dependencies = [
  "nav-dom",
  "nav-html",
  "nav-js",
+ "url",
 ]
 
 [[package]]

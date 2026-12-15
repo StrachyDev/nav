@@ -4182,6 +4182,104 @@ dans une minuterie ; 9 refus ; 3 000 blobs libérés ; les conversions, sous
 Windows, dans les deux interprètes. `nav-js` : une tâche mise en file pour
 la fin de la tâche courante passe après les tâches que celle-ci pose.
 
+### M6ao — `window.postMessage` vers la même fenêtre (étape 6, reprise pour YouTube)
+
+Deux scripts de YouTube s'arrêtaient sur `postMessage` de `Window` : SPF
+(`spf.js`) vérifie que `postMessage("", "*")` est asynchrone, puis
+s'envoie `"spf:" + n` pour remettre du travail à plus tard, plus vite
+qu'avec `setTimeout`. Relevé dans Chromium 156, sur une page vide servie
+en HTTP depuis `http://localhost:8765`, chaque cas dans un cadre `srcdoc`
+(qui a l'origine de la page qui le contient).
+
+**Ce que fait Chromium.**
+
+- `postMessage(message, targetOrigin, transfer)` ou `postMessage(message,
+  options)` (de longueur 1 ; sans argument, `1 argument required, but only
+  0 present.`). Un second argument objet (fonction, tableau compris),
+  `undefined` ou `null` est le dictionnaire d'options, lu dans l'ordre
+  `transfer` (hérité de `StructuredSerializeOptions`), puis
+  `includeUserActivation`, puis `targetOrigin` (`"/"` par défaut, et pour
+  un appel à un argument) ; sinon c'est `targetOrigin`, converti en chaîne
+  (un symbole lève `Cannot convert a Symbol value to a string`), et le
+  troisième argument `transfer`. `transfer` est une `sequence<object>` :
+  `5` ou `'ab'` lèvent `The provided value cannot be converted to a
+  sequence.`, `{}` `The object must have a callable @@iterator property.`,
+  `[5]` ou `[null]` `Failed to convert value to 'object'.` (préfixe `Failed
+  to execute 'postMessage' on 'Window': `, et pour les options `Failed to
+  read the 'transfer' property from 'StructuredSerializeOptions': `).
+- La cible : `*`, `/` (l'origine de la page), ou une URL dont l'origine
+  est comparée à celle de la page (`HTTP://LOCALHOST:8765`,
+  `http://localhost:8765/a/b?c#d` conviennent) ; une autre origine (autre
+  hôte, schéma, port, `127.0.0.1` pour `localhost`) fait **abandonner le
+  message sans erreur** ; ce qui n'est pas une URL (`bad`, `5`, `''`,
+  `http://localhost:8765:80`, `data:…`) lève une `SyntaxError`
+  (`DOMException`).
+- Le message est copié par le clonage structuré au moment de l'appel ; une
+  fonction, un symbole, un nœud lèvent une `DataCloneError`.
+- La livraison est une tâche mise en file par l'appel, à son rang parmi
+  les minuteries (un `setTimeout(f, 0)` posé avant passe avant, un posé
+  après passe après), un message par tâche, y compris pour un message
+  envoyé depuis un écouteur ou une minuterie.
+- L'événement est un `MessageEvent` sûr (`isTrusted` vrai), `message`, ni
+  remontant ni annulable, envoyé à la fenêtre (`eventPhase` 2, le document
+  n'est pas sur le chemin) : `data` la copie, `origin` l'origine de
+  l'émetteur (`http://localhost:8765`), `lastEventId` vide, `source` la
+  fenêtre, `ports` un tableau gelé vide (le même à chaque lecture),
+  `userActivation` `null`. Le gestionnaire `onmessage` prend son rang parmi
+  les écouteurs ; les microtâches passent entre deux écouteurs ; une
+  exception est signalée et l'écouteur suivant s'exécute.
+- **À la fenêtre, sa cible, Chromium appelle les écouteurs dans l'ordre où
+  ils ont été ajoutés, de capture ou non**, en une seule passe, alors qu'à
+  un nœud cible il appelle ceux de capture d'abord ; relevé aussi pour un
+  `Event` envoyé par un script à la fenêtre.
+
+**Ce que Nav fournit.** `postMessage` sur la fenêtre, avec ces surcharges,
+ces conversions, ces messages et cet ordre de lecture ; l'interface
+`MessageEvent` et ses membres ; la livraison par une tâche de `nav-js`
+(`HostContext::queue_task`, M6al) à l'instant de l'appel, hors de toute
+minuterie (les minuteries posées par un écouteur commencent un nouvel
+emboîtement, sans le délai minimal de 4 ms des minuteries trop
+emboîtées). La page connaît son origine par l'URL que l'embarqueur lui
+donne (`Response::url`, M6al), analysée, comme les cibles, par la crate
+`url` (celle de `nav-net`, désormais aussi dépendance de `nav-dom-js`).
+L'enveloppe de l'événement tient sa donnée, son origine et ses `ports`
+(M6ak).
+
+**Ce qui change ailleurs.** Un événement dont la cible est la fenêtre
+appelle désormais ses écouteurs en une seule passe, dans l'ordre d'ajout,
+comme Chromium : `load` et `resize` (que l'embarqueur envoie) et les
+événements envoyés à la fenêtre par un script appelaient jusqu'ici ceux de
+capture d'abord, un écart que les tables n'avaient pas relevé.
+
+**Refusé.** Le clonage structuré des objets (tableaux, objets ordinaires,
+dates, cartes… : leurs accesseurs seraient appelés, leur ordre de clés
+copié), et ce qui lèverait une `DataCloneError` (fonctions, symboles,
+nœuds, blobs compris : Chromium les copie, Nav ne le fait pas encore) ;
+seules les valeurs primitives (`undefined`, `null`, booléens, nombres,
+`-0` et `NaN` compris, chaînes) sont envoyées. Les cibles qui lèvent une
+`SyntaxError`, celles dont l'origine est opaque (`file://`), celles qui ne
+sont pas en ASCII (dont l'analyse n'est pas comparée à celle de Chromium).
+Un `transfer` non vide (ports, tampons) et, dans les options, un `transfer`
+qui contient autre chose qu'un objet (message non relevé) ;
+`includeUserActivation` vrai (Nav n'a pas d'activation par l'utilisateur) ;
+`postMessage` sans URL de l'embarqueur ou avec une origine opaque (un
+fichier ouvert par `nav-cli`) ; le constructeur de `MessageEvent`,
+`document.createEvent('MessageEvent')` et `initMessageEvent`.
+
+Vérification : 12 cas calculés par Chromium dans
+`tests/data/post-message.tsv` (`tests/data/gen-post-message.js` :
+l'interface et la liste triée des noms propres de son prototype, les
+descripteurs, l'événement livré, 13 valeurs, 21 cibles et options, 9
+erreurs et l'ordre de lecture des options, l'ordre des messages parmi les
+minuteries et les microtâches, un message envoyé depuis un écouteur, une
+exception d'écouteur, l'ordre des écouteurs à la fenêtre,
+`stopImmediatePropagation`, l'événement après sa livraison, les receveurs
+et les écritures en mode strict), dans une page à
+`http://localhost:8765/oracle/blank.html` ; 21 refus, et un refus dans la
+tâche d'un message ; 3 000 messages envoyés de proche en proche, des
+messages abandonnés et un message encore en file libérés avec la page,
+dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -4259,6 +4357,7 @@ la fin de la tâche courante passe après les tâches que celle-ci pose.
 | 2026-12-15 | — | M6al | `navigator.userAgentData` dans un contexte sûr : `NavigatorUAData`, `brands` (tableau gelé), `mobile`, `platform` sous Windows, `toJSON`, `getHighEntropyValues` (`uaFullVersion`, `fullVersionList`, `bitness`, `wow64`, `model`) résolu par une tâche ; `isSecureContext` ; URL du document donnée à la page (`Response::url`), `userAgentData` retiré hors contexte sûr ; marque de l'embarqueur (`Brand`, `BRAND` et `VERSION` de `nav-net`) ; `nav-js` : objets, tableaux, promesses, itération, tâches de l'hôte, méthodes qui rendent une promesse, tableaux gelés dont toute modification est refusée ; `platformVersion`, `formFactors`, `architecture` refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : 10 scripts en échec (11 avant), plus aucun sur `userAgentData` |
 | 2026-12-15 | — | M6am | `IntersectionObserver` et `IntersectionObserverEntry` : interfaces, constructeur et ses contrôles, marges (sous-ensemble lu par Nav), seuils en simple précision, `thresholds` gelé, `root`, `delay`, `trackVisibility`, `unobserve`, `disconnect`, `takeRecords` ; `observe` d'un élément refusé (mise en page) | 12 cas identiques à Chromium, 36 refus ; YouTube : 9 scripts en échec (10 avant), plus aucun sur `IntersectionObserverEntry` |
 | 2026-12-15 | — | M6an | `Blob` de chaînes et de blobs : constructeur, `endings`, `type`, `size`, `slice` (`[Clamp]`), `text()` (UTF-8, réglé à la fin de la tâche courante, `HostContext::queue_task_later` de `nav-js`) ; tampons et vues typées, `arrayBuffer`, `bytes`, `stream`, `textStream` refusés | 12 cas identiques à Chromium, 9 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `Blob` (celui-ci s'arrête désormais sur le global `ArrayBuffer`) |
+| 2026-12-15 | — | M6ao | `window.postMessage` vers la même fenêtre : surcharges, options, cibles comparées à l'origine de la page (crate `url`), messages primitifs, `MessageEvent` livré par une tâche ; écouteurs d'un événement ciblant la fenêtre appelés dans l'ordre d'ajout ; clonage des objets, `transfer`, cibles invalides ou opaques refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `postMessage` (les deux s'arrêtent désormais sur `style` d'`HTMLElement`) |
 
 ## 8. Questions ouvertes
 

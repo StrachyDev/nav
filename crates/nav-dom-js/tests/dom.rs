@@ -1883,3 +1883,118 @@ fn blobs_do_not_pile_up() {
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }
 }
+
+/// Gives `page` the URL of the page the table was made in, whose origin
+/// its messages carry.
+fn at_the_oracles_url(page: &mut Page) {
+    page.set_response(Response {
+        url: Some("http://localhost:8765/oracle/blank.html".to_owned()),
+        security_policies: Vec::new(),
+    })
+    .expect("gives the response");
+}
+
+/// `postMessage` to the same window, the `MessageEvent` it delivers, its
+/// target origins and options, and its order among timers;
+/// `tests/data/gen-post-message.js` generates the table.
+#[test]
+fn messages_are_posted_as_in_a_browser() {
+    let _turn = turn();
+    check_table_with(
+        include_str!("data/post-message.tsv"),
+        12,
+        at_the_oracles_url,
+    );
+}
+
+/// What the structured clone would copy with getters or reject with a
+/// `DOMException`, the target origins that throw one or are opaque,
+/// transfers and user activation, and a page that does not know its
+/// origin, are refused.
+#[test]
+fn what_messages_cannot_carry_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let known: Setup = at_the_oracles_url;
+    let bare: Setup = |_| {};
+    let file: Setup = |page| {
+        page.set_response(Response {
+            url: Some("file:///C:/page.html".to_owned()),
+            security_policies: Vec::new(),
+        })
+        .expect("gives the response");
+    };
+    expect_refusals(
+        html,
+        &[
+            (known, "postMessage({a: 1}, '*')"),
+            (known, "postMessage([1], '*')"),
+            (known, "postMessage(() => 0, '*')"),
+            (known, "postMessage(Symbol('s'), '*')"),
+            (known, "postMessage(document.body, '*')"),
+            (known, "postMessage(new Blob(['x']), '*')"),
+            (known, "postMessage('x', 'bad')"),
+            (known, "postMessage('x', '')"),
+            (known, "postMessage('x', 5)"),
+            (known, "postMessage('x', 'http://localhost:8765:80')"),
+            (known, "postMessage('x', 'data:text/plain,a')"),
+            (known, "postMessage('x', 'file://')"),
+            (known, "postMessage('x', 'http://é.example')"),
+            (known, "postMessage('x', '*', [{}])"),
+            (known, "postMessage('x', {transfer: [{}]})"),
+            (known, "postMessage('x', {transfer: [5]})"),
+            (known, "postMessage('x', {includeUserActivation: true})"),
+            (known, "new MessageEvent('message')"),
+            (known, "document.createEvent('MessageEvent')"),
+            (bare, "postMessage('x', '*')"),
+            (file, "postMessage('x', '*')"),
+        ],
+    );
+    // A refusal inside the task of a message comes with that task.
+    let mut page = Page::new(html, Limits::default(), false).expect("a page");
+    at_the_oracles_url(&mut page);
+    page.run_script(
+        "addEventListener('message', (e) => e.initMessageEvent('x')); postMessage('x', '*')",
+    )
+    .0
+    .expect("posts");
+    let tasks = page.advance(0.0);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        tasks[0].0.as_ref().expect_err("refused").kind(),
+        ErrorKind::Unsupported
+    );
+    page.close().expect("the page closes");
+}
+
+/// Messages and their events go with the page, and a message's data with
+/// its event.
+#[test]
+fn messages_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let limits = Limits {
+        max_objects: 9_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        at_the_oracles_url(&mut page);
+        let (result, _) = page.run_script(
+            "var n = 0; addEventListener('message', (e) => { n += e.data.length; e.self = e; e.ports.slice().e = e; if (n < 3000) postMessage('x', '*'); }); postMessage('x', '*'); for (let i = 0; i < 100; i++) postMessage('never read', 'http://other.example');",
+        );
+        result.expect("posts");
+        page.advance(0.0);
+        let (result, _) = page.run_script("n");
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "3000",
+            "reference: {reference}"
+        );
+        page.run_script("postMessage('left in the queue', '*')")
+            .0
+            .expect("posts");
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}

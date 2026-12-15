@@ -20,6 +20,7 @@ use nav_js::{
 use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
 mod blob;
+mod message;
 mod observer;
 mod trusted;
 mod ua_data;
@@ -56,9 +57,10 @@ const CUSTOM_EVENT: u32 = 26;
 const NAVIGATOR_UA_DATA: u32 = 27;
 const INTERSECTION_OBSERVER: u32 = 28;
 const BLOB: u32 = 30;
+const MESSAGE_EVENT: u32 = 31;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 31;
+const FIRST_GENERATED: u32 = 32;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -92,7 +94,7 @@ thread_local! {
             "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
             "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
             "CustomEvent", "NavigatorUAData", "IntersectionObserver", "IntersectionObserverEntry",
-            "Blob",
+            "Blob", "MessageEvent",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -270,7 +272,6 @@ const WINDOW_UNPROVIDED: &[&str] = &[
     "confirm",
     "prompt",
     "print",
-    "postMessage",
     "fetch",
     "crypto",
     "indexedDB",
@@ -1456,15 +1457,21 @@ impl Dom {
             state.dispatching = true;
             state.bubbles
         };
-        for &node in path.iter().rev() {
-            let phase = if node == target { AT_TARGET } else { CAPTURING };
-            self.invoke_listeners(cx, node, event, handle, phase, true)?;
-        }
-        for &node in &path {
-            if node == target {
-                self.invoke_listeners(cx, node, event, handle, AT_TARGET, false)?;
-            } else if bubbles {
-                self.invoke_listeners(cx, node, event, handle, BUBBLING, false)?;
+        if target == Target::Window {
+            // At the window, its target, Chromium runs the listeners in
+            // the order they came, capturing or not, in one pass.
+            self.invoke_listeners(cx, target, event, handle, AT_TARGET, None)?;
+        } else {
+            for &node in path.iter().rev() {
+                let phase = if node == target { AT_TARGET } else { CAPTURING };
+                self.invoke_listeners(cx, node, event, handle, phase, Some(true))?;
+            }
+            for &node in &path {
+                if node == target {
+                    self.invoke_listeners(cx, node, event, handle, AT_TARGET, Some(false))?;
+                } else if bubbles {
+                    self.invoke_listeners(cx, node, event, handle, BUBBLING, Some(false))?;
+                }
             }
         }
         let mut events = self.events.borrow_mut();
@@ -1521,8 +1528,8 @@ impl Dom {
     }
 
     /// Runs the listeners of `node` for one pass of a dispatch: those of
-    /// the `capture` kind, in the order they were added, as they were when
-    /// the pass began.
+    /// the `capture` kind, or all when `None`, in the order they were
+    /// added, as they were when the pass began.
     fn invoke_listeners(
         &self,
         cx: &mut HostContext<'_>,
@@ -1530,7 +1537,7 @@ impl Dom {
         event: u64,
         handle: Handle,
         phase: u8,
-        capture: bool,
+        capture: Option<bool>,
     ) -> Result<(), Error> {
         let kind = {
             let mut events = self.events.borrow_mut();
@@ -1556,7 +1563,10 @@ impl Dom {
             target_value(&document, Some(node))
         };
         for listener in listeners {
-            if listener.removed.get() || listener.capture != capture || listener.kind != kind {
+            if listener.removed.get()
+                || capture.is_some_and(|capture| listener.capture != capture)
+                || listener.kind != kind
+            {
                 continue;
             }
             if listener.once {
@@ -2261,7 +2271,7 @@ fn node_argument(
 fn is_event_class(class: u32) -> bool {
     matches!(
         class,
-        EVENT | UI_EVENT | MOUSE_EVENT | POINTER_EVENT | CUSTOM_EVENT
+        EVENT | UI_EVENT | MOUSE_EVENT | POINTER_EVENT | CUSTOM_EVENT | MESSAGE_EVENT
     )
 }
 
@@ -2591,7 +2601,7 @@ impl Host for Dom {
                 let mut window = class(
                     "Window",
                     Some(WINDOW_PROPERTIES),
-                    vec![],
+                    vec![("postMessage", 1)],
                     with_handlers(
                         vec![
                             ("document", false),
@@ -2682,6 +2692,7 @@ impl Host for Dom {
         classes.push(ua_data::ua_data_class());
         classes.extend(observer::classes());
         classes.push(blob::blob_class());
+        classes.push(message::message_event_class());
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2774,6 +2785,9 @@ impl Host for Dom {
         if member.class == CUSTOM_EVENT {
             return self.custom_event_member(cx, member, this.id, &args);
         }
+        if member.class == MESSAGE_EVENT {
+            return self.message_event_member(cx, member);
+        }
         if member.class == PERFORMANCE_TIMING {
             return self.timing_member(cx, member.name);
         }
@@ -2815,6 +2829,7 @@ impl Host for Dom {
                     self.listener_member(cx, member, Target::Window, &args)
                 }
                 ("dispatchEvent", Access::Call) => self.dispatch_member(cx, Target::Window, &args),
+                ("postMessage", Access::Call) => self.post_message(cx, &args),
                 ("document", Access::Get) => {
                     let document = self.document.borrow();
                     Ok(wrap(&document, Some(document.root())))
