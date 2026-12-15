@@ -3511,6 +3511,67 @@ fait, 24 listes d'arguments, l'ordre des conversions et leurs erreurs,
 l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
 événements et l'ôtement, permis, dans les deux interprètes.
 
+### M6ai — chaînes UTF-16 et demi-paires (étape 4, reprise pour YouTube)
+
+Une chaîne JavaScript est une suite d'unités UTF-16 et peut tenir une
+demi-paire seule : une unité de `\uD800`–`\uDFFF` sans sa moitié. Le
+moteur range ses chaînes en UTF-8 (`JsValue::String(Arc<str>)`), qui ne
+peut pas en tenir ; le lexeur refusait donc tout littéral qui en a une.
+Cela arrêtait YouTube : la détection du sens d'écriture de la bibliothèque
+Closure bâtit ses expressions régulières à partir de littéraux comme
+`"Ⰰ-\ud801\ud804-\ud839\ud83c-\udbff"`
+(`RegExp("[" + plages + "]")`), puis les essaie sur du texte, sans `u`,
+donc unité par unité : une classe aux plages de demi-paires reconnaît
+séparément chaque moitié d'un caractère astral.
+
+**Représentation choisie : deux formes, une seule par chaîne.**
+
+- Une chaîne bien formée, c'est-à-dire sans demi-paire seule (presque
+  toutes), reste `JsValue::String(Arc<str>)`, inchangée : mêmes octets,
+  mêmes chemins courts.
+- Une chaîne mal formée prend une forme à part,
+  `JsValue::IllFormed(Arc<[u16]>)` : ses unités UTF-16, dont au moins une
+  demi-paire seule. La forme est canonique : toute chaîne faite d'unités
+  passe par `value::from_units`, qui rend la forme UTF-8 dès que les unités
+  sont bien formées. Deux chaînes égales ont donc la même forme : `===`, les
+  clés de `Map` et le cache des expressions régulières comparent une forme
+  à elle-même, et deux formes différentes ne sont jamais égales.
+- Les deux formes sont du type `string` (`Kind::String`) pour l'inférence ;
+  seuls les endroits qui lisent le contenu les distinguent.
+
+Pourquoi pas un seul type de chaîne (WTF-8 ou UTF-16 partout) : il faudrait
+changer le type de toutes les chaînes du moteur, que quelque 200 endroits
+lisent comme `&str`, et chaque opération sur une chaîne ordinaire paierait
+une vérification ou une conversion. Avec une forme à part, les chaînes
+ordinaires ne paient rien : la variante ne grossit pas `JsValue` (sa charge
+est un pointeur large, comme `Arc<str>`, ce qu'une assertion vérifie à la
+compilation) et les chemins de deux chaînes UTF-8 (`+`, `===`,
+comparaisons, propriétés) sont ceux d'avant ; les `match` gagnent un bras.
+Surtout, ce qui ne connaît pas la nouvelle forme la refuse au lieu de se
+tromper : `value::to_js_string`, par où passent toutes les fonctions
+intégrées qui veulent un `&str`, rend `Unsupported` pour une chaîne mal
+formée ; seules les opérations revues une à une lisent les unités.
+
+Pourquoi UTF-16 plutôt que WTF-8 pour la forme rare : la longueur et
+l'indexation sont en temps constant, et le moteur d'expressions régulières
+(M6o) cherche déjà dans des unités UTF-16 : une chaîne mal formée s'y
+cherche sans conversion.
+
+La concaténation de deux chaînes UTF-8 reste UTF-8, sans rien vérifier.
+Une demi-paire ne peut se refermer qu'entre deux chaînes mal formées (une
+chaîne bien formée ne finit pas par une moitié haute seule et ne commence
+pas par une moitié basse seule) : `"\ud83d" + "\ude00"` rend la forme UTF-8
+de `"😀"`, égale à `"😀"` comme dans V8.
+
+Les constantes du programme sont des `Value` : l'énumération publique gagne
+une variante, `Value::IllFormedString(Arc<[u16]>)`, qui s'affiche comme
+`JSON.stringify` l'écrit (`"\ud801"`). L'interface de l'hôte (`HostValue`)
+ne change pas : une chaîne mal formée qui irait vers l'hôte est refusée.
+La sortie de `console.log` suit ce que Node.js écrit sur sa sortie standard
+en UTF-8 : une demi-paire seule y devient U+FFFD ; l'inspection d'une
+chaîne dans un tableau ou un objet l'échappe comme `util.inspect`
+(`[ '\ud801' ]`).
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
