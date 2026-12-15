@@ -4472,6 +4472,156 @@ tâche d'un message ; 3 000 messages envoyés de proche en proche, des
 messages abandonnés et un message encore en file libérés avec la page,
 dans les deux interprètes.
 
+### M6ap — mesure sur un corpus de sites
+
+Depuis M6w, le travail suivait les scripts de YouTube, un site à la fois.
+Pour choisir le suivant sur des chiffres, `nav-corpus` (un binaire de
+`nav-cli`, avec la fonctionnalité `scripts`) charge les pages d'accueil
+d'une liste fixe de 110 sites (`corpus/sites.txt` : 72 mondiaux, 38
+français) et dit ce qu'il advient de chaque script. `corpus/README.md`
+donne la commande et le détail de la méthode ; le résumé daté de chaque
+relevé va dans `corpus/results/`.
+
+**Ce que le moteur garde.** `Page::script_records` donne, pour chaque
+élément `<script>` HTML dans l'ordre de l'arbre (blocs de données et
+scripts sautés compris), son `src`, sa taille et son issue : exécuté
+jusqu'au bout, en échec avec l'erreur de `nav-js` (`Unsupported`,
+`Uncaught`, `Syntax`, `Limit`, `Internal`), ou non exécuté et pourquoi ;
+puis `DOMContentLoaded`, `load`, les minuteries et les étapes de mise en
+place qui ont échoué, et les exceptions que les écouteurs et les
+minuteries ont levées et que le moteur a signalées. Un `ScriptObserver`
+donné à `PageLoader::with_script_observer` entend les mêmes
+enregistrements pendant l'exécution, le début de chaque tâche d'abord :
+un chargement qui ne finit pas nomme encore le script qui tournait.
+`Source` garde le statut de la réponse du document. `nav --script-report
+<fichier>` écrit ces enregistrements, une ligne à tabulations chacun
+(format en tête de `crates/nav-cli/src/report.rs`), puis l'URL finale, le
+statut, la taille et le titre de la page ; la sortie habituelle de `nav`
+ne change pas, et l'option est refusée sans la fonctionnalité `scripts`.
+
+**La méthode.** Un processus `nav` par site, six à la fois par défaut,
+chacun arrêté après 150 s : une boucle sans fin, une panique ou un
+débordement de pile ne touchent que leur site. Aucun nouvel essai, aucun
+cookie gardé, aucune connexion, aucun formulaire. `nav-corpus` additionne
+ensuite les rapports : totaux en nombre et en octets, causes de refus
+classées par les sites qu'elles bloquent, exceptions non rattrapées (et
+pour chacune, si elle est le premier échec de sa page : les autres peuvent
+n'être que la suite d'un refus), ce qui n'a pas été exécuté, et les sites
+qui n'ont peut-être pas servi leur vraie page. Les messages de Nav gardent
+leur cause entre accents graves, les URL deviennent `[url]`, les noms et
+les chaînes des exceptions `…`. `nav-corpus summarize` réécrit le résumé
+depuis les rapports, sans rien recharger.
+
+**Ce qui est un script.** Chaque élément `<script>` HTML du document tel
+que servi. Comptés : les scripts classiques, en ligne ou par `src`, et
+les modules, que Chrome exécute (Nav ne les exécute pas encore : ils
+comptent comme non exécutés). Hors compte : les scripts `nomodule` et les
+blocs de données (`application/ld+json`, `importmap`,
+`speculationrules`…), que Chrome n'exécute pas non plus. Un `src` qui
+répond par une erreur HTTP compte, mais ne bloque rien : Chrome ne
+l'exécute pas davantage.
+
+**Vraies pages.** Un site qui répond par un mur exécute les scripts du
+mur, pas les siens. Au relevé du 15 décembre, 23 sites répondent 401 ou
+403, la plupart par une page de défi de quelques centaines d'octets ou un
+« Just a moment... », et les causes de leurs scripts montaient dans le
+classement sans bloquer de vraies pages : `referrer` de `Document`
+bloquait 13 sites, dont deux vraies pages ; `nonce` d'`HTMLElement` 5,
+dont aucune. Le résumé compte donc d'abord sur les vraies pages : rapport
+complet, statut 2xx, titre sans indice de défi, de consentement ou
+d'erreur (les mots de `summary.rs`), HTML d'au moins 2 Ko. Une redirection
+vers un autre hôte n'exclut pas : `zoom.us` vers `zoom.com`, `notion.so`
+vers `notion.com`, `yahoo.com` vers `fr.yahoo.com` servent la page du
+site. Un site arrêté au temps limite ou par un arrêt de `nav` n'a pas de
+page connue : il ne compte qu'avec tous les sites, dont les tableaux
+suivent. Pour chaque vraie page, le résumé donne aussi le premier échec,
+dans l'ordre d'exécution, qui arrête ce que Chrome exécuterait ; regroupés
+par cause, ils disent ce qui débloque le plus de pages au pas suivant.
+L'heuristique garde quelques murs servis en 2xx sous un titre ordinaire :
+`booking.com` (202, sans titre), `amazon.com` et `aliexpress.com` (2 Ko,
+sans titre), `canva.com` (« Unsupported client ») ; la colonne « Vraie
+page » du détail par site les montre.
+
+**Limites.**
+
+- Nav envoie son propre User-Agent (`Mozilla/5.0 (compatible; Nav/…)`) :
+  les serveurs lui servent d'autres pages qu'à Chrome, et les murs
+  anti-robots, les pages d'erreur et les pages minuscules en écartent
+  environ un quart (27 sites sur 110 hors des vraies pages le
+  15 décembre).
+- La page d'accueil seule, sans cookie, depuis une adresse française : ni
+  les pages intérieures, ni les sessions connectées.
+- Aucune interaction : seules les minuteries dues à 0 ms s'exécutent ; les
+  suivantes, les réponses du réseau (`fetch`, `XMLHttpRequest`) et les
+  événements de l'utilisateur ne sont pas mesurés.
+- Seuls les scripts du HTML servi sont comptés : ceux qu'un script ajoute
+  ne sont ni exécutés ni comptés, alors que Chrome les exécuterait.
+- Tous les scripts s'exécutent après l'analyse, dans l'ordre du document
+  (M6v) : une exception peut venir de cet ordre plutôt que du moteur.
+- « Exécuté jusqu'au bout » ne veut pas dire « comme dans Chrome » : le
+  relevé ne compare pas les résultats.
+- Les sites changent chaque jour : deux relevés se comparent mieux par
+  causes que site à site.
+
+**Premiers chiffres** (15 décembre 2026, js-compiler-0.2, commit
+`990dfb2`, 3 chargements à la fois, 77 s ;
+`corpus/results/2026-12-15.md`). 109 sites mesurés, aucun temps limite,
+aucun arrêt de `nav` ; `boulanger.com` n'a pas répondu à temps. 83 vraies
+pages (75,5 %). Sur elles, 2 497 scripts comptés : 49,8 % exécutés
+jusqu'au bout (19,0 % des octets), 39,3 % refusés (73,1 % des octets),
+4,4 % arrêtés par une exception non rattrapée, 4,8 % de modules non
+exécutés, 15 erreurs de syntaxe sur 10 sites (5,4 % des octets). Une
+seule vraie page va au bout de tous ses scripts, `reddit.com` (un script,
+et son `DOMContentLoaded` est refusé). Causes de refus en tête, par sites
+bloqués : trous dans les littéraux de tableau (27), fonctions déclarées
+dans un bloc (22), `document.cookie` (19), tête de `for` qui lit sa
+propre variable (18), fonctions génératrices (18), `currentScript` (17
+sites, mais 253 scripts, la première par scripts). Premier blocage :
+`currentScript` sur 8 pages, `document.cookie` et les fonctions dans un
+bloc sur 5, les modules et `localStorage` sur 4. Aucune exception non
+rattrapée n'est le premier échec de sa page : toutes suivent un refus.
+
+**Trois bogues de l'analyseur.** Sous l'exactitude stricte, une erreur de
+syntaxe que Chrome ne lève pas est un bogue de Nav. Les 15 erreurs du
+relevé en montrent trois, reproduits sur des pages locales et comparés à
+Node.js. Aucune n'est le premier échec de sa page, mais chacune arrêtera
+son script quand les refus d'avant seront levés.
+
+- `in` dans la tête d'un `for` : l'interdiction de `in` dans
+  l'initialisation d'un `for` classique (sans elle, `for (x = a in b; …)`
+  se lirait comme un `for…in`) n'est pas levée là où la grammaire la
+  lève : entre parenthèses, dans un littéral de tableau ou d'objet, dans
+  le corps d'une fonction, d'une fonction fléchée à accolades ou d'une
+  classe. `for (var i = ("a" in o) ? 1 : 0; …)` donne « expected `)`,
+  found `in` », `for (var f = function () { return "a" in o; }; …)`
+  « expected `;`, found `in` ». C'est 12 des 15 erreurs, sur 9 sites
+  (Instagram, Apple, Bloomberg, Slack, Vimeo, Imgur, OpenAI, l'OMS,
+  Dailymotion), dont un script de 4,4 Mo d'Instagram et un de 2 Mo
+  d'Imgur. La forme de l'annexe B `for (var x = 0 in o)`, acceptée hors du
+  mode strict, est refusée aussi (« Invalid left-hand side in
+  for-loop »).
+- Redéclarations légales rejetées : `function M(){} var M;`,
+  `var M; function M(){}`, deux `function M` dans un même corps, un
+  paramètre et une fonction de même nom, `for (var M in …)` puis
+  `function M(){}` donnent « `M` is already declared » ;
+  `try {} catch (M) { var M; }` (annexe B) est rejeté par un autre
+  message, « Identifier 'M' has already been declared ». Deux scripts de
+  DuckDuckGo s'arrêtent sur « `M` is already declared » ; la construction
+  exacte n'est pas relevée.
+- Commentaires à la HTML : `<!--`, et `-->` en début de ligne (annexe B),
+  que Chrome accepte dans un script classique, donnent « unexpected `<` ».
+  C'est sans doute l'erreur d'un script en ligne de Dailymotion, en 2:5.
+
+Vérification : tests de `nav-engine` (les enregistrements de chaque
+script d'une page et le statut de sa réponse), de `nav-cli` (le rapport
+écrit par `--script-report`, l'option refusée sans `scripts`, un relevé
+de deux pages locales et son résumé réécrit à l'identique par
+`summarize`), et de `nav-corpus` (lecture des rapports et des relevés,
+regroupement des messages, classement des causes, premiers échecs,
+partage entre vraies pages et murs). Les tableaux de tous les sites du
+résumé réécrit sont identiques à ceux du premier, la colonne « Vraie
+page » en plus.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -4552,6 +4702,7 @@ dans les deux interprètes.
 | 2026-12-15 | — | M6an | `Blob` de chaînes et de blobs : constructeur, `endings`, `type`, `size`, `slice` (`[Clamp]`), `text()` (UTF-8, réglé à la fin de la tâche courante, `HostContext::queue_task_later` de `nav-js`) ; tampons et vues typées, `arrayBuffer`, `bytes`, `stream`, `textStream` refusés | 12 cas identiques à Chromium, 9 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `Blob` (celui-ci s'arrête désormais sur le global `ArrayBuffer`) |
 | 2026-12-15 | — | M6ao | `window.postMessage` vers la même fenêtre : surcharges, options, cibles comparées à l'origine de la page (crate `url`), messages primitifs, `MessageEvent` livré par une tâche ; écouteurs d'un événement ciblant la fenêtre appelés dans l'ordre d'ajout ; clonage des objets, `transfer`, cibles invalides ou opaques refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `postMessage` (les deux s'arrêtent désormais sur `style` d'`HTMLElement`) |
 | 2026-12-15 | — | M6al, M6ao | `Realm::advance` borné à 10 000 tâches à un même instant (des tâches de l'hôte qui se mettent en file sans fin, des messages qui s'envoient l'un l'autre, ne bloquent plus l'embarqueur) ; balayage des tableaux gelés étendu (`++`, `+=`, déstructuration, `for…of`) | une page à messages sans fin rend la main sur une erreur de limite ; tests `nav-js` et `nav-dom-js` |
+| 2026-12-15 | `990dfb2`, suivant | M6ap | Mesure sur un corpus de 110 sites : `Page::script_records` et `ScriptObserver` (issue de chaque `<script>`, des événements, des minuteries et de la mise en place), statut de la réponse dans `Source`, `nav --script-report`, binaire `nav-corpus` (un processus par site, temps limite, résumé) ; totaux, causes de refus et premier blocage comptés d'abord sur les vraies pages (2xx, sans titre de mur, au moins 2 Ko), puis sur tous les sites | 83 vraies pages sur 110 ; 49,8 % de leurs 2 497 scripts exécutés jusqu'au bout (19,0 % des octets), 39,3 % refusés ; premier blocage `currentScript` sur 8 pages ; trois bogues de l'analyseur relevés (`in` dans une tête de `for`, redéclarations légales, commentaires `<!--`) ; aucun temps limite ni arrêt de `nav` |
 
 ## 8. Questions ouvertes
 
