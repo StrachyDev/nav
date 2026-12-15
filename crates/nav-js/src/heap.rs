@@ -1491,11 +1491,18 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
 /// `constructor` it has as data, `#<Map>`, or by its tag, `[object Array]`.
 pub(crate) fn shown(value: &JsValue) -> String {
     match value {
-        JsValue::Object(object) => builtins::receiver_text(value).unwrap_or_else(|_| {
-            let name = constructor_name(object).ok().flatten();
-            format!("#<{}>", name.as_deref().unwrap_or("Object"))
-        }),
+        JsValue::Object(object) => match builtins::receiver_text(value) {
+            Ok(text) => text,
+            // A name with a lone surrogate: shown by its mark.
+            Err(error) if error == value::ill_formed_unsupported() => crate::UNPRINTABLE.to_owned(),
+            Err(_) => {
+                let name = constructor_name(object).ok().flatten();
+                format!("#<{}>", name.as_deref().unwrap_or("Object"))
+            }
+        },
         JsValue::Function(function) => function_source(function).to_string(),
+        // Its mark makes an exception that shows it a refusal.
+        JsValue::IllFormed(_) => crate::UNPRINTABLE.to_owned(),
         other => {
             value::to_js_string(other).map_or_else(|_| "?".to_owned(), |text| text.to_string())
         }

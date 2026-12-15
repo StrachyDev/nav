@@ -310,6 +310,36 @@ fn listeners_run_when_the_host_calls_them() {
     }
 }
 
+/// The host takes strings as UTF-8: a string with a lone surrogate going to
+/// it is refused, and the handles made for the arguments before it are let
+/// go at once, not when the realm ends.
+#[test]
+fn lone_surrogates_are_refused_at_the_host() {
+    let _turn = turn();
+    for reference in [false, true] {
+        let mut realm = realm(reference);
+        realm.run_script("counter.increment()").0.expect("runs");
+        let live = nav_js::live_objects();
+        for script in [
+            "counter.notify({}, '\\u{d801}')",
+            "counter.value = 'a\\u{dc00}'",
+            "counter.addEventListener('x', () => ({}) && '\\u{d801}'); counter.notify('a')",
+        ] {
+            let error = realm.run_script(script).0.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                nav_js::ErrorKind::Unsupported,
+                "{script}: {error}"
+            );
+            if script.starts_with("counter.notify") {
+                assert_eq!(nav_js::live_objects(), live, "reference: {reference}");
+            }
+        }
+        realm.close().expect("the realm closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
 #[test]
 fn wrappers_and_kept_listeners_are_freed_with_the_realm() {
     let _turn = turn();

@@ -148,7 +148,18 @@ fn unprovided_uses_of_lone_surrogates_are_refused() {
         r#"throw "@ud801""#,
         r#""@ud801"()"#,
         r#""@ud801".foo()"#,
+        r#"new "@ud801""#,
         r#""use strict"; "@ud801".x = 1"#,
+        r#""a" in "@ud801""#,
+        r#"class A extends "@ud801" {}"#,
+        r#"function F() {} Object.defineProperty(F, "name", {value: "@ud801"}); class A extends new F() {}"#,
+        r#"new Map("@ud801")"#,
+        r#"Symbol.keyFor("@ud801")"#,
+        r#"Object.defineProperty({}, "x", "@ud801")"#,
+        r#"Object.create("@ud801")"#,
+        r#"null["@ud801"]"#,
+        r#"Promise.reject("@ud801")"#,
+        r#"(async () => { throw "@ud801"; })()"#,
     ] {
         let script = script.replace("@u", "\\u");
         let result = three_ways(&script);

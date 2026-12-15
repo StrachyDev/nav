@@ -970,10 +970,7 @@ pub(crate) fn construct(
         invoke,
         temporary: Vec::new(),
     };
-    let mut values = Vec::with_capacity(args.len());
-    for arg in args {
-        values.push(cx.host_value(arg)?);
-    }
+    let values = host_values(&mut cx, args)?;
     let result = host.construct(&mut cx, member.name, values);
     let temporary = std::mem::take(&mut cx.temporary);
     let result = result.and_then(to_script);
@@ -1265,10 +1262,7 @@ pub(crate) fn call(
         Access::Set => args.into_iter().take(1).collect(),
         Access::Call => args,
     };
-    let mut values = Vec::with_capacity(args.len());
-    for arg in args {
-        values.push(cx.host_value(arg)?);
-    }
+    let values = host_values(&mut cx, args)?;
     let result = host.invoke(&mut cx, member, object, values);
     let temporary = std::mem::take(&mut cx.temporary);
     let result = result.and_then(to_script);
@@ -1279,6 +1273,25 @@ pub(crate) fn call(
         Access::Set => result.map(|_| JsValue::Undefined),
         _ => result,
     }
+}
+
+/// The arguments of a call of the host, as it sees them. A refused one
+/// (a string with a lone surrogate) lets go of the handles made for those
+/// before it.
+fn host_values(cx: &mut HostContext<'_>, args: Vec<JsValue>) -> Result<Vec<HostValue>, Error> {
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        match cx.host_value(arg) {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                for handle in std::mem::take(&mut cx.temporary) {
+                    release(handle);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(values)
 }
 
 /// Work for the host, run on the realm's thread.

@@ -142,6 +142,9 @@ pub(crate) fn compare(
     a: &JsValue,
     b: &JsValue,
 ) -> Result<bool, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(value::compare_numbers(op, *a, *b));
+    }
     let (a, b) = operands(invoke, a, b, Hint::Number)?;
     value::compare(op, &a, &b)
 }

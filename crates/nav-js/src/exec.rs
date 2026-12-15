@@ -99,6 +99,18 @@ fn internal(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Internal, message)
 }
 
+/// A typed concatenation whose operands are not both UTF-8 strings: a
+/// string with a lone surrogate, or a value the inference got wrong.
+#[inline(never)]
+fn concat_rare(left: &JsValue, right: &JsValue) -> Result<JsValue, Error> {
+    for operand in [left, right] {
+        if !operand.is_string() {
+            return Err(mismatch(TypeSet::STRING, operand, "a string operand"));
+        }
+    }
+    value::concat_values(left, right)
+}
+
 fn mismatch(expected: TypeSet, found: &JsValue, place: &str) -> Error {
     internal(format!(
         "{place} typed {expected} received a {}",
@@ -658,13 +670,14 @@ impl<'a> Machine<'a> {
     /// Counts the copy a concatenation made against the step limit: a
     /// long string built by repeated `+=` costs in proportion to its size.
     fn charge_string(&mut self, value: &JsValue) -> Result<(), Error> {
-        let length = match value {
-            JsValue::String(text) => text.len(),
-            JsValue::IllFormed(units) => units.len(),
-            _ => 0,
-        };
-        if length > builtins::WORK_PER_STEP * 16 {
-            Invoke::charge(self, length)?;
+        if let JsValue::String(text) = value
+            && text.len() > builtins::WORK_PER_STEP * 16
+        {
+            Invoke::charge(self, text.len())?;
+        } else if let JsValue::IllFormed(units) = value
+            && units.len() > builtins::WORK_PER_STEP * 16
+        {
+            Invoke::charge(self, units.len())?;
         }
         Ok(())
     }
@@ -728,10 +741,15 @@ impl<'a> Machine<'a> {
                 JsValue::Number(value::arithmetic(*op, left, right))
             }
             ExprKind::Concat { left, right } => {
-                let left = self.string(left, frame)?;
-                let right = self.string(right, frame)?;
+                let left = self.eval(left, frame)?;
+                let right = self.eval(right, frame)?;
                 self.counters.typed += 1;
-                let result = value::concat_values(&left, &right)?;
+                let result = match (left, right) {
+                    (JsValue::String(left), JsValue::String(right)) => {
+                        JsValue::String(value::concat(&left, &right)?)
+                    }
+                    (left, right) => concat_rare(&left, &right)?,
+                };
                 self.charge_string(&result)?;
                 result
             }
@@ -1060,10 +1078,13 @@ impl<'a> Machine<'a> {
 
     /// `ToString` of a value of any kind.
     fn string_any(&mut self, value: &JsValue) -> Result<JsValue, Error> {
+        if let JsValue::IllFormed(_) = value {
+            return Ok(value.clone());
+        }
         if value.as_object().is_some() {
             return builtins::convert::to_string_value(self, value);
         }
-        value::to_string_value(value)
+        Ok(JsValue::String(value::to_js_string(value)?))
     }
 
     /// `a op b` on values of any kind: objects become primitives first.

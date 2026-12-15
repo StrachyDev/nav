@@ -477,6 +477,9 @@ fn concat_units(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
 
 /// The `+` operator.
 pub(crate) fn add(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(JsValue::Number(a + b));
+    }
     let a = to_primitive(a)?;
     let b = to_primitive(b)?;
     if a.is_string() || b.is_string() {
@@ -577,6 +580,9 @@ pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
 /// strings only when both are strings.
 #[inline]
 pub(crate) fn compare(op: CompareOp, a: &JsValue, b: &JsValue) -> Result<bool, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(compare_numbers(op, *a, *b));
+    }
     let a = to_primitive(a)?;
     let b = to_primitive(b)?;
     Ok(match (&a, &b) {

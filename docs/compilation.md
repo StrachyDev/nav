@@ -3656,6 +3656,44 @@ Refusé : la conversion d'une expression régulière mal formée en chaîne
 autrement que par `toString` (`String(re)`, `"" + re`, `console.log(re)`),
 des drapeaux mal formés.
 
+**Le cas de YouTube.** Le script principal de YouTube écrit la détection du
+sens d'écriture de Closure en un littéral :
+`RegExp("^[^A-Za-z…\u2c00-\ud801\ud804-\ud839\ud83c-\udbff…]*[…\ud802-\ud803\ud83a-\ud83b…]")`.
+Le lexeur le refusait (« lone surrogates are not supported ») : tout le
+script s'arrêtait là, avant même l'analyse. Le lexeur l'accepte désormais ;
+ce script s'arrête maintenant à l'analyse, sur une fonction génératrice
+(autre étape). Les cas de l'oracle reprennent `goog.i18n.bidi` : les
+classes `ltrChars` et `rtlChars` (chaînes de demi-paires concaténées), les
+six expressions régulières qui en sont faites, `estimateDirection`, et le
+littéral de YouTube tel quel, essayés sur de l'ASCII, du texte accentué, de
+l'hébreu, de l'arabe, des emoji, des caractères astraux de droite à gauche
+(U+10800, adlam) et des demi-paires seules.
+
+Vérification : 400 cas calculés par Node.js 24 (`tests/data/gen-surrogates.js`)
+et 400 programmes aléatoires (`tests/data/gen-surrogate-programs.js` : motifs
+de demi-paires, écrits en échappements ou en unités, avec ou sans `u`, sur
+des chaînes à demi-paires seules et à paires), dans les trois exécutions,
+et 37 refus (`tests/surrogates.rs`), plus un test de l'hôte (`tests/host.rs` :
+le refus, et les poignées des arguments précédents rendues aussitôt) ;
+hors de la suite, 16 000 programmes aléatoires de plus (deux graines du
+nouveau générateur, une de `gen-regexp-programs.js`) sans écart. Les tables
+existantes restent vertes ; sept refus d'autres tests (`compile.rs`,
+`objects.rs`, `regexp.rs`) sont devenus des réponses, déplacées dans la
+table, et le test de fuites qui refusait au milieu d'un remplacement refuse
+autre chose.
+
+Mesures (`nav-js bench --runs 7`, trois passes alternées avec le commit de
+départ, médianes) : IR typé de −5 % à +1 %, dans le bruit ; code natif
+inchangé (`fib` 0,45 → 0,44 ms, `numeric-loop` 2,5 → 2,5 ms, `collatz` 1,6 →
+1,6 ms) ; interprète de référence de 0 à 10 % plus rapide (`fib` 53,2 →
+48,0 ms, `numeric-loop` 90,0 → 82,6 ms, `emitter` 182,6 → 168,9 ms) : `+`
+et les comparaisons de deux nombres y prennent désormais un chemin court,
+avant `ToPrimitive`. Une première mesure montrait l'IR typé 4 à 5 % plus
+lent sur les charges de chaînes (`dream-add`, `collections`, `markup`) : la
+concaténation typée passait par `concat_values` ; elle reprend le chemin
+d'avant pour deux chaînes UTF-8 (le reste hors ligne, `concat_rare`), de même
+que `ToString` d'un nombre.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3727,6 +3765,7 @@ des drapeaux mal formés.
 | 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
 | 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 37 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
+| 2026-12-15 | `02ec1a5`, `6732219`, `ed7aa8a`, suivant | M6ai | Chaînes à demi-paires seules : seconde forme canonique `JsValue::IllFormed` (unités UTF-16), `Value::IllFormedString` public ; littéraux, concaténation qui refait les paires, méthodes de chaînes par unités, `isWellFormed`/`toWellFormed`, `encodeURI`/`encodeURIComponent`, `JSON`, `console.log`, `join`, clés de `Map`/`Set` ; expressions régulières faites de telles chaînes, sujets et résultats ; avec `u`, recherche unité par unité comme V8 ; clés de propriétés, casse et messages qui les montreraient refusés | 400 cas et 400 programmes aléatoires identiques à Node.js, 37 refus, 16 000 programmes de plus sans écart ; IR typé et natif inchangés, interprète de référence 0 à 10 % plus rapide (chemins courts des nombres dans `+` et les comparaisons) ; YouTube : le script principal passe le lexeur (littéral `goog.i18n.bidi`) et s'arrête sur une fonction génératrice |
 
 ## 8. Questions ouvertes
 

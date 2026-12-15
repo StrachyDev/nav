@@ -18,6 +18,33 @@ const util = require("util");
 const vm = require("vm");
 
 const R = String.raw;
+// The bidi direction detection of the Closure Library (goog.i18n.bidi),
+// which YouTube runs: regular expressions built from strings with lone
+// surrogates, without `u`.
+const BIDI = R`var ltrChars = "A-Za-z@u00C0-@u00D6@u00D8-@u00F6@u00F8-@u02B8@u0300-@u0590@u0900-@u1FFF@u200E@u2C00-@uD801@uD804-@uD839@uD83C-@uDBFF@uF900-@uFB1C@uFE00-@uFE6F@uFEFD-@uFFFF";
+var rtlChars = "@u0591-@u06EF@u06FA-@u08FF@u200F@uD802-@uD803@uD83A-@uD83B@uFB1D-@uFDFF@uFE70-@uFEFC";
+var rtlRe = new RegExp("[" + rtlChars + "]");
+var ltrRe = new RegExp("[" + ltrChars + "]");
+var ltrDirCheckRe = new RegExp("^[^" + rtlChars + "]*[" + ltrChars + "]");
+var rtlDirCheckRe = new RegExp("^[^" + ltrChars + "]*[" + rtlChars + "]");
+var ltrExitDirCheckRe = new RegExp("[" + ltrChars + "][^" + rtlChars + "]*$");
+var rtlExitDirCheckRe = new RegExp("[" + rtlChars + "][^" + ltrChars + "]*$");
+var wordSeparatorRe = /\s+/;
+var hasNumeralsRe = /[\d@u06f0-@u06f9]/;
+var estimateDirection = function (str) {
+  var rtlCount = 0, totalCount = 0, hasWeaklyLtr = false;
+  var tokens = str.split(wordSeparatorRe);
+  for (var i = 0; i < tokens.length; i++) {
+    var token = tokens[i];
+    if (rtlDirCheckRe.test(token)) { rtlCount++; totalCount++; }
+    else if (/^http:\/\/.*/.test(token)) { hasWeaklyLtr = true; }
+    else if (ltrRe.test(token)) { totalCount++; }
+    else if (hasNumeralsRe.test(token)) { hasWeaklyLtr = true; }
+  }
+  return totalCount == 0 ? (hasWeaklyLtr ? 1 : 0) : (rtlCount / totalCount > 0.4 ? -1 : 1);
+};
+var texts = ["Hello world", "Caf@u00e9 cr@u00e8me", "@u05e9@u05dc@u05d5@u05dd", "@u0645@u0631@u062d@u0628@u0627", "@ud83d@ude00", "abc @u05e9@u05dc@u05d5@u05dd @u05e2@u05d5@u05dc@u05dd", "123", "", "@ud802@udc00", "@ud83a@udd00@ud83a@udd01", "@u2c00@ud801@udc00", "@ud801", "@ud803", " @ud83d@ude00 a", "http://x @u05e9"];
+`;
 const cases = [
   // Literals, and what the lexer pairs.
   R`"@ud801"`, R`'@udc00'`, R`"@ud801".length`, R`"a@ud801b".length`, R`"@u{d801}"`, R`"@u{D83D}@u{DE00}" === "@u{1f600}"`,
@@ -113,6 +140,10 @@ const cases = [
   // Regular expressions: matches holding half of a pair.
   R`new RegExp('.').exec('@ud83d@ude00')[0]`, R`'@ud83d@ude00'.replace(new RegExp('\@udc00|\@ude00'), 'x')`, R`'@ud83d@ude00'.split(new RegExp(''))`,
   R`'@ud83d@ude00'.match(new RegExp('.', 'g'))`, R`[...'@ud83d@ude00'.matchAll(new RegExp('.', 'g'))].map((m) => m[0])`,
+  // More uses reviewed.
+  R`["@ud801", "a", "@uffff", "@ud83d@ude00", "@udc00"].sort().map((s) => s.charCodeAt(0))`, R`["b", "@ud801", "a"].sort()`,
+  R`Object.getOwnPropertyDescriptor("@ud83d@ude00", 0).value`, R`Object.getOwnPropertyDescriptor("@ud83d@ude00", 1).writable`,
+  R`console.log("%o", "@ud801")`, R`console.log("%O", ["@ud801"])`, R`new Set("@ud801@ud801").has("@ud801")`, R`JSON.parse('[1, "\@ud801"]')[1].length`,
   // Joining arrays of such strings.
   R`["@ud801"].join()`, R`["@ud83d", "@ude00"].join("")`, R`["@ud83d", "@ude00"].join("") === "@u{1f600}"`, R`String(["@ud801", 1])`, R`"" + ["a", "@udc00"]`,
   R`["a", "b"].join("@ud801")`, R`[["@ud801"], "x"].join("-")`, R`"@ud83d@ude00".split("").reverse().join("")`, R`[1, "@ud801"] + ""`, R`+["@ud801"]`,
@@ -163,6 +194,18 @@ const cases = [
   R`/[\@ud83d\@ude00]/.exec("@ud83d@ude00")[0]`, R`/[\@ud83d\@ude00]/u.exec("@ud83d@ude00")[0]`, R`/^[^\@udc00-\@udfff]+$/.test("a@ud801")`,
   R`"@ud83d@ude00@ud801".replace(/[\@ud800-\@udbff](?![\@udc00-\@udfff])|(?<![\@ud800-\@udbff])[\@udc00-\@udfff]/g, "\@ufffd")`,
   R`"@ud83d@ude00".split(/(?:)/)`, R`"@ud83d@ude00".split(/(?:)/u)`, R`/\@udc00/.exec("@ud800@udc00").index`, R`/\@udc00/u.exec("@ud800@udc00")`,
+  // YouTube: the bidi direction detection of the Closure Library.
+  BIDI + R`texts.map((t) => rtlRe.test(t))`, BIDI + R`texts.map((t) => ltrRe.test(t))`, BIDI + R`texts.map((t) => ltrDirCheckRe.test(t))`,
+  BIDI + R`texts.map((t) => rtlDirCheckRe.test(t))`, BIDI + R`texts.map((t) => ltrExitDirCheckRe.test(t))`, BIDI + R`texts.map((t) => rtlExitDirCheckRe.test(t))`,
+  BIDI + R`texts.map(estimateDirection)`, BIDI + R`texts.map((t) => { const m = rtlRe.exec(t); return m === null ? -1 : m.index; })`,
+  BIDI + R`texts.map((t) => t.replace(new RegExp("[" + rtlChars + "]", "g"), "R").replace(new RegExp("[" + ltrChars + "]", "g"), "L"))`,
+  BIDI + R`[rtlRe.source.length, ltrRe.source.length, rtlRe.source === "[" + rtlChars + "]", ltrDirCheckRe.flags]`,
+  BIDI + R`texts.map((t) => t.search(rtlRe))`, BIDI + R`texts.map((t) => (t.match(new RegExp("[" + ltrChars + "]", "g")) || []).length)`,
+  BIDI + R`"a@ud83d@ude00b@ud802@udc00".split(new RegExp("[" + rtlChars + "]"))`,
+  BIDI + R`[ltrChars.length, rtlChars.length, ltrChars.isWellFormed(), JSON.stringify(rtlChars).length, JSON.stringify(ltrChars).replace(new RegExp("[^ -~]", "g"), (c) => c.charCodeAt(0).toString(16) + ",")]`,
+  // The same check as YouTube's main script writes it, in one literal.
+  R`var PAH = RegExp("^[^A-Za-z@u00c0-@u00d6@u00d8-@u00f6@u00f8-@u02b8@u0300-@u0590@u0900-@u1fff@u200e@u2c00-@ud801@ud804-@ud839@ud83c-@udbff@uf900-@ufb1c@ufe00-@ufe6f@ufefd-@uffff]*[@u0591-@u06ef@u06fa-@u08ff@u200f@ud802-@ud803@ud83a-@ud83b@ufb1d-@ufdff@ufe70-@ufefc]");
+["Hello", "@u05e9@u05dc@u05d5@u05dd", "123 @u0645", "@ud83d@ude00 @u05e9", "@ud802@udc00", "", "a@u05e9", "@u00e9t@u00e9", "@ud83a@udd00x", "@ud801@udc00@u05e9"].map((t) => PAH.test(t))`,
 ].map((source) => source.replace(/@u/g, "\\u"));
 const render = v => Array.isArray(v) ? "[" + v.map(renderValue).join(", ") + "]"
   : "{" + Object.entries(v).map(([k, x]) => (/^[A-Za-z0-9_$]+$/.test(k) ? k : JSON.stringify(k)) + ": " + renderValue(x)).join(", ") + "}";
