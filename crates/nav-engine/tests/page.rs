@@ -575,6 +575,7 @@ fn finds_get_submit_controls_by_hit_testing() {
         })
         .expect("button box");
     let rect = button_box.content();
+    let border = button_box.border_box();
     let url = page
         .form_at(
             &layout,
@@ -587,7 +588,7 @@ fn finds_get_submit_controls_by_hit_testing() {
     assert_eq!(
         page.form_at(
             &layout,
-            rect.x - 5.0,
+            border.x - 5.0,
             rect.y + rect.height / 2.0,
             &HashMap::new()
         ),

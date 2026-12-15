@@ -241,11 +241,13 @@ impl Page {
         y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Option<Url> {
-        let node = layout.hit_test(x, y, scroll_x)?;
-        if !forms::is_submit_control(self.document(), node) {
-            return None;
+        let mut current = layout.hit_test(x, y, scroll_x)?;
+        loop {
+            if forms::is_submit_control(self.document(), current) {
+                return self.form_for_control(current);
+            }
+            current = self.document().node(current)?.parent()?;
         }
-        self.form_for_control(node)
     }
 
     /// Returns the GET form submission target triggered by `control`.

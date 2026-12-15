@@ -35,9 +35,49 @@ head, title, meta, link, style, script, template, base, [hidden] {
     display: none;
 }
 
-span, a, strong, b, em, i, code, small, sub, sup, label, button, input,
-select, textarea, img {
+span, a, strong, b, em, i, code, small, sub, sup, label, img {
     display: inline;
+}
+
+input, select, textarea, button {
+    display: inline-block;
+    font-size: 13px;
+    line-height: normal;
+}
+
+input, select, textarea {
+    background-color: #ffffff;
+    color: #000000;
+    border: 1px solid #767676;
+    padding: 1px 3px;
+}
+
+input[type="hidden"] {
+    display: none;
+}
+
+input[type="text"], input[type="search"], input[type="email"], input[type="url"],
+input[type="tel"], input[type="password"], input[type="number"], input:not([type]) {
+    width: 150px;
+}
+
+input[type="checkbox"], input[type="radio"] {
+    width: 13px;
+    height: 13px;
+    padding: 0;
+}
+
+input[type="submit"], input[type="button"], input[type="reset"], button {
+    background-color: #efefef;
+    border: 1px solid #767676;
+    padding: 1px 6px;
+    text-align: center;
+}
+
+textarea {
+    width: 300px;
+    min-height: 60px;
+    white-space: normal;
 }
 
 body { margin: 8px; }

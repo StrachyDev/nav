@@ -1446,6 +1446,11 @@ impl LayoutTree {
             generated_images,
             &mut children,
         );
+        if children.is_empty() {
+            if let Some(synthetic) = self.synthetic_form_control_text(document, node, &style) {
+                children.push(synthetic);
+            }
+        }
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
 
@@ -1519,6 +1524,84 @@ impl LayoutTree {
             line_height,
         });
         out.push(id);
+    }
+
+    /// Synthesizes a visible text box for form controls that carry their
+    /// value as an attribute rather than as DOM children.
+    fn synthetic_form_control_text(
+        &mut self,
+        document: &Document,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+    ) -> Option<BoxId> {
+        let NodeData::Element(element) = document.node(node)?.data() else {
+            return None;
+        };
+        let name = element.name().to_ascii_lowercase();
+        let mut text = if name == "input" {
+            let kind = element
+                .attribute("type")
+                .unwrap_or("text")
+                .trim()
+                .to_ascii_lowercase();
+            match kind.as_str() {
+                "hidden" | "checkbox" | "radio" | "file" | "image" | "range" | "color" => {
+                    return None;
+                }
+                "submit" | "button" | "reset" => element
+                    .attribute("value")
+                    .unwrap_or(match kind.as_str() {
+                        "submit" => "Submit",
+                        "reset" => "Reset",
+                        _ => "Button",
+                    })
+                    .to_owned(),
+                _ => element
+                    .attribute("value")
+                    .or_else(|| element.attribute("placeholder"))
+                    .unwrap_or("")
+                    .to_owned(),
+            }
+        } else if name == "textarea" {
+            // textarea value is reflected as text content in DOM in most cases,
+            // but if a value attribute is present prefer it.
+            element.attribute("value").unwrap_or("").to_owned()
+        } else if name == "button" {
+            return None;
+        } else if name == "select" {
+            // Pick selected option text/value when no children were laid out.
+            return None;
+        } else {
+            return None;
+        };
+
+        if text.is_empty() {
+            // Keep an empty box height by rendering a non-breaking space for
+            // text-entry controls, so the field remains clickable/visible.
+            if name == "input" || name == "textarea" {
+                text = "\u{00A0}".to_owned();
+            } else {
+                return None;
+            }
+        }
+
+        let normalized = normalize_text(&text);
+        if normalized.is_empty() {
+            return None;
+        }
+        let transformed = transform_text(&normalized, style.text_transform);
+        let line_height = used_line_height(&self.text, style);
+        Some(self.push(LayoutBox {
+            node: Some(node),
+            kind: BoxKind::Text(transformed),
+            style: Arc::clone(style),
+            content: Rect::ZERO,
+            padding: Edges::ZERO,
+            margin: Edges::ZERO,
+            border: Edges::ZERO,
+            children: Vec::new(),
+            line_height,
+        }))
     }
 
     fn collect_children(
