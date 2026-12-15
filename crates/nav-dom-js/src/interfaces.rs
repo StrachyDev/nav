@@ -242,6 +242,33 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Constructor(1),
     },
+    // From tests/data/gen-ua-data.js, checked by tests/data/ua-data.tsv.
+    Chromium {
+        name: "NavigatorUAData",
+        parent: "",
+        members: "brands mobile platform getHighEntropyValues toJSON",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
+    // From tests/data/gen-intersection-observer.js, checked by
+    // tests/data/intersection-observer.tsv.
+    Chromium {
+        name: "IntersectionObserver",
+        parent: "",
+        members: "root rootMargin scrollMargin thresholds delay trackVisibility disconnect observe takeRecords unobserve",
+        constants: &[],
+        statics: "",
+        interface: Interface::Constructor(1),
+    },
+    Chromium {
+        name: "IntersectionObserverEntry",
+        parent: "",
+        members: "time rootBounds boundingClientRect intersectionRect isIntersecting isVisible intersectionRatio target",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
     Chromium {
         name: "MathMLElement",
         parent: "Element",

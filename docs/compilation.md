@@ -4007,6 +4007,97 @@ enveloppes, sans fuite. `nav-net` : `USER_AGENT` nomme `BRAND`/`VERSION`.
 lit la marque de `nav-net`, une page `about:blank` refuse
 `isSecureContext`.
 
+### M6am — `IntersectionObserver` et `IntersectionObserverEntry` (étape 6, reprise pour YouTube)
+
+Un script de YouTube (le polyfill `intersection-observer.min.js`)
+s'arrêtait sur le global `IntersectionObserverEntry` : il regarde si
+`IntersectionObserver`, `IntersectionObserverEntry` et
+`intersectionRatio` de son prototype existent, et ne fait rien d'autre
+quand ils existent. Relevé dans Chromium 156, sur une page vide servie en
+HTTP, chaque cas dans un cadre `srcdoc`.
+
+**Ce que fait Chromium.**
+
+- Deux interfaces sans parent. `IntersectionObserver`, de longueur 1, se
+  construit (l'appeler lève `Please use the 'new' operator…`) ; son
+  prototype a `root`, `rootMargin`, `scrollMargin`, `thresholds`, `delay`,
+  `trackVisibility` (accesseurs `get` seul), `observe` et `unobserve`
+  (longueur 1), `disconnect` et `takeRecords` (longueur 0).
+  `IntersectionObserverEntry` ne se construit pas (`Illegal constructor`)
+  ; son prototype a `time`, `rootBounds`, `boundingClientRect`,
+  `intersectionRect`, `isIntersecting`, `isVisible`, `intersectionRatio` et
+  `target`.
+- Le constructeur vérifie d'abord sa fonction de rappel (rien : `1 argument
+  required, but only 0 present.` ; autre chose qu'une fonction, une classe
+  comprise étant une fonction : `parameter 1 is not of type 'Function'.`),
+  puis lit les options dans l'ordre alphabétique (`delay`, `root`,
+  `rootMargin`, `scrollMargin`, `threshold`, `trackVisibility`) : des
+  options qui ne sont ni un objet, ni `undefined`, ni `null` lèvent `The
+  provided value is not of type 'IntersectionObserverInit'.` ; un `root`
+  qui n'est ni un élément (HTML, SVG…) ni le document lève `Failed to read
+  the 'root' property from 'IntersectionObserverInit': The provided value is
+  not of type '(Document or Element)'.` (la fenêtre, un texte, un objet) ;
+  `delay` et chaque seuil passent par `ToNumber` et lèvent pour un symbole
+  (`Cannot convert a Symbol value to a number`) ou une valeur infinie ou
+  `NaN` (`The provided double value is non-finite.`), avec le même préfixe ;
+  `threshold` est une liste si c'est un objet itérable, sinon un nombre (un
+  objet non itérable donne `NaN`). Ensuite seulement, les marges sont
+  analysées, puis les seuils vérifiés : hors de [0, 1], `RangeError:
+  Failed to construct 'IntersectionObserver': Threshold values must be
+  numbers between 0 and 1`.
+- Les seuils sont gardés en simple précision (`0.2` devient
+  `0.20000000298023224`), vérifiés après cet arrondi (`1.00000001` passe et
+  vaut 1), triés, doublons gardés ; une liste vide vaut `[0]`.
+- Une marge a de une à quatre longueurs séparées par des blancs, en pixels
+  ou en pourcents, unités de casse quelconque ; elle se lit avec ses quatre
+  côtés, comme en CSS. Les pixels sont **arrondis vers le bas** à l'entier
+  (`1.5px` donne `1px`, `-1.5px` `-2px`, `-0px` `0px`), les pourcents
+  gardent six chiffres significatifs (`12.345678%` donne `12.3457%`) ; un
+  zéro en pourcents reste `0%` dans `rootMargin` et devient `0px` dans
+  `scrollMargin`. Une marge invalide (`0` sans unité, `10em`, cinq
+  longueurs) lève une `SyntaxError` (`DOMException`).
+- `delay` est tronqué vers zéro (`99.9` donne 99, `-0.5` donne 0) ;
+  `trackVisibility` vrai avec un `delay` sous 100 lève une `DOMException`
+  (`NotSupportedError`).
+- `root` rend l'élément ou le document donné, `null` sinon ; `thresholds`
+  rend un tableau gelé neuf à chaque lecture ; `takeRecords()` un tableau
+  vide neuf. `observe` et `unobserve` vérifient leur argument (rien : `1
+  argument required…` ; autre chose qu'un élément, le document compris :
+  `parameter 1 is not of type 'Element'.`).
+
+**Ce que Nav fournit.** Les deux interfaces, et des observateurs
+transitoires (oubliés quand les scripts les lâchent) faits avec ces
+contrôles, ces conversions et ces messages, qui répondent ce que répond un
+observateur qui n'observe rien : leurs attributs, `unobserve` d'un élément
+(rien à cesser), `disconnect`, et `takeRecords` (aucune entrée). Les
+marges sont lues par un analyseur à Nav, sur un sous-ensemble dont la
+lecture de Chromium est sûre : des décimales simples (un signe, des
+chiffres, un point, sans exposant) ; des pixels entiers sous 2^24, ou à au
+plus deux décimales sous 65 536 (où l'arrondi vers le bas de Chromium, en
+simple précision, et l'arrondi exact s'accordent) ; des pourcents à au
+plus six chiffres significatifs, entre 0,0001 et un million (où ils
+s'écrivent sans exposant), écrits par Nav sans passer par un nombre
+flottant.
+
+**Refusé.** `observe` d'un élément : livrer des entrées demande la mise en
+page de la page, que les scripts n'ont pas encore (M6ae) ; un observateur
+qui accepterait l'appel sans jamais rien livrer serait un écart
+silencieux. Les marges hors du sous-ensemble lu, et celles qui lèvent une
+`DOMException` ; `trackVisibility` avec un `delay` sous 100 ; un `delay`
+au-delà de 2^53 ; un symbole en marge. Les membres des entrées (aucune
+n'est jamais faite).
+
+Vérification : 12 cas calculés par Chromium dans
+`tests/data/intersection-observer.tsv`
+(`tests/data/gen-intersection-observer.js` : les deux interfaces et la
+liste triée des noms propres de leurs prototypes, la détection de
+fonctionnalités, les descripteurs, 16 fonctions de rappel et options, 13
+racines, 31 marges en `rootMargin` et en `scrollMargin`, 38 seuils, 19
+délais et `trackVisibility`, l'ordre de lecture des options et de leurs
+erreurs, un observateur et ses méthodes, les receveurs, les écritures en
+mode strict) ; 36 refus ; 3 000 observateurs libérés ; les marges
+refusées et acceptées par l'analyseur, dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -4082,6 +4173,7 @@ lit la marque de `nav-net`, une page `about:blank` refuse
 | 2026-12-15 | — | M6aj | `trustedTypes` : `TrustedTypePolicyFactory`, politiques, `TrustedHTML`/`TrustedScript`/`TrustedScriptURL` transitoires, `isHTML` et ses sœurs, `emptyHTML`, `defaultPolicy`, puits `innerHTML` et `setAttribute` qui prennent la chaîne propre ; en-têtes `Content-Security-Policy` gardés par `nav-net` et donnés à la page (`Page::set_response`), `<meta>` de la tête lus ; sous `require-trusted-types-for` (celle de YouTube), un puits sans sa valeur sûre refusé ; sous `trusted-types`, `createPolicy` refusé ; `getAttributeType`, `getPropertyType`, `getTypeMapping` refusés | 21 cas identiques à Chromium (17 sans politique, 4 sous `require-trusted-types-for`), 21 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `trustedTypes` (celui-ci s'arrête désormais sur `postMessage` de `Window`) |
 | 2026-12-15 | — | M6ak | `CustomEvent` : constructeur, `detail`, `initCustomEvent`, `createEvent('CustomEvent')`, distribution ; `detail` tenu par l'enveloppe (`HostContext::hold`, `held`, `receiver` de `nav-js`) | 11 cas identiques à Chromium, 3 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `CustomEvent` (celui-ci s'arrête désormais sur le global `DocumentFragment`) |
 | 2026-12-15 | — | M6al | `navigator.userAgentData` dans un contexte sûr : `NavigatorUAData`, `brands` (tableau gelé), `mobile`, `platform` sous Windows, `toJSON`, `getHighEntropyValues` (`uaFullVersion`, `fullVersionList`, `bitness`, `wow64`, `model`) résolu par une tâche ; `isSecureContext` ; URL du document donnée à la page (`Response::url`), `userAgentData` retiré hors contexte sûr ; marque de l'embarqueur (`Brand`, `BRAND` et `VERSION` de `nav-net`) ; `nav-js` : objets, tableaux, promesses, itération, tâches de l'hôte, méthodes qui rendent une promesse, tableaux gelés dont toute modification est refusée ; `platformVersion`, `formFactors`, `architecture` refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : 10 scripts en échec (11 avant), plus aucun sur `userAgentData` |
+| 2026-12-15 | — | M6am | `IntersectionObserver` et `IntersectionObserverEntry` : interfaces, constructeur et ses contrôles, marges (sous-ensemble lu par Nav), seuils en simple précision, `thresholds` gelé, `root`, `delay`, `trackVisibility`, `unobserve`, `disconnect`, `takeRecords` ; `observe` d'un élément refusé (mise en page) | 12 cas identiques à Chromium, 36 refus ; YouTube : 9 scripts en échec (10 avant), plus aucun sur `IntersectionObserverEntry` |
 
 ## 8. Questions ouvertes
 

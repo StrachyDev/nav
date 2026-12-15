@@ -442,10 +442,7 @@ fn the_window_is_the_global_object() {
         // A global the engine lacks is refused on the window too, rather
         // than read as `undefined`.
         assert!(run("window.Proxy").0.starts_with("!! "), "refused");
-        assert!(
-            run("window.IntersectionObserver").0.starts_with("!! "),
-            "refused"
-        );
+        assert!(run("window.ResizeObserver").0.starts_with("!! "), "refused");
         assert_eq!(run("'Proxy' in window").0, "true");
         assert_eq!(run("typeof window.Symbol").0, "\"function\"");
         // The tags of the prototypes are given; what else the browser
@@ -1721,6 +1718,83 @@ fn unsettled_user_agent_data_goes_with_the_page() {
         )
         .0
         .expect("asks");
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
+/// `IntersectionObserver` and `IntersectionObserverEntry` as feature
+/// detection sees them, the constructor's checks, and an observer that
+/// observes nothing; `tests/data/gen-intersection-observer.js` generates
+/// the table.
+#[test]
+fn intersection_observers_are_made_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/intersection-observer.tsv"), 12);
+}
+
+/// Observing an element needs the layout, which scripts do not have yet;
+/// the margins Nav does not parse, the options that throw a
+/// `DOMException`, and the members of entries are refused.
+#[test]
+fn what_intersection_observers_cannot_do_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><p id=p></p></body></html>";
+    let bare: Setup = |_| {};
+    let io = |options: &str| format!("new IntersectionObserver(() => 0, {options})");
+    let mut cases: Vec<String> = vec![
+        "new IntersectionObserver(() => 0).observe(document.getElementById('p'))".to_owned(),
+        "new IntersectionObserver(() => 0).observe(document.createElement('div'))".to_owned(),
+        io("{trackVisibility: true}"),
+        io("{trackVisibility: true, delay: 99.9}"),
+        io("{delay: 2 ** 60}"),
+        io("{rootMargin: Symbol('s')}"),
+        "Object.getOwnPropertyDescriptor(IntersectionObserverEntry.prototype, 'intersectionRatio').get.call({})".to_owned(),
+        "Object.getOwnPropertyDescriptor(IntersectionObserverEntry.prototype, 'isIntersecting').get.call({})".to_owned(),
+    ];
+    for margin in [
+        "1e2px",
+        "0",
+        "10 px",
+        "10em",
+        "auto",
+        "1px 2px 3px 4px 5px",
+        "1.234px",
+        "65536.5px",
+        "16777216px",
+        "12.34567%",
+        "0.00001%",
+        "-0%",
+        "calc(1px)",
+        "10px,20px",
+    ] {
+        cases.push(io(&format!("{{rootMargin: '{margin}'}}")));
+        cases.push(io(&format!("{{scrollMargin: '{margin}'}}")));
+    }
+    let cases: Vec<(Setup, &str)> = cases.iter().map(|script| (bare, script.as_str())).collect();
+    expect_refusals(html, &cases);
+}
+
+/// Observers go when the scripts let go of them, their roots kept no
+/// longer.
+#[test]
+fn intersection_observers_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><p id=p></p></body></html>";
+    let limits = Limits {
+        max_objects: 9_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const p = document.getElementById('p'); let n = 0; for (let i = 0; i < 3000; i++) { const io = new IntersectionObserver(() => io, {root: p, threshold: [0.5, 0]}); io.self = io; n += io.thresholds.length; } n",
+        );
+        assert_eq!(
+            result.expect("makes observers").to_string(),
+            "6000",
+            "reference: {reference}"
+        );
         page.close().expect("the page closes");
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }

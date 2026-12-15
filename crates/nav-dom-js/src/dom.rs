@@ -19,6 +19,7 @@ use nav_js::{
 
 use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
+mod observer;
 mod trusted;
 mod ua_data;
 mod url;
@@ -52,9 +53,10 @@ const TRUSTED_SCRIPT: u32 = 24;
 const TRUSTED_SCRIPT_URL: u32 = 25;
 const CUSTOM_EVENT: u32 = 26;
 const NAVIGATOR_UA_DATA: u32 = 27;
+const INTERSECTION_OBSERVER: u32 = 28;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 28;
+const FIRST_GENERATED: u32 = 30;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -87,7 +89,7 @@ thread_local! {
             "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
             "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
             "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
-            "CustomEvent", "NavigatorUAData",
+            "CustomEvent", "NavigatorUAData", "IntersectionObserver", "IntersectionObserverEntry",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -798,6 +800,9 @@ pub(crate) struct Dom {
     trusted: RefCell<trusted::Trusted>,
     /// The document's URL, if the embedder gave it.
     url: RefCell<Option<String>>,
+    /// The intersection observers the scripts hold, by number.
+    observers: RefCell<HashMap<u64, observer::Observer>>,
+    next_observer: Cell<u64>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -2063,6 +2068,8 @@ impl Dom {
             navigator: RefCell::new(None),
             trusted: RefCell::new(trusted::Trusted::default()),
             url: RefCell::new(None),
+            observers: RefCell::new(HashMap::new()),
+            next_observer: Cell::new(0),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2665,6 +2672,7 @@ impl Host for Dom {
             )
         });
         classes.push(ua_data::ua_data_class());
+        classes.extend(observer::classes());
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2680,6 +2688,8 @@ impl Host for Dom {
             self.events.borrow_mut().remove(&object.id);
         } else if trusted::is_value_class(object.class) {
             self.trusted.borrow_mut().release(object.id);
+        } else if object.class == INTERSECTION_OBSERVER {
+            self.observers.borrow_mut().remove(&object.id);
         }
     }
 
@@ -2710,6 +2720,7 @@ impl Host for Dom {
         match name {
             "Event" => self.construct_event(cx, &args, EVENT),
             "CustomEvent" => self.construct_event(cx, &args, CUSTOM_EVENT),
+            "IntersectionObserver" => self.construct_observer(cx, &args),
             "Image" => self.construct_image(cx, &args),
             // `optional DOMString data = ""`.
             "Text" | "Comment" => {
@@ -2762,6 +2773,9 @@ impl Host for Dom {
         }
         if member.class == NAVIGATOR_UA_DATA {
             return self.ua_data_member(cx, member, &args);
+        }
+        if member.class == INTERSECTION_OBSERVER {
+            return self.observer_member(cx, member, this.id, &args);
         }
         if trusted::is_class(member.class) {
             return self.trusted_member(cx, member, this, &args);
