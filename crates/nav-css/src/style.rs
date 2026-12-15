@@ -524,6 +524,14 @@ pub enum Overflow {
     Scroll,
 }
 
+/// Whether an element paints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+}
+
 /// Axis and strictness for scroll snap containers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollSnapType {
@@ -1045,6 +1053,8 @@ pub struct ComputedStyle {
     pub overflow: Overflow,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    pub opacity: f32,
+    pub visibility: Visibility,
     pub scroll_snap_type: ScrollSnapType,
     pub scroll_snap_align: ScrollSnapAlign,
     pub text_align: TextAlign,
@@ -1130,6 +1140,8 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            opacity: 1.0,
+            visibility: Visibility::Visible,
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: TextAlign::Left,
@@ -1211,6 +1223,8 @@ impl ComputedStyle {
             overflow: Overflow::Visible,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            opacity: 1.0,
+            visibility: parent.visibility,
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: parent.text_align,
@@ -1392,6 +1406,8 @@ impl ComputedStyle {
             }
             Declaration::OverflowX(value) => self.overflow_x = *value,
             Declaration::OverflowY(value) => self.overflow_y = *value,
+            Declaration::Opacity(value) => self.opacity = value.clamp(0.0, 1.0),
+            Declaration::Visibility(value) => self.visibility = *value,
             Declaration::ScrollSnapType(value) => self.scroll_snap_type = *value,
             Declaration::ScrollSnapAlign(value) => self.scroll_snap_align = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
@@ -1571,6 +1587,8 @@ pub(crate) enum Declaration {
     Overflow(Overflow),
     OverflowX(Overflow),
     OverflowY(Overflow),
+    Opacity(f32),
+    Visibility(Visibility),
     ScrollSnapType(ScrollSnapType),
     ScrollSnapAlign(ScrollSnapAlign),
     TextAlign(TextAlign),

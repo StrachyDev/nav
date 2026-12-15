@@ -41,7 +41,7 @@ pub use style::{
     GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
     MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding, Position,
     ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace,
+    TrackSize, VerticalAlign, Visibility, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

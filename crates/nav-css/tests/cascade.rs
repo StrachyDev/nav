@@ -3068,3 +3068,24 @@ fn parses_image_content_without_generating_text() {
     assert_eq!(after.content, None);
     assert_eq!(after.content_image.as_deref(), Some("hero.png"));
 }
+
+#[test]
+fn parses_opacity_and_visibility() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let hidden = element(&mut document, body, "div", &[("id", "hidden")]);
+    let faded = element(&mut document, body, "div", &[("id", "faded")]);
+
+    let sheets = [StyleSheet::parse(
+        "#hidden { visibility: hidden; } #faded { opacity: 0.5; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(
+        tree.get(hidden).expect("hidden style").visibility,
+        nav_css::Visibility::Hidden
+    );
+    assert!((tree.get(faded).expect("faded style").opacity - 0.5).abs() < 0.001);
+}

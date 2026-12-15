@@ -178,6 +178,10 @@ impl LayoutBox {
         self.style.color
     }
 
+    pub fn style(&self) -> &ComputedStyle {
+        &self.style
+    }
+
     pub fn font_size(&self) -> f32 {
         self.style.font_size
     }
@@ -1466,10 +1470,10 @@ impl LayoutTree {
             generated_images,
             &mut children,
         );
-        if children.is_empty() {
-            if let Some(synthetic) = self.synthetic_form_control_text(document, node, &style) {
-                children.push(synthetic);
-            }
+        if children.is_empty()
+            && let Some(synthetic) = self.synthetic_form_control_text(document, node, &style)
+        {
+            children.push(synthetic);
         }
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);

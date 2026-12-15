@@ -1040,6 +1040,21 @@ fn parse_declaration(
         vec![Declaration::JustifySelf(parse_justify_self(input)?)]
     } else if name.eq_ignore_ascii_case("order") {
         vec![Declaration::Order(parse_integer(input)?)]
+    } else if name.eq_ignore_ascii_case("opacity") {
+        let value = match input.next()? {
+            Token::Number { value, .. } => *value,
+            Token::Percentage { unit_value, .. } => *unit_value,
+            _ => return Err(ParseError::unexpected_token()),
+        };
+        vec![Declaration::Opacity(value.clamp(0.0, 1.0))]
+    } else if name.eq_ignore_ascii_case("visibility") {
+        let value = input.expect_ident()?.to_ascii_lowercase();
+        let visibility = match value.as_str() {
+            "hidden" | "collapse" => crate::style::Visibility::Hidden,
+            "visible" => crate::style::Visibility::Visible,
+            _ => return Err(ParseError::unexpected_token()),
+        };
+        vec![Declaration::Visibility(visibility)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());

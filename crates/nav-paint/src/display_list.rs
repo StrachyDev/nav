@@ -226,6 +226,7 @@ pub fn build_display_list_with_scroll(
                 scroll_x,
                 decoration: TextDecoration::NONE,
                 decoration_color: Color::BLACK,
+                opacity: 1.0,
             },
         );
     }
@@ -240,6 +241,23 @@ struct PaintContext<'a> {
     /// Decoration propagated from the nearest ancestor that declares one.
     decoration: TextDecoration,
     decoration_color: Color,
+    /// Effective opacity multiplied down the tree.
+    opacity: f32,
+}
+
+fn apply_opacity(color: Color, opacity: f32) -> Color {
+    if opacity >= 1.0 {
+        return color;
+    }
+    if opacity <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    Color {
+        red: color.red,
+        green: color.green,
+        blue: color.blue,
+        alpha: ((color.alpha as f32) * opacity).round().clamp(0.0, 255.0) as u8,
+    }
 }
 
 fn paint_box(
@@ -252,21 +270,15 @@ fn paint_box(
         return;
     };
 
-    paint_background(layout_box, list, context.clip, context.x_offset);
-    paint_border(layout_box, list, context.clip, context.x_offset);
-    paint_outline(layout_box, list, context.clip, context.x_offset);
+    let visible = !matches!(layout_box.style().visibility, nav_css::Visibility::Hidden);
+    let opacity = (context.opacity * layout_box.style().opacity).clamp(0.0, 1.0);
 
-    let own_decoration = !layout_box.is_text() && layout_box.text_decoration().any();
-    let decoration = if own_decoration {
-        layout_box.text_decoration()
-    } else {
-        context.decoration
-    };
-    let decoration_color = if own_decoration {
-        layout_box.color()
-    } else {
-        context.decoration_color
-    };
+    let mut decoration = context.decoration;
+    let mut decoration_color = context.decoration_color;
+    if !layout_box.is_text() && layout_box.text_decoration().any() {
+        decoration = layout_box.text_decoration();
+        decoration_color = layout_box.color();
+    }
 
     // The HTML body propagates overflow to the viewport. The canvas already
     // provides the viewport clip, so applying the body's own (often tiny)
@@ -288,15 +300,22 @@ fn paint_box(
     } else {
         context.clip
     };
-    paint_text(
-        layout_box,
-        list,
-        content_clip,
-        context.x_offset,
-        decoration,
-        decoration_color,
-    );
-    paint_image(layout_box, list, content_clip, context.x_offset);
+
+    if visible && opacity > 0.0 {
+        paint_background(layout_box, list, context.clip, context.x_offset, opacity);
+        paint_border(layout_box, list, context.clip, context.x_offset, opacity);
+        paint_outline(layout_box, list, context.clip, context.x_offset, opacity);
+        paint_text(
+            layout_box,
+            list,
+            content_clip,
+            context.x_offset,
+            decoration,
+            apply_opacity(decoration_color, opacity),
+            opacity,
+        );
+        paint_image(layout_box, list, content_clip, context.x_offset, opacity);
+    }
 
     let child_offset = context.x_offset
         - layout_box
@@ -310,6 +329,7 @@ fn paint_box(
         scroll_x: context.scroll_x,
         decoration,
         decoration_color,
+        opacity,
     };
     for &child in layout_box.children() {
         paint_box(layout, child, list, child_context);
@@ -361,13 +381,14 @@ fn paint_background(
     list: &mut DisplayList,
     clip: Option<Rect>,
     x_offset: f32,
+    opacity: f32,
 ) {
     // Paint background over the border box (content + padding + borders).
     let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    let color = layout_box_background(layout_box);
+    let color = apply_opacity(layout_box_background(layout_box), opacity);
     if color.alpha != 0 {
         list.push(DisplayItem::FillRect {
             rect,
@@ -377,9 +398,15 @@ fn paint_background(
         });
     }
     if let Some(gradient) = layout_box.background_image() {
+        let mut gradient = gradient.clone();
+        if opacity < 1.0 {
+            for stop in &mut gradient.stops {
+                stop.color = apply_opacity(stop.color, opacity);
+            }
+        }
         list.push(DisplayItem::LinearGradient {
             rect,
-            gradient: gradient.clone(),
+            gradient,
             radius: layout_box.border_radius(),
             clip,
         });
@@ -392,12 +419,24 @@ fn layout_box_background(layout_box: &LayoutBox) -> Color {
     layout_box.background_color()
 }
 
-fn paint_border(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
+fn paint_border(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+    opacity: f32,
+) {
     let border = layout_box.border();
     if border.top <= 0.0 && border.right <= 0.0 && border.bottom <= 0.0 && border.left <= 0.0 {
         return;
     }
-    let colors = layout_box.border_colors();
+    let mut colors = layout_box.border_colors();
+    if opacity < 1.0 {
+        colors.top = apply_opacity(colors.top, opacity);
+        colors.right = apply_opacity(colors.right, opacity);
+        colors.bottom = apply_opacity(colors.bottom, opacity);
+        colors.left = apply_opacity(colors.left, opacity);
+    }
     let rect = translate_x(layout_box.border_box(), x_offset);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
@@ -450,12 +489,13 @@ fn paint_outline(
     list: &mut DisplayList,
     clip: Option<Rect>,
     x_offset: f32,
+    opacity: f32,
 ) {
     let width = layout_box.outline_width();
     if width <= 0.0 || layout_box.is_text() {
         return;
     }
-    let color = layout_box.outline_color();
+    let color = apply_opacity(layout_box.outline_color(), opacity);
     if color.alpha == 0 {
         return;
     }
@@ -523,7 +563,13 @@ fn push_rect(
     });
 }
 
-fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect>, x_offset: f32) {
+fn paint_image(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+    opacity: f32,
+) {
     let Some(image) = layout_box.image() else {
         return;
     };
@@ -531,12 +577,27 @@ fn paint_image(layout_box: &LayoutBox, list: &mut DisplayList, clip: Option<Rect
     if rect.width <= 0.0 || rect.height <= 0.0 || image.width == 0 || image.height == 0 {
         return;
     }
-    list.push(DisplayItem::Image {
-        rect,
-        image: image.clone(),
-        radius: layout_box.border_radius(),
-        clip,
-    });
+    if opacity < 1.0 {
+        let mut image = image.clone();
+        let mut pixels = image.pixels.to_vec();
+        for chunk in pixels.as_chunks_mut::<4>().0 {
+            chunk[3] = ((chunk[3] as f32) * opacity).round().clamp(0.0, 255.0) as u8;
+        }
+        image.pixels = std::sync::Arc::from(pixels);
+        list.push(DisplayItem::Image {
+            rect,
+            image,
+            radius: layout_box.border_radius(),
+            clip,
+        });
+    } else {
+        list.push(DisplayItem::Image {
+            rect,
+            image: image.clone(),
+            radius: layout_box.border_radius(),
+            clip,
+        });
+    }
 }
 
 fn paint_text(
@@ -546,11 +607,12 @@ fn paint_text(
     x_offset: f32,
     decoration: TextDecoration,
     decoration_color: Color,
+    _opacity: f32,
 ) {
     let Some(text) = layout_box.text() else {
         return;
     };
-    let color = layout_box.color();
+    let color = apply_opacity(layout_box.color(), _opacity);
     let rect = layout_box.content();
     let font_size = layout_box.font_size();
     let line_height = layout_box.line_height();
