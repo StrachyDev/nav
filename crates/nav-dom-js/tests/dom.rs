@@ -1967,6 +1967,28 @@ fn what_messages_cannot_carry_is_refused() {
     page.close().expect("the page closes");
 }
 
+/// A page whose messages post each other without end, at one instant of
+/// its clock, does not keep the embedder waiting: past a bound, moving the
+/// clock stops with a limit error, and the page stays usable.
+#[test]
+fn messages_without_end_are_bounded() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let mut page = Page::new(html, Limits::default(), false).expect("a page");
+    at_the_oracles_url(&mut page);
+    page.run_script(
+        "var n = 0; addEventListener('message', () => { n++; postMessage('', '*'); }); postMessage('', '*');",
+    )
+    .0
+    .expect("posts");
+    let tasks = page.advance(0.0);
+    let (last, _) = tasks.last().expect("tasks ran");
+    assert_eq!(last.as_ref().expect_err("bounded").kind(), ErrorKind::Limit);
+    let (result, _) = page.run_script("n");
+    assert_eq!(result.expect("reads").to_string(), "10000");
+    page.close().expect("the page closes");
+}
+
 /// Messages and their events go with the page, and a message's data with
 /// its event.
 #[test]

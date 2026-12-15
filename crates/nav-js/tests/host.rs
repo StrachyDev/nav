@@ -410,6 +410,11 @@ fn frozen_arrays_read_and_refuse_changes() {
         "a.fill(0)",
         "a.sort()",
         "a[0] = 2",
+        "a[0]++",
+        "a[0] += 1",
+        "[a[0]] = [1]",
+        "({x: a[1]} = {x: 2})",
+        "for (a[0] of [1]) {}",
         "a[5] = 2",
         "a.x = 1",
         "a.length = 0",
@@ -458,6 +463,35 @@ fn tasks_of_the_host_take_their_turn_among_timers() {
             "reference: {reference}"
         );
         realm.close().expect("the realm closes");
+    }
+}
+
+/// Tasks that queue each other at one instant, without the clock moving,
+/// would never let `advance` return: past a bound, it stops with a limit
+/// error, the rest left queued, and the realm stays usable.
+#[test]
+fn tasks_without_end_at_one_instant_are_bounded() {
+    let _turn = turn();
+    for reference in [false, true] {
+        let mut realm = realm(reference);
+        realm
+            .run_script("var n = 0; function again() { n++; counter.later(again); } again();")
+            .0
+            .expect("queues");
+        let tasks = realm.advance(0.0);
+        let (last, _) = tasks.last().expect("tasks ran");
+        assert_eq!(
+            last.as_ref().expect_err("bounded").kind(),
+            nav_js::ErrorKind::Limit,
+            "reference: {reference}"
+        );
+        assert_eq!(tasks.len(), 10_001, "reference: {reference}");
+        let (result, _) = realm.run_script("n");
+        assert_eq!(result.expect("reads").to_string(), "10001");
+        // A later advance goes on with what is left, as far again.
+        assert_eq!(realm.advance(0.0).len(), 10_001, "reference: {reference}");
+        realm.close().expect("the realm closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }
 }
 

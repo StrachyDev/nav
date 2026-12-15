@@ -3951,7 +3951,12 @@ ici et pour la suite (M6am à M6ao), dans `host.rs`, `realm.rs` et
 - `HostContext::queue_task` : une tâche de l'hôte, due à l'instant où elle
   est mise en file, rangée avec les minuteries par instant puis par ordre
   de création ; elle tourne hors de toute minuterie (celles qu'elle pose
-  commencent un nouvel emboîtement) ;
+  commencent un nouvel emboîtement). Des tâches qui se mettent en file
+  l'une l'autre ne font pas avancer l'horloge (les minuteries le font, par
+  le délai minimal des minuteries trop emboîtées) : `Realm::advance`
+  s'arrête après 10 000 tâches à un même instant, sur une erreur de
+  limite, le reste attendant l'appel suivant, plutôt que de ne jamais
+  rendre la main à l'embarqueur ;
 - `HostClass::promising` : les méthodes qui rendent une promesse rendent
   ce qu'elles lèveraient, contrôle du receveur compris, en promesse
   rejetée, le message d'`Illegal invocation` nommant alors la méthode et
@@ -4264,7 +4269,11 @@ qui contient autre chose qu'un objet (message non relevé) ;
 `includeUserActivation` vrai (Nav n'a pas d'activation par l'utilisateur) ;
 `postMessage` sans URL de l'embarqueur ou avec une origine opaque (un
 fichier ouvert par `nav-cli`) ; le constructeur de `MessageEvent`,
-`document.createEvent('MessageEvent')` et `initMessageEvent`.
+`document.createEvent('MessageEvent')` et `initMessageEvent`. Une page
+dont les messages s'envoient l'un l'autre sans fin, à un même instant :
+Chromium la fait tourner indéfiniment entre deux images, Nav s'arrête
+après 10 000 tâches à cet instant sur une erreur de limite (M6al), pour
+rendre la main à l'embarqueur.
 
 Vérification : 12 cas calculés par Chromium dans
 `tests/data/post-message.tsv` (`tests/data/gen-post-message.js` :
@@ -4358,6 +4367,7 @@ dans les deux interprètes.
 | 2026-12-15 | — | M6am | `IntersectionObserver` et `IntersectionObserverEntry` : interfaces, constructeur et ses contrôles, marges (sous-ensemble lu par Nav), seuils en simple précision, `thresholds` gelé, `root`, `delay`, `trackVisibility`, `unobserve`, `disconnect`, `takeRecords` ; `observe` d'un élément refusé (mise en page) | 12 cas identiques à Chromium, 36 refus ; YouTube : 9 scripts en échec (10 avant), plus aucun sur `IntersectionObserverEntry` |
 | 2026-12-15 | — | M6an | `Blob` de chaînes et de blobs : constructeur, `endings`, `type`, `size`, `slice` (`[Clamp]`), `text()` (UTF-8, réglé à la fin de la tâche courante, `HostContext::queue_task_later` de `nav-js`) ; tampons et vues typées, `arrayBuffer`, `bytes`, `stream`, `textStream` refusés | 12 cas identiques à Chromium, 9 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `Blob` (celui-ci s'arrête désormais sur le global `ArrayBuffer`) |
 | 2026-12-15 | — | M6ao | `window.postMessage` vers la même fenêtre : surcharges, options, cibles comparées à l'origine de la page (crate `url`), messages primitifs, `MessageEvent` livré par une tâche ; écouteurs d'un événement ciblant la fenêtre appelés dans l'ordre d'ajout ; clonage des objets, `transfer`, cibles invalides ou opaques refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `postMessage` (les deux s'arrêtent désormais sur `style` d'`HTMLElement`) |
+| 2026-12-15 | — | M6al, M6ao | `Realm::advance` borné à 10 000 tâches à un même instant (des tâches de l'hôte qui se mettent en file sans fin, des messages qui s'envoient l'un l'autre, ne bloquent plus l'embarqueur) ; balayage des tableaux gelés étendu (`++`, `+=`, déstructuration, `for…of`) | une page à messages sans fin rend la main sur une erreur de limite ; tests `nav-js` et `nav-dom-js` |
 
 ## 8. Questions ouvertes
 

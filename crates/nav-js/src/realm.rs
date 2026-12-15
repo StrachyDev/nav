@@ -98,6 +98,12 @@ struct Clock {
     running: Option<Running>,
 }
 
+/// The most tasks [`Realm::advance`] runs at one instant of the clock
+/// before it stops: tasks of the host may queue each other without end at
+/// one instant, where timers that do so move the clock (by the nesting
+/// clamp of the HTML standard).
+const MAX_TASKS_AT_ONE_INSTANT: usize = 10_000;
+
 /// A task the host queued.
 struct Queued {
     due: f64,
@@ -716,7 +722,31 @@ impl Engine {
     fn advance(&mut self, ms: f64, limits: Limits) -> Vec<(Result<Value, Error>, Vec<String>)> {
         let until = CLOCK.with(|clock| clock.borrow().now) + ms.max(0.0);
         let mut tasks = Vec::new();
-        while let Some(work) = next_work(until) {
+        // Tasks of the host that queue each other run at one instant: the
+        // clock would never move, nor this loop end. Past a bound, the
+        // rest waits for the next call.
+        let mut instant = f64::NEG_INFINITY;
+        let mut at_instant = 0;
+        loop {
+            let now = CLOCK.with(|clock| clock.borrow().now);
+            if now != instant {
+                instant = now;
+                at_instant = 0;
+            }
+            if at_instant == MAX_TASKS_AT_ONE_INSTANT {
+                tasks.push((
+                    Err(Error::new(
+                        ErrorKind::Limit,
+                        "the realm ran too many tasks at one instant of its clock",
+                    )),
+                    Vec::new(),
+                ));
+                return tasks;
+            }
+            let Some(work) = next_work(until) else {
+                break;
+            };
+            at_instant += 1;
             let result = match work {
                 Work::Timer(timer) => {
                     let result = heap::settle(match self {
@@ -999,9 +1029,11 @@ impl Realm {
     }
 
     /// Moves the realm's clock on by `ms` milliseconds, running every timer
-    /// due by then as a task followed by its microtasks. Returns, for each
-    /// task, its callback's result or what it threw, and the lines it
-    /// printed.
+    /// and task of the host due by then as a task followed by its
+    /// microtasks. Returns, for each task, its callback's result or what it
+    /// threw, and the lines it printed. Past 10 000 tasks at one instant,
+    /// it stops there with a limit error, the clock at that instant and the
+    /// rest queued for the next call.
     pub fn advance(&mut self, ms: f64) -> Vec<(Result<Value, Error>, Vec<String>)> {
         let Some(requests) = &self.requests else {
             return Vec::new();
