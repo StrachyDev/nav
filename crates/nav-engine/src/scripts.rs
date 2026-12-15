@@ -127,11 +127,11 @@ fn error_line(error: &nav_js::Error) -> String {
 }
 
 impl Scripts {
-    /// Runs the scripts of `html`, whose parse is `document`, in
+    /// Runs the scripts of `source`, whose parse is `document`, in
     /// `viewport` and with `visibility` if the embedder gave them, and
     /// returns the realm with the document they left.
     pub(crate) fn run(
-        html: &str,
+        source: &crate::Source,
         document: &Document,
         base: &Url,
         fetcher: &Fetcher,
@@ -139,8 +139,17 @@ impl Scripts {
         visibility: Option<nav_dom_js::Visibility>,
     ) -> Option<(Self, Document)> {
         let scripts = collect(document, base, fetcher);
-        let mut page = nav_dom_js::Page::new(html, nav_js::Limits::default(), false).ok()?;
+        let mut page =
+            nav_dom_js::Page::new(source.text(), nav_js::Limits::default(), false).ok()?;
         let mut output = Vec::new();
+        // What the response said: its policies, which Nav does not
+        // enforce, so that the page refuses what they would change.
+        let response = nav_dom_js::Response {
+            security_policies: source.security_policies().to_vec(),
+        };
+        if let Err(error) = page.set_response(response) {
+            output.push(error_line(&error));
+        }
         // What the browser is, from the fetcher that loads the page: the
         // `User-Agent` it sends, whether it reaches the network; `nav-net`
         // keeps no cookies, so none set would be kept.

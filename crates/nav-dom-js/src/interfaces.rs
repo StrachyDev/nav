@@ -190,6 +190,48 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Illegal,
     },
+    // From tests/data/gen-trusted-types.js, checked by
+    // tests/data/trusted-types.tsv.
+    Chromium {
+        name: "TrustedTypePolicyFactory",
+        parent: "",
+        members: "emptyHTML emptyScript defaultPolicy createPolicy getAttributeType getPropertyType getTypeMapping isHTML isScript isScriptURL",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
+    Chromium {
+        name: "TrustedTypePolicy",
+        parent: "",
+        members: "name createHTML createScript createScriptURL",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
+    Chromium {
+        name: "TrustedHTML",
+        parent: "",
+        members: "toJSON toString",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
+    Chromium {
+        name: "TrustedScript",
+        parent: "",
+        members: "toJSON toString",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
+    Chromium {
+        name: "TrustedScriptURL",
+        parent: "",
+        members: "toJSON toString",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
     Chromium {
         name: "MathMLElement",
         parent: "Element",

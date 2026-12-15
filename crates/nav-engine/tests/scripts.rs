@@ -10,6 +10,25 @@ use nav_engine::{
     Display, Document, NodeData, NodeId, Page, PageLoader, Url, Viewport, Visibility, file_url,
 };
 
+/// Serves `response`, raw, to one request on the loopback interface.
+fn serve_once(response: String) -> Url {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok() && line.trim_end() != "" {
+            line.clear();
+        }
+        let _ = stream.write_all(response.as_bytes());
+    });
+    Url::parse(&format!("http://{address}/page")).expect("server URL")
+}
+
 fn load(html: &str) -> Page {
     PageLoader::offline()
         .with_scripts(true)
@@ -194,4 +213,38 @@ fn scripts_see_the_user_agent_sent_and_the_visibility_given() {
             "nav-js: Unsupported: `hidden` of `Document` is not supported yet: the embedder gave the page no visibility"
         ]
     );
+}
+
+/// The page hears the `Content-Security-Policy` its response came with:
+/// Nav enforces none, so what one requiring Trusted Types would change is
+/// refused, and nothing changes without one.
+#[test]
+fn scripts_see_the_security_policies_of_the_response() {
+    let body = "<p id=p></p><script>document.getElementById('p').innerHTML = '<b>x</b>'; console.log('set');</script>";
+    let response = |headers: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let loader = PageLoader::new().with_scripts(true);
+    let page = loader
+        .load(&serve_once(response(
+            "Content-Security-Policy: base-uri 'self'\r\n",
+        )))
+        .expect("loads");
+    assert_eq!(page.script_output(), ["set"]);
+    for header in [
+        "Content-Security-Policy: base-uri 'self'\r\nContent-Security-Policy: require-trusted-types-for 'script'\r\n",
+        "Content-Security-Policy-Report-Only: require-trusted-types-for 'script'\r\n",
+    ] {
+        let page = loader.load(&serve_once(response(header))).expect("loads");
+        assert_eq!(
+            page.script_output(),
+            [
+                "nav-js: Unsupported: setting `innerHTML` with anything but a `TrustedHTML`, in a page whose Content-Security-Policy requires Trusted Types, is not supported yet"
+            ],
+            "{header}"
+        );
+    }
 }

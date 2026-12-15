@@ -64,6 +64,17 @@ pub struct Navigator {
     pub cookies: bool,
 }
 
+/// What the embedder knows of the response the document came in. A page
+/// given none has no response: no header restricts it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Response {
+    /// The values of its `Content-Security-Policy` headers and of its
+    /// `Content-Security-Policy-Report-Only` headers, as the server sent
+    /// them. Nav enforces none of them; what they would change in what
+    /// scripts see is refused (docs/compilation.md, M6aj).
+    pub security_policies: Vec<String>,
+}
+
 /// A document and the realm whose scripts change it.
 pub struct Page {
     realm: Realm,
@@ -230,6 +241,16 @@ impl Page {
     pub fn set_navigator(&mut self, navigator: Navigator) -> Result<(), Error> {
         let (result, _) = self.realm.run_host(move |_| {
             dom::set_navigator(navigator);
+            Ok(())
+        });
+        result.map(|_| ())
+    }
+
+    /// Tells the page what the response its document came in said, before
+    /// its scripts run.
+    pub fn set_response(&mut self, response: Response) -> Result<(), Error> {
+        let (result, _) = self.realm.run_host(move |_| {
+            dom::set_response(&response);
             Ok(())
         });
         result.map(|_| ())

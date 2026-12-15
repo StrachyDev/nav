@@ -84,7 +84,7 @@ impl Page {
         );
         let base_url = document_base_url(parsed.document(), source.url());
         let scripts = crate::scripts::Scripts::run(
-            source.text(),
+            &source,
             parsed.document(),
             &base_url,
             fetcher,

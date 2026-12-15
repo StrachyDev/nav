@@ -97,13 +97,19 @@ impl PageLoader {
     pub fn load(&self, url: &Url) -> Result<Page, LoadError> {
         let resource = self.fetcher.fetch(url)?;
         let html = document_html(&resource)?;
-        Ok(self.load_html(resource.url().clone(), html))
+        let source = Source::from_text(resource.url().clone(), html)
+            .with_security_policies(resource.security_policies().to_vec());
+        Ok(self.load_source(source))
     }
 
     /// Builds a page from HTML that is already in memory, such as an error
     /// page, resolving its subresources against `url`.
     pub fn load_html(&self, url: Url, html: impl Into<String>) -> Page {
-        let source = Source::from_text(url, html);
+        self.load_source(Source::from_text(url, html))
+    }
+
+    /// Builds a page from `source`.
+    fn load_source(&self, source: Source) -> Page {
         #[cfg(feature = "scripts")]
         if self.scripts {
             return Page::from_source_with_scripts(

@@ -99,6 +99,7 @@ impl Fetcher {
                 status: 200,
                 content_type: Some("text/html; charset=utf-8".to_owned()),
                 body: Vec::new(),
+                security_policies: Vec::new(),
             }),
             "http" | "https" => self.fetch_http(url),
             scheme => Err(FetchError::UnsupportedScheme(scheme.to_owned())),
@@ -129,6 +130,7 @@ impl Fetcher {
             status: 200,
             content_type: content_type_for_path(&path).map(str::to_owned),
             body,
+            security_policies: Vec::new(),
         })
     }
 
@@ -162,6 +164,22 @@ impl Fetcher {
             .get("content-type")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        // Each header may come more than once; the report-only ones change
+        // what the page's scripts see too.
+        let mut security_policies = Vec::new();
+        for name in [
+            "content-security-policy",
+            "content-security-policy-report-only",
+        ] {
+            security_policies.extend(
+                response
+                    .headers()
+                    .get_all(name)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .map(str::to_owned),
+            );
+        }
         let mut final_url =
             Url::parse(&response.get_uri().to_string()).unwrap_or_else(|_| request_url.clone());
         if final_url.fragment().is_none() {
@@ -179,6 +197,7 @@ impl Fetcher {
             status,
             content_type,
             body,
+            security_policies,
         })
     }
 }
@@ -206,6 +225,9 @@ pub struct Resource {
     pub(crate) status: u16,
     pub(crate) content_type: Option<String>,
     pub(crate) body: Vec<u8>,
+    /// The values of its `Content-Security-Policy` headers, then of its
+    /// `Content-Security-Policy-Report-Only` headers.
+    pub(crate) security_policies: Vec<String>,
 }
 
 impl Resource {
@@ -216,7 +238,22 @@ impl Resource {
             status,
             content_type,
             body,
+            security_policies: Vec::new(),
         }
+    }
+
+    /// The same resource, as if it came with these values of
+    /// `Content-Security-Policy` headers, for tests.
+    pub fn with_security_policies(mut self, policies: Vec<String>) -> Self {
+        self.security_policies = policies;
+        self
+    }
+
+    /// Returns the values of its `Content-Security-Policy` headers, then of
+    /// its `Content-Security-Policy-Report-Only` headers, as the server sent
+    /// them; empty for local resources.
+    pub fn security_policies(&self) -> &[String] {
+        &self.security_policies
     }
 
     /// Returns the final URL, after redirects.
@@ -409,6 +446,7 @@ fn directory_listing(url: &Url, path: &Path) -> io::Result<Resource> {
         status: 200,
         content_type: Some("text/html; charset=utf-8".to_owned()),
         body: html.into_bytes(),
+        security_policies: Vec::new(),
     })
 }
 

@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use nav_dom_js::{Navigator, Page, Viewport, Visibility};
+use nav_dom_js::{Navigator, Page, Response, Viewport, Visibility};
 use nav_js::{ErrorKind, Limits, Value};
 
 /// Tests of this file run one at a time: one of them counts live objects.
@@ -1287,6 +1287,12 @@ fn what_the_navigator_and_the_visibility_do_not_know_is_refused() {
         (as_shown, "document.prerendering"),
         (as_shown, "document.wasDiscarded"),
     ];
+    expect_refusals(html, cases);
+}
+
+/// Runs each script in a page `setup` prepares, in both interpreters, and
+/// checks that the engine refuses it.
+fn expect_refusals(html: &str, cases: &[(Setup, &str)]) {
     for (setup, script) in cases {
         for reference in [false, true] {
             let mut page = Page::new(html, Limits::default(), reference).expect("a page");
@@ -1301,5 +1307,152 @@ fn what_the_navigator_and_the_visibility_do_not_know_is_refused() {
             );
             page.close().expect("the page closes");
         }
+    }
+}
+
+/// `trustedTypes`, its policies, the values they make, and the sinks that
+/// take them, in a page without a policy that requires them;
+/// `tests/data/gen-trusted-types.js` generates the table.
+#[test]
+fn trusted_types_are_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/trusted-types.tsv"), 17);
+}
+
+/// Gives `page` the response of a page whose policy requires Trusted
+/// Types, as YouTube's does.
+fn requiring_trusted_types(page: &mut Page) {
+    page.set_response(Response {
+        security_policies: vec![
+            "base-uri 'self'".to_owned(),
+            "require-trusted-types-for 'script'".to_owned(),
+        ],
+    })
+    .expect("gives the response");
+}
+
+/// What works in a page whose policy requires Trusted Types;
+/// `tests/data/gen-trusted-types-required.js` generates the table, the
+/// policy in a `<meta>` of the head where Nav's pages have it from the
+/// response.
+#[test]
+fn trusted_types_work_where_a_policy_requires_them() {
+    let _turn = turn();
+    check_table_with(
+        include_str!("data/trusted-types-required.tsv"),
+        4,
+        requiring_trusted_types,
+    );
+}
+
+/// What Trusted Types would answer from tables Nav does not have, the
+/// error Chromium rewrites, and what a policy that requires them or lists
+/// their names would change, are refused.
+#[test]
+fn what_trusted_types_cannot_answer_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><div id=d></div></body></html>";
+    let bare: Setup = |_| {};
+    let required: Setup = requiring_trusted_types;
+    let names: Setup = |page| {
+        page.set_response(Response {
+            security_policies: vec!["trusted-types a b, script-src 'none'".to_owned()],
+        })
+        .expect("gives the response");
+    };
+    // Directive names are ASCII case-insensitive.
+    let capitalized: Setup = |page| {
+        page.set_response(Response {
+            security_policies: vec!["Require-Trusted-Types-For 'script'".to_owned()],
+        })
+        .expect("gives the response");
+    };
+    let policy = "const p = trustedTypes.createPolicy('p', {createHTML: (s) => s, createScript: (s) => s, createScriptURL: (s) => s}); const d = document.getElementById('d');";
+    let cases: Vec<(Setup, String)> = vec![
+        (bare, "trustedTypes.getAttributeType('script', 'src')".to_owned()),
+        (bare, "trustedTypes.getPropertyType('div', 'innerHTML')".to_owned()),
+        (bare, "trustedTypes.getTypeMapping()".to_owned()),
+        (
+            bare,
+            "trustedTypes.createPolicy('p', {createHTML: () => ({toString() { throw new Error('x'); }})}).createHTML('')".to_owned(),
+        ),
+        (
+            bare,
+            "try { trustedTypes.createPolicy('p', {createHTML: () => ({toString() { return {}; }})}).createHTML(''); } catch (e) {}".to_owned(),
+        ),
+        (required, format!("{policy} d.innerHTML = '<b>x</b>'")),
+        (required, format!("{policy} d.innerHTML = null")),
+        (required, format!("{policy} d.innerHTML = p.createScript('x')")),
+        (
+            required,
+            format!("{policy} trustedTypes.createPolicy('default', {{createHTML: (s) => s}}); d.innerHTML = 'x'"),
+        ),
+        (required, format!("{policy} d.setAttribute('onclick', 'go()')")),
+        (required, format!("{policy} d.setAttribute('onclick', p.createHTML('go()'))")),
+        (required, format!("{policy} d.setAttribute('onx', 'go()')")),
+        (
+            required,
+            format!("{policy} document.createElement('script').setAttribute('src', '/a.js')"),
+        ),
+        (
+            required,
+            format!("{policy} document.createElement('iframe').setAttribute('srcdoc', p.createScript('x'))"),
+        ),
+        (
+            required,
+            format!("{policy} document.createElement('embed').setAttribute('src', '/e')"),
+        ),
+        (
+            required,
+            format!("{policy} document.createElement('object').setAttribute('data', '/o')"),
+        ),
+        (capitalized, format!("{policy} d.innerHTML = 'x'")),
+        (names, "trustedTypes.createPolicy('a', {})".to_owned()),
+        // A policy in a `<meta>` child of the head, there before the
+        // scripts or put there by one, and kept once seen.
+        (
+            bare,
+            format!("{policy} const m = document.createElement('meta'); m.setAttribute('http-equiv', 'Content-Security-Policy'); m.setAttribute('content', \"require-trusted-types-for 'script'\"); document.head.appendChild(m); d.innerHTML = 'x'"),
+        ),
+        (
+            bare,
+            format!("{policy} const m = document.createElement('meta'); m.setAttribute('http-equiv', 'content-security-policy'); m.setAttribute('content', 'trusted-types a'); document.head.appendChild(m); d.innerHTML = 'x'; document.head.removeChild(m); trustedTypes.createPolicy('b', {{}})"),
+        ),
+    ];
+    let cases: Vec<(Setup, &str)> = cases
+        .iter()
+        .map(|(setup, script)| (*setup, script.as_str()))
+        .collect();
+    expect_refusals(html, &cases);
+    // A policy of the document's own head, from the parser.
+    let head = "<!doctype html><html><head><meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"></head><body><div id=d></div></body></html>";
+    expect_refusals(
+        head,
+        &[(bare, "document.getElementById('d').innerHTML = 'x'")],
+    );
+}
+
+/// Values no script holds any more are forgotten, and the policies' kept
+/// callbacks go with the page.
+#[test]
+fn trusted_values_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let limits = Limits {
+        max_objects: 9_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const p = trustedTypes.createPolicy('p', {createHTML: (s) => s}); p.self = p; let last; for (let i = 0; i < 5000; i++) last = p.createHTML('x' + i); String(last) + String(trustedTypes.emptyHTML)",
+        );
+        assert_eq!(
+            result.expect("runs").to_string(),
+            "\"x4999\"",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }
 }

@@ -19,6 +19,8 @@ use nav_js::{
 
 use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
+mod trusted;
+
 // The interfaces, numbered by their place in `Dom::classes`.
 const EVENT_TARGET: u32 = 0;
 const NODE: u32 = 1;
@@ -41,9 +43,14 @@ const UI_EVENT: u32 = 17;
 const POINTER_EVENT: u32 = 18;
 const WINDOW_PROPERTIES: u32 = 19;
 const NAVIGATOR: u32 = 20;
+const TRUSTED_TYPE_POLICY_FACTORY: u32 = 21;
+const TRUSTED_TYPE_POLICY: u32 = 22;
+const TRUSTED_HTML: u32 = 23;
+const TRUSTED_SCRIPT: u32 = 24;
+const TRUSTED_SCRIPT_URL: u32 = 25;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 21;
+const FIRST_GENERATED: u32 = 26;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -74,7 +81,8 @@ thread_local! {
             "EventTarget", "Node", "Document", "Element", "HTMLElement", "CharacterData",
             "Text", "Comment", "DocumentType", "Event", "MouseEvent", "Window", "Performance",
             "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
-            "PointerEvent", "WindowProperties", "Navigator",
+            "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
+            "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -779,6 +787,8 @@ pub(crate) struct Dom {
     visibility: Cell<Option<crate::Visibility>>,
     /// What the embedder said of the browser, if it said it.
     navigator: RefCell<Option<crate::Navigator>>,
+    /// The policies of `trustedTypes` and the values they made.
+    trusted: RefCell<trusted::Trusted>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -965,6 +975,15 @@ pub(crate) fn set_visibility(visibility: crate::Visibility) -> Result<(), Error>
 pub(crate) fn set_navigator(navigator: crate::Navigator) {
     if let Some(dom) = DOM.with(|dom| dom.borrow().clone()) {
         *dom.navigator.borrow_mut() = Some(navigator);
+    }
+}
+
+/// Tells the page what the response its document came in said.
+pub(crate) fn set_response(response: &crate::Response) {
+    if let Some(dom) = DOM.with(|dom| dom.borrow().clone()) {
+        for policy in &response.security_policies {
+            dom.restrict(trusted::Restrictions::of(policy));
+        }
     }
 }
 
@@ -1939,6 +1958,7 @@ impl Dom {
             depth: Cell::new(0),
             visibility: Cell::new(None),
             navigator: RefCell::new(None),
+            trusted: RefCell::new(trusted::Trusted::default()),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2460,6 +2480,7 @@ impl Host for Dom {
                             ("top", false),
                             ("performance", false),
                             ("navigator", false),
+                            ("trustedTypes", false),
                             ("innerWidth", false),
                             ("innerHeight", false),
                             ("scrollX", false),
@@ -2525,6 +2546,7 @@ impl Host for Dom {
                     .collect(),
             ),
         ];
+        classes.extend(trusted::classes());
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2535,7 +2557,12 @@ impl Host for Dom {
     }
 
     fn release(&self, object: HostObject) {
-        self.events.borrow_mut().remove(&object.id);
+        // Each transient class numbers its objects on its own.
+        if is_event_class(object.class) {
+            self.events.borrow_mut().remove(&object.id);
+        } else if trusted::is_value_class(object.class) {
+            self.trusted.borrow_mut().release(object.id);
+        }
     }
 
     fn globals(&self) -> Vec<(&'static str, HostValue)> {
@@ -2608,6 +2635,9 @@ impl Host for Dom {
         if member.class == NAVIGATOR {
             return self.navigator_member(member.name);
         }
+        if trusted::is_class(member.class) {
+            return self.trusted_member(cx, member, this, &args);
+        }
         if member.class == PERFORMANCE {
             return match member.name {
                 // The realm's clock, which is virtual.
@@ -2640,6 +2670,7 @@ impl Host for Dom {
                     id: 0,
                 })),
                 ("navigator", Access::Get) => Ok(HostValue::Object(THE_NAVIGATOR)),
+                ("trustedTypes", Access::Get) => Ok(HostValue::Object(trusted::THE_FACTORY)),
                 (name, Access::Get) if WINDOW_REPLACEABLE.contains(&name) => {
                     self.viewport_member(name)
                 }
@@ -3047,10 +3078,16 @@ impl Host for Dom {
             ("setAttribute", Access::Call) => {
                 need(2)?;
                 let name = cx.to_string(&arg(0))?;
-                let value = cx.to_string(&arg(1))?;
-                let mut document = self.document.borrow_mut();
-                let name = attribute_name(&document, node, &name, "setAttribute")?;
-                document
+                // `(TrustedType or DOMString)`: a trusted value gives its own
+                // string, whatever its `toString` says.
+                let value = match self.trusted_data(cx, &arg(1), trusted::ANY) {
+                    Some(data) => data,
+                    None => cx.to_string(&arg(1))?,
+                };
+                let name = attribute_name(&self.document.borrow(), node, &name, "setAttribute")?;
+                self.check_attribute_sink(cx, node, &name, &arg(1))?;
+                self.document
+                    .borrow_mut()
                     .set_attribute(node, &name, &value)
                     .map_err(tree_error)?;
                 Ok(HostValue::Undefined)
@@ -3069,11 +3106,17 @@ impl Host for Dom {
             }
             ("title", Access::Set) => Err(unsupported("setting `title` is not supported yet")),
             ("innerHTML", Access::Set) => {
-                // `[LegacyNullToEmptyString]`.
-                let text = match arg(0) {
-                    HostValue::Null => Arc::from(""),
-                    other => cx.to_string(&other)?,
+                // `(TrustedHTML or [LegacyNullToEmptyString] DOMString)`:
+                // a `TrustedHTML` gives its own string; the other trusted
+                // values are strings like any object.
+                let text = match self.trusted_data(cx, &arg(0), &[TRUSTED_HTML]) {
+                    Some(data) => data,
+                    None => match arg(0) {
+                        HostValue::Null => Arc::from(""),
+                        other => cx.to_string(&other)?,
+                    },
                 };
+                self.check_sink(cx, &arg(0), TRUSTED_HTML, "setting `innerHTML`")?;
                 let context = {
                     let document = self.document.borrow();
                     match document.node(node).map(nav_dom::Node::data) {

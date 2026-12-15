@@ -38,6 +38,7 @@ pub(crate) fn decode_data_url(url: &Url) -> Option<Resource> {
         status: 200,
         content_type: Some(content_type),
         body,
+        security_policies: Vec::new(),
     })
 }
 

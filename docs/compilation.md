@@ -3669,6 +3669,136 @@ les deux interprètes. `nav-net` : l'en-tête `User-Agent` d'une requête est
 refuse `hidden` sans visibilité. `nav-cli` : page visible, hors ligne pour
 un fichier.
 
+### M6aj — `trustedTypes` (étape 6, reprise pour YouTube)
+
+Un script de YouTube lit `globalThis.trustedTypes` et appelle
+`createPolicy`. Relevé dans Chromium 156, sur une page vide servie en HTTP,
+chaque cas dans un cadre `srcdoc`.
+
+**Ce que fait Chromium sans politique qui les exige.**
+
+- Cinq interfaces sans parent, qu'on ne peut ni appeler ni construire
+  (`Illegal constructor`) : `TrustedTypePolicyFactory` (`createPolicy`,
+  `isHTML`, `isScript`, `isScriptURL`, méthodes de longueur 1 ;
+  `emptyHTML`, `emptyScript`, `defaultPolicy`, accesseurs `get` seul ;
+  `getAttributeType`, `getPropertyType`, `getTypeMapping`),
+  `TrustedTypePolicy` (`name` ; `createHTML`, `createScript`,
+  `createScriptURL`, de longueur 1), et `TrustedHTML`, `TrustedScript`,
+  `TrustedScriptURL` (`toString` et `toJSON`, de longueur 0).
+- `trustedTypes` est un seul objet, le même par `window`, `self` et
+  `globalThis`, sans propriété propre, en lecture seule (en mode strict,
+  `Cannot set property trustedTypes of #<Window> which has only a getter`).
+- `createPolicy(nom, options)` convertit le nom (`DOMString` : `5` donne
+  `"5"`, `null` `"null"`, un symbole lève `Failed to execute 'createPolicy'
+  on 'TrustedTypePolicyFactory': Cannot convert a Symbol value to a
+  string`), puis lit dans les options, si elles ne sont ni `undefined` ni
+  `null`, `createHTML`, `createScript` et `createScriptURL`, dans cet ordre,
+  chacun `undefined` ou une fonction (`null` compris, le reste lève `Failed
+  to read the 'createHTML' property from 'TrustedTypePolicyOptions': The
+  given value is not a function.`) ; des options qui ne sont pas un objet
+  lèvent `The provided value is not of type 'TrustedTypePolicyOptions'.`
+  Tout nom est permis, le même plusieurs fois (deux politiques distinctes),
+  sauf `default` une seconde fois : `Policy with name "default" already
+  exists.` ; la politique `default` est alors `defaultPolicy`, `null`
+  avant.
+- `createHTML(entrée, ...autres)` convertit l'entrée en chaîne, puis
+  appelle la fonction des options avec elle et les autres arguments tels
+  quels, `this` indéfini (la fenêtre pour une fonction hors du mode
+  strict) ; sans fonction : `Policy p's TrustedTypePolicyOptions did not
+  specify a 'createHTML' member.` Ce qu'elle rend devient une chaîne
+  (`null` et `undefined` la chaîne vide), dans un `TrustedHTML` neuf ; un
+  symbole lève `Failed to execute 'invoke' on 'CreateHTMLCallback': Failed
+  to execute 'createHTML' on 'TrustedTypePolicy': Cannot convert a Symbol
+  value to a string`, et ce que la conversion lève d'autre voit son message
+  préfixé de `Failed to execute 'invoke' on 'CreateHTMLCallback': `.
+- Une valeur sûre n'a pas de propriété propre ; `toString`, `toJSON`,
+  `String`, les gabarits, `JSON.stringify` donnent sa chaîne ; `isHTML`
+  n'est vrai que pour un vrai `TrustedHTML` (ni chaîne, ni
+  `Object.create(TrustedHTML.prototype)`). `emptyHTML` et `emptyScript`
+  sont chacun un seul objet, de chaîne vide.
+- Les puits prennent les chaînes et les valeurs sûres : `innerHTML` et
+  `setAttribute` prennent la chaîne propre d'une valeur du bon type, même
+  si son `toString` a été remplacé ; `innerHTML` convertit un
+  `TrustedScript` comme tout objet (par son `toString`), `setAttribute`
+  prend la chaîne propre des trois types ; `textContent` convertit toujours
+  par `toString`. La politique `default` n'est pas consultée.
+- Un `<meta http-equiv="Content-Security-Policy">` du corps n'est pas
+  appliqué : seuls ceux de la tête le sont.
+
+**YouTube exige les valeurs sûres.** Sa réponse porte
+`Content-Security-Policy: require-trusted-types-for 'script'`. Sous une
+telle politique, Chromium refuse une chaîne dans un puits : il la passe à
+la politique `default` s'il y en a une, sinon lève un `TypeError` et
+signale une violation (événement `securitypolicyviolation`, message de la
+console). Les puits sont ceux de `trustedTypes.getTypeMapping()` :
+`innerHTML` et `outerHTML` de tout élément (`TrustedHTML`), 363 attributs
+de gestionnaires d'événements connus (`TrustedScript`), `src` et
+`href` de `script`, `src` d'`embed`, `data` et `codebase` d'`object`
+(`TrustedScriptURL`), `srcdoc` d'`iframe` (`TrustedHTML`), et `text`,
+`textContent`, `innerText`, `src` de `HTMLScriptElement`. Relevé dans des
+cadres dont la tête porte la politique : les politiques se font comme sans
+elle, et les puits prennent les valeurs du type qu'ils veulent (et les
+chaînes ailleurs : `title`, `data-x`, `textContent` d'un `div`).
+
+**Ce que Nav fournit.** Les cinq interfaces et `trustedTypes` sur la
+fenêtre, avec les conversions, les messages et l'ordre relevés. Les
+valeurs sont des objets transitoires de l'hôte (M6s), oubliés quand les
+scripts les lâchent ; `emptyHTML` et `emptyScript` sont gardés pour la vie
+de la page. Les politiques sont gardées pour la vie de la page, avec les
+fonctions de leurs options (leur enveloppe l'est comme celle d'un nœud).
+`innerHTML` prend la chaîne propre d'un `TrustedHTML`, `setAttribute` celle
+des trois types ; les autres membres convertissent par `toString`, comme
+Chromium.
+
+Pour savoir si une politique exige les valeurs sûres, la page reçoit sa
+réponse : `nav-net` garde les valeurs des en-têtes
+`Content-Security-Policy` et `Content-Security-Policy-Report-Only`
+(`Resource::security_policies`), `nav-engine` les porte dans la `Source`
+(`Source::with_security_policies`, par `PageLoader::load`) et les donne à
+la page avant les scripts, par `Page::set_response(Response)` de
+`nav-dom-js`. La page y lit, et dans les `<meta http-equiv>` enfants de sa
+tête (relus à chaque puits, gardés une fois vus, comme Chromium applique
+une politique insérée), deux faits : une directive
+`require-trusted-types-for`, et une directive `trusted-types`. Nav
+n'applique aucune politique : ce qu'elles changeraient est refusé. Une
+`Page` sans réponse (les tests, un fichier) n'en a aucune.
+
+**Refusé.** `getAttributeType`, `getPropertyType`, `getTypeMapping` (des
+tables de puits que Nav n'a pas) ; une exception levée en convertissant ce
+que rend la fonction d'une politique (Chromium en réécrit le message, sans
+qu'on sache si c'est le même objet). Sous `require-trusted-types-for`, d'un
+en-tête (même `Report-Only`, où Chromium consulte la politique `default`
+et signale) ou de la tête : `innerHTML` donné autre chose qu'un
+`TrustedHTML` (`null` compris), `setAttribute` d'un attribut de puits
+donné autre chose que sa valeur sûre — tout nom commençant par `on`, un
+peu plus que Chromium, qui laisse passer une chaîne dans `onx`. Sous une
+directive `trusted-types`, qui restreint les noms : `createPolicy`.
+
+**Écarts gardés.** `trustedTypes` est sur `Window.prototype` (Chromium
+l'a propre à la fenêtre, comme `navigator`, M6ah). Une politique est
+gardée pour la vie de la page même quand plus rien ne la tient. Un
+`<meta>` dont le `content` change après son insertion est lu tel qu'il est
+au prochain puits (Chromium garde la politique de l'insertion). Nav
+n'applique pas le reste des politiques : en particulier, YouTube autorise
+ses scripts par `script-src 'nonce-…' 'strict-dynamic'`, que Nav ne
+vérifie pas (écart antérieur, non traité ici).
+
+Vérification : 17 cas calculés par Chromium dans
+`tests/data/trusted-types.tsv` (`tests/data/gen-trusted-types.js` : les
+interfaces et la liste triée des noms propres de leurs prototypes,
+l'objet `trustedTypes`, les descripteurs, les écritures, `createPolicy` et
+ses options, la politique `default`, les fonctions appelées et ce qu'elles
+rendent, les valeurs, `isHTML` et ses sœurs, `emptyHTML`, les receveurs,
+les puits avec et sans `toString` remplacé, la politique `default` non
+consultée, une politique dans le corps) et 4 dans
+`tests/data/trusted-types-required.tsv`
+(`tests/data/gen-trusted-types-required.js`, la politique dans la tête,
+donnée à la page de Nav par sa réponse) ; 21 refus ; 5 000 valeurs faites
+sans que les objets s'accumulent, dans les deux interprètes. `nav-net` :
+les deux en-têtes sont gardés, dans l'ordre. `nav-engine` : une page servie
+avec une politique qui exige les valeurs sûres refuse une chaîne dans
+`innerHTML`, une page sans elle la prend.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3741,6 +3871,7 @@ un fichier.
 | 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 37 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
 | 2026-12-15 | — | M6ah | `visibilityState`, `hidden`, `webkitVisibilityState`, `webkitHidden` donnés par l'embarqueur (`Visibility`, `PageLoader::with_visibility`, `nav-cli`, `nav-viewer`), fixes pour la vie de la page ; `navigator` et l'interface `Navigator` : chaînes fixées par HTML, `webdriver`, `pdfViewerEnabled`, `doNotTrack`, `javaEnabled()`, `platform` sous Windows, `userAgent` et `appVersion` (l'en-tête `User-Agent` que `nav-net` envoie, désormais public), `onLine` d'après le `Fetcher`, `cookieEnabled` faux ; changement de visibilité, `vendor`, langues, matériel et les autres membres de Chromium refusés | 12 cas identiques à Chromium (6 de visibilité, 6 de `navigator`), 34 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `visibilityState` ni `navigator` (à leur place : `userAgentData` de `Navigator` et le global `CustomEvent`) |
+| 2026-12-15 | — | M6aj | `trustedTypes` : `TrustedTypePolicyFactory`, politiques, `TrustedHTML`/`TrustedScript`/`TrustedScriptURL` transitoires, `isHTML` et ses sœurs, `emptyHTML`, `defaultPolicy`, puits `innerHTML` et `setAttribute` qui prennent la chaîne propre ; en-têtes `Content-Security-Policy` gardés par `nav-net` et donnés à la page (`Page::set_response`), `<meta>` de la tête lus ; sous `require-trusted-types-for` (celle de YouTube), un puits sans sa valeur sûre refusé ; sous `trusted-types`, `createPolicy` refusé ; `getAttributeType`, `getPropertyType`, `getTypeMapping` refusés | 21 cas identiques à Chromium (17 sans politique, 4 sous `require-trusted-types-for`), 21 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `trustedTypes` (celui-ci s'arrête désormais sur `postMessage` de `Window`) |
 
 ## 8. Questions ouvertes
 

@@ -20,6 +20,8 @@ pub struct Source {
     url: Url,
     path: Option<PathBuf>,
     text: String,
+    /// The `Content-Security-Policy` values of the response it came in.
+    security_policies: Vec<String>,
 }
 
 impl Source {
@@ -43,6 +45,7 @@ impl Source {
             url,
             path: Some(path),
             text,
+            security_policies: Vec::new(),
         })
     }
 
@@ -57,7 +60,21 @@ impl Source {
             url,
             path,
             text: text.into(),
+            security_policies: Vec::new(),
         }
+    }
+
+    /// The same source, from a response that came with these values of
+    /// `Content-Security-Policy` headers (report-only ones included).
+    pub fn with_security_policies(mut self, policies: Vec<String>) -> Self {
+        self.security_policies = policies;
+        self
+    }
+
+    /// Returns the `Content-Security-Policy` values of the response the
+    /// document came in: none for a local file.
+    pub fn security_policies(&self) -> &[String] {
+        &self.security_policies
     }
 
     /// Returns the URL of the document.

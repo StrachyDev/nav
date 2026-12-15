@@ -140,6 +140,33 @@ fn fetches_http_with_metadata() {
     assert_eq!(resource.charset(), Some("ISO-8859-1"));
     // The fragment is kept on the resource URL but never sent.
     assert_eq!(resource.url().fragment(), Some("section"));
+    assert!(resource.security_policies().is_empty());
+}
+
+#[test]
+fn keeps_the_content_security_policies() {
+    let body = "<p>hi</p>";
+    let base = serve(
+        vec![(
+            "/page",
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: base-uri 'self'\r\nContent-Security-Policy-Report-Only: trusted-types a\r\ncontent-security-policy: require-trusted-types-for 'script'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )],
+        1,
+    );
+    let resource = Fetcher::new()
+        .fetch(&base.join("page").expect("URL"))
+        .expect("fetch page");
+    assert_eq!(
+        resource.security_policies(),
+        [
+            "base-uri 'self'",
+            "require-trusted-types-for 'script'",
+            "trusted-types a"
+        ]
+    );
 }
 
 #[test]
