@@ -20,6 +20,7 @@ use nav_paint::{
 };
 use nav_text::TextEngine;
 
+use crate::forms;
 use crate::subresources::{SubresourceRequest, fetch_subresources};
 use crate::{Source, SourceError};
 
@@ -227,6 +228,64 @@ impl Page {
         None
     }
 
+    /// Returns the GET form submission target of the submit control under
+    /// `(x, y)`, in document coordinates.
+    ///
+    /// Like [`Self::link_at`], this walks up from the topmost box so clicking
+    /// a label inside a button still submits. Non-GET forms and controls that
+    /// do not submit return `None`.
+    pub fn form_at(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+    ) -> Option<Url> {
+        let node = layout.hit_test(x, y, scroll_x)?;
+        if !forms::is_submit_control(self.document(), node) {
+            return None;
+        }
+        self.form_for_control(node)
+    }
+
+    /// Returns the GET form submission target triggered by `control`.
+    ///
+    /// The control's own name and value are included when it is a submit
+    /// button; other successful controls are serialized in tree order.
+    pub fn form_for_control(&self, control: NodeId) -> Option<Url> {
+        let form = forms::owner(self.document(), control)?;
+        let submitter = forms::is_submit_control(self.document(), control).then_some(control);
+        forms::submission_url(self.document(), self.base_url(), form, submitter)
+    }
+
+    /// Whether `node` is a text-like form control whose value can be edited.
+    pub fn is_text_control(&self, node: NodeId) -> bool {
+        forms::is_text_control(self.document(), node)
+    }
+
+    /// Returns the current value of a form control.
+    pub fn control_value(&self, node: NodeId) -> String {
+        forms::control_value(self.document(), node)
+    }
+
+    /// Sets the value of a text-like form control and refreshes styles that
+    /// may depend on it through `attr()`. Returns whether `node` was editable.
+    pub fn set_control_value(&mut self, node: NodeId, value: &str) -> bool {
+        if !forms::is_text_control(self.parsed.document(), node) {
+            return false;
+        }
+        if self
+            .parsed
+            .document_mut()
+            .set_attribute(node, "value", value)
+            .is_err()
+        {
+            return false;
+        }
+        self.restyle();
+        true
+    }
+
     /// Returns the document `y` coordinate to scroll to for a URL fragment:
     /// the top of the element whose `id` (or, for `<a>`, `name`) matches it.
     /// An empty fragment and `top` scroll to the top of the document.
@@ -316,13 +375,18 @@ impl Page {
         if self.viewport_width == viewport_width {
             return false;
         }
+        self.viewport_width = viewport_width;
+        self.restyle();
+        true
+    }
+
+    /// Recomputes the style tree from the current document, program and width.
+    fn restyle(&mut self) {
         // Compute into a local first: the program and document are borrowed
         // from `self` while the old styles are still in place.
         let styles =
-            StyleTree::compute_with_program(self.document(), &self.program, viewport_width);
+            StyleTree::compute_with_program(self.document(), &self.program, self.viewport_width);
         self.styles = styles;
-        self.viewport_width = viewport_width;
-        true
     }
 
     /// Returns the styles computed for every node of the document.

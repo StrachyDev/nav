@@ -11,6 +11,7 @@
 //! asks: which link is under the pointer, where a `#fragment` is, what the
 //! title is.
 
+mod forms;
 mod loader;
 mod page;
 mod source;

@@ -16,7 +16,7 @@ Fonctionnel :
 - Rendu headless (`nav-paint`) : display list, fonds, texte (TrueType embarquée via `nav-text`, fallback bitmap 5x7), images JPEG/PNG/GIF/WebP/ICO lissées par moyennage de la zone source, contours arrondis, ascenseurs superposés pour la page et les conteneurs scrollables, export PPM ; couleur d'effacement du canvas issue du fond de `html` ou, si transparent, de `body`.
 - CLI (`nav-cli`) : dump DOM/styles/layout + `--out rendu.ppm`, rendu à partir du layout déjà calculé ; `--width`/`--height` choisissent le viewport et `--scroll-x balise|#id|.classe=pixels` capture une zone horizontale.
 - Réseau (`nav-net`) : `Fetcher` pour `http`/`https` (`ureq` + `rustls`/`ring`), `file` (index des dossiers), `data` et `about:blank` ; décodage des encodages (`encoding_rs`) ; interprétation de la barre d'adresse. `PageLoader` (`nav-engine`) charge une page et ses feuilles/images par URL, en parallèle.
-- Navigateur (`nav-viewer`) : barre d'adresse, précédent/suivant/recharger/arrêter, liens cliquables, ancres, historique avec défilement restauré, chargement en arrière-plan, pages d'accueil et d'erreur, zoom, presse-papiers.
+- Navigateur (`nav-viewer`) : barre d'adresse, précédent/suivant/recharger/arrêter, liens cliquables, formulaires `GET` (champs texte éditables, sérialisation des contrôles), ancres, historique avec défilement restauré, chargement en arrière-plan, pages d'accueil et d'erreur, zoom, presse-papiers.
 - Viewer (`nav-viewer`, `winit` + `softbuffer`) : affichage logiciel + scroll vertical et horizontal par conteneur, layout conservé entre les frames et reconstruit seulement au redimensionnement ; barres de défilement superposées, pouce déplaçable et clic sur la piste ; snap horizontal `mandatory`/`proximity` sur enfants directs ; titre avec le nom du fichier, taille de fenêtre initiale via `--width`/`--height`, rechargement `R`/`F5` avec conservation de la dernière frame en cas d'erreur.
 - Page de démo : `examples/demo.html` ; smoke test flexbox : `examples/flex.html`.
 - JavaScript expérimental (`nav-js`, `nav-dom-js`, `nav-browser`) : scripts classiques d’une page exécutés dans l’ordre du document avant styles/layout, sur option (`--scripts`, `--scripts-reference`), désactivés par défaut. Modules, `document.write`, `defer`/`async`, `DOMContentLoaded`/`load`, minuteries après chargement et invalidation fine restent absents.
@@ -366,7 +366,7 @@ glisser-déposer, boutons précédent/suivant de la souris), que l'outil de
 capture n'a pas pu piloter sur la machine de développement.
 
 Reste à faire, par ordre d'utilité :
-- formulaires `GET` (la recherche DuckDuckGo et beaucoup de sites en dépendent) ;
+- dessiner les contrôles de formulaire dans la page (valeur, curseur, cases à cocher) et gérer `POST` ;
 - cookies (sessions, bandeaux de consentement) ;
 - onglets ; cache HTTP ; HTTP/2 ;
 - étendre `::before`/`::after` : plusieurs images dans un même `content`,

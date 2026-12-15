@@ -157,6 +157,9 @@ pub struct ViewerApp {
     /// Text engine for the toolbar and status bubble.
     ui_text: Arc<TextEngine>,
     address: AddressBar,
+    /// Focused text-like form control and the editor holding its value.
+    focused_control: Option<NodeId>,
+    form_field: AddressBar,
     chrome_hover: Option<ChromeTarget>,
     chrome_pressed: Option<ChromeTarget>,
     selecting_text: bool,
@@ -222,6 +225,8 @@ impl ViewerApp {
             chrome,
             ui_text,
             address: AddressBar::default(),
+            focused_control: None,
+            form_field: AddressBar::default(),
             chrome_hover: None,
             chrome_pressed: None,
             selecting_text: false,
@@ -314,6 +319,8 @@ impl ViewerApp {
     // ----- navigation -------------------------------------------------
 
     fn navigate(&mut self, url: Url, kind: NavigationKind) {
+        // Commit a field the person was typing before leaving the page.
+        self.blur_form_field();
         if !matches!(url.scheme(), "http" | "https" | "file" | "data" | "about") {
             self.show_status(format!("Liens « {}: » non pris en charge", url.scheme()));
             return;
@@ -426,6 +433,8 @@ impl ViewerApp {
         self.scroll_drag = None;
         self.hovered_link = None;
         self.pressed_link = None;
+        self.focused_control = None;
+        self.form_field.blur();
         self.pending_scroll = restore;
         self.pending_fragment = if restore.is_none() {
             url.fragment().map(str::to_owned)
@@ -819,22 +828,114 @@ impl ViewerApp {
     fn link_under_cursor(&self) -> Option<Url> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        self.page().link_at(layout, x, y, &self.scroll_x)
+        self.page()
+            .link_at(layout, x, y, &self.scroll_x)
+            .or_else(|| self.page().form_at(layout, x, y, &self.scroll_x))
     }
 
-    /// Recomputes what is under the pointer: toolbar control, link, cursor.
+    /// Returns the editable form control under the pointer, if any.
+    fn control_under_cursor(&self) -> Option<NodeId> {
+        let layout = self.layout.as_ref()?;
+        let (x, y) = self.document_point()?;
+        let node = layout.hit_test(x, y, &self.scroll_x)?;
+        self.page().is_text_control(node).then_some(node)
+    }
+
+    /// Writes the editor's text back to the focused control and clears focus.
+    fn blur_form_field(&mut self) {
+        let Some(node) = self.focused_control.take() else {
+            return;
+        };
+        let value = self.form_field.text().to_owned();
+        self.page.page_mut().set_control_value(node, &value);
+        self.form_field.blur();
+        self.invalidate_page();
+    }
+
+    /// Types into the focused form field, or submits its form on Enter.
+    fn form_field_key(
+        &mut self,
+        event: &KeyEvent,
+        character: Option<&str>,
+        shortcut: bool,
+        shift: bool,
+    ) {
+        let word = shortcut;
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                let Some(node) = self.focused_control.take() else {
+                    return;
+                };
+                let value = self.form_field.text().to_owned();
+                self.page.page_mut().set_control_value(node, &value);
+                self.form_field.blur();
+                let target = self.page().form_for_control(node);
+                self.invalidate_page();
+                if let Some(url) = target {
+                    self.navigate(url, NavigationKind::Push);
+                }
+            }
+            Key::Named(NamedKey::Escape | NamedKey::Tab) => self.blur_form_field(),
+            Key::Named(NamedKey::Backspace) => self.form_field.backspace(word),
+            Key::Named(NamedKey::Delete) => self.form_field.delete(word),
+            Key::Named(NamedKey::ArrowLeft) => self.form_field.move_left(shift, word),
+            Key::Named(NamedKey::ArrowRight) => self.form_field.move_right(shift, word),
+            Key::Named(NamedKey::Home) => self.form_field.move_home(shift),
+            Key::Named(NamedKey::End) => self.form_field.move_end(shift),
+            _ if shortcut => match character {
+                Some("a") => self.form_field.select_all(),
+                Some("c") => {
+                    let text = self.form_field.selected_text().to_owned();
+                    if !text.is_empty()
+                        && let Some(clipboard) = self.clipboard()
+                    {
+                        let _ = clipboard.set_text(text);
+                    }
+                }
+                Some("x") => {
+                    let text = self.form_field.cut();
+                    if !text.is_empty()
+                        && let Some(clipboard) = self.clipboard()
+                    {
+                        let _ = clipboard.set_text(text);
+                    }
+                }
+                Some("v") => {
+                    if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) {
+                        self.form_field.insert(&text);
+                    }
+                }
+                _ => return,
+            },
+            _ => match event.text.as_deref() {
+                Some(text) if !text.chars().all(char::is_control) => self.form_field.insert(text),
+                _ => return,
+            },
+        }
+        if self.focused_control.is_some() {
+            self.show_status(format!("Saisie : {}", self.form_field.text()));
+        }
+        self.request_redraw();
+    }
+
+    /// Recomputes what is under the pointer: toolbar control, target, cursor.
     fn update_hover(&mut self) {
         let chrome = self.chrome_layout();
-        let (hover, link) = if self.cursor.1 < chrome.height as f32 {
-            (chrome.hit(self.cursor.0, self.cursor.1), None)
+        let (hover, link, text_field) = if self.cursor.1 < chrome.height as f32 {
+            (chrome.hit(self.cursor.0, self.cursor.1), None, false)
         } else if self.scroll_drag.is_some() {
-            (None, None)
+            (None, None, false)
         } else {
-            (None, self.link_under_cursor())
+            (
+                None,
+                self.link_under_cursor(),
+                self.control_under_cursor().is_some(),
+            )
         };
-        let icon = match (hover, &link) {
-            (Some(ChromeTarget::Address), _) => CursorIcon::Text,
-            (_, Some(_)) => CursorIcon::Pointer,
+        let icon = match (hover, &link, text_field) {
+            (Some(ChromeTarget::Address), _, _) => CursorIcon::Text,
+            (_, _, true) => CursorIcon::Text,
+            (_, Some(_), _) => CursorIcon::Pointer,
             _ => CursorIcon::Default,
         };
         if icon != self.cursor_icon {
@@ -853,6 +954,7 @@ impl ViewerApp {
     fn mouse_pressed(&mut self) {
         let chrome = self.chrome_layout();
         if self.cursor.1 < chrome.height as f32 {
+            self.blur_form_field();
             let target = chrome.hit(self.cursor.0, self.cursor.1);
             self.chrome_pressed = target;
             if target == Some(ChromeTarget::Address) {
@@ -891,7 +993,21 @@ impl ViewerApp {
         if self.begin_scroll(x, y) {
             return;
         }
-        self.pressed_link = self.link_under_cursor();
+        let target = self.link_under_cursor();
+        let control = self.control_under_cursor();
+        if let Some(node) = control {
+            self.blur_form_field();
+            let value = self.page().control_value(node);
+            self.focused_control = Some(node);
+            self.form_field.set_text(value);
+            self.form_field.focus_and_select_all();
+            self.address.blur();
+            self.show_status("Champ de formulaire : saisissez votre texte".to_owned());
+            self.request_redraw();
+            return;
+        }
+        self.blur_form_field();
+        self.pressed_link = target;
     }
 
     fn mouse_released(&mut self) {
@@ -1010,6 +1126,8 @@ impl ViewerApp {
 
         if self.address.is_focused() {
             self.address_key(event, character.as_deref(), shortcut, shift);
+        } else if self.focused_control.is_some() {
+            self.form_field_key(event, character.as_deref(), shortcut, shift);
         } else {
             self.page_key(event, shift);
         }

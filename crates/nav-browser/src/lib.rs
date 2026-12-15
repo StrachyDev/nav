@@ -65,6 +65,12 @@ impl ScriptedPage {
         &self.page
     }
 
+    /// Returns the engine page for host edits that do not come from scripts,
+    /// such as a value typed into a form field.
+    pub fn page_mut(&mut self) -> &mut Page {
+        &mut self.page
+    }
+
     /// Returns the CSS pixel width used for the current styles.
     pub fn viewport_width(&self) -> f32 {
         self.viewport_width

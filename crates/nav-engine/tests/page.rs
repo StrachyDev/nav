@@ -421,3 +421,176 @@ fn loads_images_generated_by_pseudo_element_content() {
     assert_eq!(image_box.content().width, 7.0);
     assert_eq!(image_box.content().height, 5.0);
 }
+
+fn find_control(document: &Document, name: &str) -> Option<NodeId> {
+    let root = document.root();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data())
+            && element.attribute("name") == Some(name)
+        {
+            return Some(node);
+        }
+        stack.extend(document.children(node));
+    }
+    None
+}
+
+#[test]
+fn serializes_get_form_controls_in_tree_order() {
+    let directory = test_dir("page-get-form");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"results.html\" method=\"GET\">\
+         <input name=\"q\" value=\"rust &amp; web\">\
+         <input type=\"hidden\" name=\"page\" value=\"1\">\
+         <input type=\"checkbox\" name=\"safe\" checked>\
+         <input type=\"checkbox\" name=\"off\">\
+         <select name=\"lang\"><option value=\"en\">English</option>\
+         <option value=\"fr\" selected>Français</option></select>\
+         <textarea name=\"note\">hello world</textarea>\
+         <button type=\"submit\" name=\"go\" value=\"yes\">Go</button>\
+         <button type=\"button\" name=\"ignored\" value=\"no\">No</button>\
+         </form></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let submit = find_control(page.document(), "go").expect("submit button");
+    let url = page.form_for_control(submit).expect("submission URL");
+
+    let pairs: Vec<_> = url.query_pairs().into_owned().collect();
+    assert_eq!(
+        pairs,
+        [
+            ("q".to_owned(), "rust & web".to_owned()),
+            ("page".to_owned(), "1".to_owned()),
+            ("safe".to_owned(), "on".to_owned()),
+            ("lang".to_owned(), "fr".to_owned()),
+            ("note".to_owned(), "hello world".to_owned()),
+            ("go".to_owned(), "yes".to_owned()),
+        ]
+    );
+    assert!(url.as_str().contains("q=rust+%26+web"));
+    assert!(url.as_str().contains("note=hello+world"));
+    assert_eq!(
+        url.path(),
+        path.with_file_name("results.html").to_str().expect("path")
+    );
+}
+
+#[test]
+fn typed_field_value_is_used_by_form_submission() {
+    let directory = test_dir("page-get-form-typing");
+    let path = directory.join("search.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"go.html\"><input name=\"q\"><input type=\"submit\" value=\"Go\"></form>\
+         </body></html>",
+    )
+    .expect("write fixture");
+
+    let mut page = Page::load(&path).expect("load page");
+    let field = find_control(page.document(), "q").expect("query field");
+    assert!(page.is_text_control(field));
+    assert_eq!(page.control_value(field), "");
+    assert!(page.set_control_value(field, "nav & rust"));
+    assert_eq!(page.control_value(field), "nav & rust");
+    assert!(!page.set_control_value(page.document().root(), "ignored"));
+
+    // Pressing Enter in the field submits without a submit button's pair.
+    let url = page.form_for_control(field).expect("submission URL");
+    assert_eq!(url.query(), Some("q=nav+%26+rust"));
+}
+
+#[test]
+fn ignores_unsupported_forms_and_disabled_controls() {
+    let directory = test_dir("page-get-form-limits");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"post.html\" method=\"post\">\
+         <input name=\"q\" value=\"ignored\"><button>Go</button></form>\
+         <form action=\"ok.html\">\
+         <input name=\"disabled\" value=\"no\" disabled>\
+         <fieldset disabled><input name=\"grouped\" value=\"no\"></fieldset>\
+         <input name=\"kept\" value=\"yes\"><button>Go</button></form>\
+         <input name=\"outside\" value=\"no\">\
+         </body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let buttons: Vec<_> = {
+        let mut found = Vec::new();
+        let mut stack = vec![page.document().root()];
+        while let Some(node) = stack.pop() {
+            if let Some(NodeData::Element(element)) = page.document().node(node).map(|n| n.data())
+                && element.name().eq_ignore_ascii_case("button")
+            {
+                found.push(node);
+            }
+            stack.extend(page.document().children(node));
+        }
+        found
+    };
+    let submissions: Vec<_> = buttons
+        .iter()
+        .filter_map(|button| page.form_for_control(*button))
+        .collect();
+    assert_eq!(submissions.len(), 1, "the POST form must not submit");
+    assert_eq!(submissions[0].query(), Some("kept=yes"));
+    let outside = find_control(page.document(), "outside").expect("outside input");
+    assert_eq!(page.form_for_control(outside), None);
+}
+
+#[test]
+fn finds_get_submit_controls_by_hit_testing() {
+    let directory = test_dir("page-get-form-hit-test");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body style=\"margin:0\">\
+         <form action=\"go.html\"><button style=\"display:block;width:100px;height:20px\">\
+         Go</button></form></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let layout = page.layout(300.0);
+    let button_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| {
+            candidate.node().is_some_and(|node| {
+                page.document()
+                    .node(node)
+                    .map(|node| node.data())
+                    .is_some_and(|data| matches!(data, NodeData::Element(element) if element.name().eq_ignore_ascii_case("button")))
+            }) && candidate.content().width > 0.0
+        })
+        .expect("button box");
+    let rect = button_box.content();
+    let url = page
+        .form_at(
+            &layout,
+            rect.x + rect.width / 2.0,
+            rect.y + rect.height / 2.0,
+            &HashMap::new(),
+        )
+        .expect("submission at the button");
+    assert_eq!(url.path().rsplit('/').next(), Some("go.html"));
+    assert_eq!(
+        page.form_at(
+            &layout,
+            rect.x - 5.0,
+            rect.y + rect.height / 2.0,
+            &HashMap::new()
+        ),
+        None
+    );
+}

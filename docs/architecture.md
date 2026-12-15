@@ -164,7 +164,10 @@ Responsabilité actuelle :
   arbre de disposition et rasteriser à la demande, éventuellement zoomé ;
   refuser les ressources `file:` d'un document qui n'est pas lui-même `file:` ;
   répondre aux questions de l'interface : titre, lien sous un point
-  (`link_at`, via `LayoutTree::hit_test`), position d'un `#fragment`.
+  (`link_at`, via `LayoutTree::hit_test`), cible d'un formulaire `GET`
+   (`form_at`/`form_for_control`, sérialisation des contrôles réussis avec
+   `query_pairs_mut`), position d'un `#fragment` ; le viewer conserve la valeur
+   des champs texte dans le DOM via `set_control_value`.
 
 Responsabilités futures :
 
@@ -1198,9 +1201,9 @@ celles des dépendances actuelles et futures sont documentées dans
 3. Ajouter des golden tests de disposition/display list et des benchmarks
    avant d'attaquer l'incrémental.
 4. Étudier `wgpu` dans un spike isolé.
-5. Interaction et réseau : faits (navigation, liens, historique). Suivants
-   naturels : formulaires `GET`, cookies, onglets, cache HTTP, puis
-   invalidation fine pour éviter de recalculer toute la page.
+5. Interaction et réseau : faits (navigation, liens, historique, formulaires
+   `GET`). Suivants naturels : dessin des contrôles, `POST`, cookies, onglets,
+   cache HTTP, puis invalidation fine pour éviter de recalculer toute la page.
 
 ## Non-objectifs actuels
 
@@ -1208,7 +1211,7 @@ celles des dépendances actuelles et futures sont documentées dans
   sans modules, `document.write`, `defer`/`async`, ni invalidation fine ;
 - moteur CSS complet ;
 - rendu GPU ;
-- formulaires, cookies, cache HTTP et HTTP/2 ;
+- dessin des contrôles et `POST`, cookies, cache HTTP et HTTP/2 ;
 - abstractions de plateforme ;
 - optimisation prématurée de la mémoire ou du CPU ;
 - compatibilité avec l'ensemble du Web.

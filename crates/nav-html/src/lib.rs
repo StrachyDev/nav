@@ -69,6 +69,12 @@ impl ParsedDocument {
         &self.document
     }
 
+    /// Returns the parsed document for in-place edits, such as a form field
+    /// value typed by the host.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.document
+    }
+
     /// Consumes the result and returns the parsed document.
     pub fn into_document(self) -> Document {
         self.document
