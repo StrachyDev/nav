@@ -58,3 +58,22 @@ Notes de version, tenues au fil de la version. Branche `js-compiler-0.2`, partie
 - Chaînes : 800 cas et programmes comparés à Node, plus 16 000 programmes aléatoires sans écart, et 37 refus.
 - `check.sh` : 686 tests passés.
 - YouTube : 9 scripts en échec (11 avant). Le script principal passe les demi-paires et s'arrête désormais sur `BigInt64Array`.
+
+## 15 décembre 2026 (soir) — On mesure le Web
+
+### Nouveautés
+- Nav mesure désormais ce qu'il sait faire sur un corpus fixe de 110 sites, mondiaux et français (`nav-corpus`, liste dans `corpus/sites.txt`).
+- Pour chaque script d'une page, Nav dit s'il est allé au bout, et sinon pourquoi (`nav --script-report`).
+- Le résumé compte d'abord les vraies pages, sans les murs anti-robots, les pages d'erreur et les pages minuscules.
+- Un tableau « premier blocage » montre ce qui arrête chaque page en premier, donc ce qui en débloquera le plus.
+
+### Trouvé grâce au corpus (à corriger)
+- Trois bogues de l'analyseur qui rejettent du JavaScript valide : `in` dans une tête de `for`, des redéclarations légales, les commentaires `<!--` / `-->`.
+- Environ un quart des sites bloque Nav à l'entrée (Cloudflare, DataDome…) à cause de son User-Agent inconnu.
+
+### Chiffres
+- Vraies pages : 83 sites sur 110. **49,8 % des scripts vont au bout** (19 % des octets). Le relevé, refait une seconde fois, donne le même résultat à 0,3 point près.
+- Une seule page passe entièrement, et ce n'est probablement pas la vraie page.
+- Premiers blocages : `currentScript` (8 pages), `document.cookie` (5), fonctions dans un bloc (5), modules (4), `localStorage` (4).
+- Refus les plus répandus : trous dans les tableaux (27 sites), fonctions dans un bloc (22), `document.cookie` (19), tête de `for` (18), générateurs (18), `currentScript` (17 sites, 253 scripts).
+- Un relevé prend un peu plus d'une minute ; il est daté dans `corpus/results/2026-12-15.md`.
