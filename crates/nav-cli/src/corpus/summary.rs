@@ -3,10 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The summary of a run of the corpus, in Markdown, in French like the
-//! project's documents: the totals, the causes of refusal ranked by the
-//! sites they block, the uncaught exceptions, what did not run, and the
-//! sites that may not have served their real page. `corpus/README.md`
-//! says how to read it.
+//! project's documents: first over the sites that served their real page
+//! (the totals, the first failure that stops each page, the causes of
+//! refusal ranked by the sites they block), then over every site (the
+//! same totals and causes, the uncaught exceptions, what did not run, the
+//! sites that may not have served their real page, the detail of each
+//! site). `corpus/README.md` says how to read it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -294,6 +296,46 @@ fn host(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+/// Words of a title, in lower case, that show a challenge, a consent wall
+/// or an error page rather than the site's page.
+const HINTS: &[&str] = &[
+    "just a moment",
+    "un instant",
+    "attention required",
+    "access denied",
+    "accès refusé",
+    "captcha",
+    "robot",
+    "are you human",
+    "verify",
+    "vérif",
+    "security check",
+    "consent",
+    "before you continue",
+    "avant de continuer",
+    "pardon our interruption",
+    "blocked",
+    "bloqué",
+    "forbidden",
+    "unavailable",
+    "indisponible",
+    "error",
+    "erreur",
+    "denied",
+    "not found",
+    "challenge",
+];
+
+/// The bytes of HTML under which a page is likely a wall, not the site's.
+const SMALL_PAGE: u64 = 2048;
+
+/// The word of `title` that shows a challenge, a consent wall or an error
+/// page, if any.
+fn title_hint(title: &str) -> Option<&'static str> {
+    let title = title.to_lowercase();
+    HINTS.iter().copied().find(|word| title.contains(word))
+}
+
 /// What a site's title or size says of a page that may not be the real
 /// one, if anything.
 fn suspicion(url: &str, report: &Report) -> Vec<String> {
@@ -313,106 +355,97 @@ fn suspicion(url: &str, report: &Report) -> Vec<String> {
     if host(&page.url) != host(url) {
         clues.push(format!("redirigé vers `{}`", host(&page.url)));
     }
-    let title = page.title.to_lowercase();
-    const WORDS: &[&str] = &[
-        "just a moment",
-        "un instant",
-        "attention required",
-        "access denied",
-        "accès refusé",
-        "captcha",
-        "robot",
-        "are you human",
-        "verify",
-        "vérif",
-        "security check",
-        "consent",
-        "before you continue",
-        "avant de continuer",
-        "pardon our interruption",
-        "blocked",
-        "bloqué",
-        "forbidden",
-        "unavailable",
-        "indisponible",
-        "error",
-        "erreur",
-        "denied",
-        "not found",
-        "challenge",
-    ];
-    if let Some(word) = WORDS.iter().find(|word| title.contains(*word)) {
+    if let Some(word) = title_hint(&page.title) {
         clues.push(format!("titre « {word} »"));
     }
-    if page.bytes < 2048 {
+    if page.bytes < SMALL_PAGE {
         clues.push(format!("HTML de {} octets", page.bytes));
     }
     clues
 }
 
-/// The summary of the run whose `settings` and `sites` are given.
-pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String {
-    let setting = |key: &str| {
-        settings
-            .iter()
-            .rev()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_str())
-    };
-    let results: Vec<SiteResult> = sites.iter().map(SiteResult::of).collect();
+/// Whether `report` shows that its site served its real page: a whole
+/// report of a loaded page, with a 2xx status, a title without a hint of a
+/// challenge, a consent wall or an error, and at least 2 KB of HTML. A
+/// redirect to another host does not exclude it: `zoom.us` to `zoom.com`,
+/// `yahoo.com` to `fr.yahoo.com` serve their site's page. A site stopped
+/// at the time limit, or whose `nav` died, has no page line: it is not
+/// counted.
+fn real_page(report: &Report) -> bool {
+    report.ended
+        && report.error.is_none()
+        && report.page.as_ref().is_some_and(|page| {
+            page.status
+                .is_some_and(|status| (200..300).contains(&status))
+                && title_hint(&page.title).is_none()
+                && page.bytes >= SMALL_PAGE
+        })
+}
 
-    // Every record, with its category and whether an earlier record of
-    // its page had failed.
-    let mut counts: HashMap<Category, Counts> = HashMap::new();
-    let mut refusals: HashMap<String, Tally> = HashMap::new();
-    let mut exceptions: HashMap<String, Tally> = HashMap::new();
-    let mut others: HashMap<String, Tally> = HashMap::new();
-    let mut fetches: HashMap<String, Tally> = HashMap::new();
-    let mut data_blocks: HashMap<String, Tally> = HashMap::new();
-    let mut after_scripts: HashSet<usize> = HashSet::new();
-    struct PerSite {
-        counted: usize,
-        ran: usize,
-        after_errors: usize,
-        first_blocker: Option<String>,
-    }
-    let mut per_site = Vec::new();
-    for (index, site) in sites.iter().enumerate() {
-        let mut summary = PerSite {
-            counted: 0,
-            ran: 0,
-            after_errors: 0,
-            first_blocker: None,
-        };
+/// What the summary keeps of one site.
+#[derive(Default)]
+struct PerSite {
+    /// Scripts that count (Chrome would run them).
+    counted: usize,
+    /// Of those, the scripts that ran to the end.
+    ran: usize,
+    /// Failures outside the scripts: events, timers, setup steps, and the
+    /// exceptions of listeners and timers.
+    after_errors: usize,
+    /// The first failure, in the order of execution, that stops something
+    /// Chrome would run: its kind, where, and its cause (shortened).
+    first_blocker: Option<String>,
+    /// The same, whole and without where it happened: what the ranking of
+    /// first failures groups.
+    first_cause: Option<String>,
+}
+
+/// The counts of a set of sites.
+#[derive(Default)]
+struct Tables {
+    counts: HashMap<Category, Counts>,
+    refusals: HashMap<String, Tally>,
+    exceptions: HashMap<String, Tally>,
+    others: HashMap<String, Tally>,
+    fetches: HashMap<String, Tally>,
+    data_blocks: HashMap<String, Tally>,
+    /// Measured sites with a failure outside the scripts.
+    after_scripts: HashSet<usize>,
+}
+
+impl Tables {
+    /// Counts the records of `site`, of rank `index`, whose report is whole
+    /// when `measured`; returns what the summary keeps of the site.
+    fn add(&mut self, index: usize, site: &Site, measured: bool) -> PerSite {
+        let mut summary = PerSite::default();
         let Some(report) = &site.report else {
-            per_site.push(summary);
-            continue;
+            return summary;
         };
-        let measured = matches!(results[index], SiteResult::Measured);
         let mut records: Vec<&Record> = report.records.iter().collect();
         if !report.ended
             && let Some(unfinished) = &report.unfinished
         {
             records.push(unfinished);
         }
+        // Whether an earlier record of the page had failed.
         let mut troubled = false;
         for record in records {
             let category = Category::of(record);
             if record.outcome == Outcome::Reported {
                 summary.after_errors += 1;
                 if measured {
-                    after_scripts.insert(index);
+                    self.after_scripts.insert(index);
                 }
                 let first = !troubled;
                 troubled = true;
-                exceptions
+                self.exceptions
                     .entry(normalize("Uncaught", &record.message))
                     .or_default()
                     .add(index, record, first, false);
                 continue;
             }
             if record.what == What::Script {
-                let entry = counts.entry(category).or_default();
+                let entry = self.counts.entry(category).or_default();
                 entry.scripts += 1;
                 entry.bytes += record.bytes.unwrap_or(0);
                 entry.sites.insert(index);
@@ -425,7 +458,7 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
             } else if category != Category::Ran && category != Category::Unfinished {
                 summary.after_errors += 1;
                 if measured {
-                    after_scripts.insert(index);
+                    self.after_scripts.insert(index);
                 }
             }
             // A `src` that answers an error status does not run in Chrome
@@ -448,22 +481,26 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
                     What::Timers => " (minuteries)".to_owned(),
                     What::Setup => format!(" (mise en place, `{}`)", record.name),
                 };
-                summary.first_blocker = Some(if normalized.is_empty() {
-                    format!("{}{what}", category.short())
+                let short = category.short();
+                if normalized.is_empty() {
+                    summary.first_blocker = Some(format!("{short}{what}"));
+                    summary.first_cause = Some(short.to_owned());
                 } else {
-                    format!("{}{what} : {}", category.short(), truncate(&normalized, 80))
-                });
+                    summary.first_blocker =
+                        Some(format!("{short}{what} : {}", truncate(&normalized, 80)));
+                    summary.first_cause = Some(format!("{short} : {normalized}"));
+                }
             }
             let first = !troubled;
             troubled = true;
             let table = match category {
-                Category::Refused | Category::Masked => &mut refusals,
-                Category::Uncaught => &mut exceptions,
+                Category::Refused | Category::Masked => &mut self.refusals,
+                Category::Uncaught => &mut self.exceptions,
                 Category::Limit
                 | Category::Syntax
                 | Category::Internal
-                | Category::RealmStopped => &mut others,
-                Category::Fetch => &mut fetches,
+                | Category::RealmStopped => &mut self.others,
+                Category::Fetch => &mut self.fetches,
                 _ => continue,
             };
             let key = match category {
@@ -485,71 +522,26 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
                 } else {
                     record.message.clone()
                 };
-                data_blocks
+                self.data_blocks
                     .entry(kind)
                     .or_default()
                     .add(index, record, false, true);
             }
         }
-        per_site.push(summary);
+        summary
     }
+}
 
-    let mut out = String::new();
-    let date = setting("date").unwrap_or("?");
-    let _ = writeln!(out, "# Mesure du corpus — {date}\n");
-    let _ = writeln!(
-        out,
-        "Relevé par `nav-corpus` (`corpus/README.md` dit la méthode et ses limites) : {} sites \
-         de `corpus/sites.txt`, page d'accueil seule, User-Agent de Nav, {} chargements à la \
-         fois, {} s au plus par site ; Nav {}{}. Durée du relevé : {} s.\n",
-        sites.len(),
-        setting("jobs").unwrap_or("?"),
-        setting("timeout").unwrap_or("?"),
-        setting("nav-version").unwrap_or("?"),
-        setting("label")
-            .filter(|label| !label.is_empty())
-            .map(|label| format!(", {label}"))
-            .unwrap_or_default(),
-        setting("wall")
-            .and_then(|wall| wall.parse::<f64>().ok())
-            .map_or("?".to_owned(), seconds),
-    );
-
-    // Sites.
-    let measured = results
-        .iter()
-        .filter(|result| matches!(result, SiteResult::Measured))
-        .count();
-    let count = |f: fn(&SiteResult) -> bool| results.iter().filter(|result| f(result)).count();
-    let _ = writeln!(out, "## Totaux\n");
-    let _ = writeln!(out, "| Sites | Nombre |\n| --- | ---: |");
-    let _ = writeln!(out, "| listés | {} |", sites.len());
-    let _ = writeln!(out, "| mesurés (rapport complet) | {measured} |");
-    let _ = writeln!(
-        out,
-        "| page non chargée par Nav | {} |",
-        count(|result| matches!(result, SiteResult::LoadFailed(_)))
-    );
-    let _ = writeln!(
-        out,
-        "| temps limite atteint | {} |",
-        count(|result| matches!(result, SiteResult::Timeout))
-    );
-    let _ = writeln!(
-        out,
-        "| arrêt de `nav` (panique, pile…) | {} |",
-        count(|result| matches!(result, SiteResult::Crashed(_)))
-    );
-    let _ = writeln!(
-        out,
-        "| pas de rapport | {} |\n",
-        count(|result| matches!(result, SiteResult::NoReport(_)))
-    );
-
-    let measured_sites: Vec<usize> = (0..sites.len())
-        .filter(|&index| matches!(results[index], SiteResult::Measured))
-        .collect();
-    let with_scripts: Vec<usize> = measured_sites
+/// The sentence on the sites of `indices` (measured) whose scripts all
+/// ran, `noun` naming them (« Sites mesurés », « Vraies pages »).
+fn write_all_ran(
+    out: &mut String,
+    noun: &str,
+    indices: &[usize],
+    per_site: &[PerSite],
+    tables: &Tables,
+) {
+    let with_scripts: Vec<usize> = indices
         .iter()
         .copied()
         .filter(|&index| per_site[index].counted > 0)
@@ -565,20 +557,24 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
         .count();
     let _ = writeln!(
         out,
-        "Sites mesurés dont tous les scripts vont au bout : **{} sur {}** ({}) ; sans erreur non \
-         plus hors des scripts (exception d'un écouteur ou d'une minuterie, `DOMContentLoaded`, \
-         `load`, mise en place) : {} ({}). Sites mesurés sans aucun script compté : {}. Sites \
-         mesurés avec une erreur hors des scripts : {}.\n",
+        "{noun} dont tous les scripts vont au bout : **{} sur {}** ({}) ; sans erreur non plus \
+         hors des scripts (exception d'un écouteur ou d'une minuterie, `DOMContentLoaded`, \
+         `load`, mise en place) : {} ({}). {noun} sans aucun script compté : {}. {noun} avec une \
+         erreur hors des scripts : {}.\n",
         all_ran.len(),
         with_scripts.len(),
         percent(all_ran.len() as u64, with_scripts.len() as u64),
         all_clean,
         percent(all_clean as u64, with_scripts.len() as u64),
-        measured_sites.len() - with_scripts.len(),
-        after_scripts.len(),
+        indices.len() - with_scripts.len(),
+        tables.after_scripts.len(),
     );
+}
 
-    // Scripts.
+/// The table of what became of the scripts counted in `tables`, its first
+/// header `heading`.
+fn write_scripts(out: &mut String, heading: &str, tables: &Tables) {
+    let counts = &tables.counts;
     let counted_scripts: usize = CATEGORIES
         .iter()
         .filter(|category| category.counted())
@@ -591,7 +587,7 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
         .sum();
     let _ = writeln!(
         out,
-        "| Scripts (tous les sites, partiels compris) | Scripts | Part | Octets | Part des octets | Sites |\n\
+        "| {heading} | Scripts | Part | Octets | Part des octets | Sites |\n\
          | --- | ---: | ---: | ---: | ---: | ---: |"
     );
     for category in CATEGORIES {
@@ -627,16 +623,12 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
             );
         }
     }
-    let _ = writeln!(
-        out,
-        "\nLes octets sont ceux du texte des scripts que Nav a eus (en ligne, ou chargés) : un \
-         script qu'il n'a pas chargé (module externe, chargement en échec) n'a pas de taille \
-         connue et compte pour 0 dans les parts en octets.\n"
-    );
+    let _ = writeln!(out);
+}
 
-    // Refusals.
+/// The table of the causes of `refusals`, ranked.
+fn write_refusals(out: &mut String, refusals: HashMap<String, Tally>) {
     let refusals = Tally::ranked(refusals);
-    let _ = writeln!(out, "## Causes de refus, par nombre de sites bloqués\n");
     let _ = writeln!(
         out,
         "Tous les refus (`Unsupported`), scripts et écouteurs ou minuteries ; un site compte \
@@ -658,10 +650,207 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
             tally.others,
         );
     }
+}
+
+/// The table of the first failure that stops each site of `indices`,
+/// grouped by cause and ranked by the sites it stops.
+fn write_first_blockers(out: &mut String, indices: &[usize], sites: &[Site], per_site: &[PerSite]) {
+    let mut causes: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut unblocked = Vec::new();
+    let mut scriptless = Vec::new();
+    for &index in indices {
+        match &per_site[index].first_cause {
+            Some(cause) => causes.entry(cause).or_default().push(index),
+            None if per_site[index].counted == 0 => scriptless.push(index),
+            None => unblocked.push(index),
+        }
+    }
+    let mut causes: Vec<(&str, Vec<usize>)> = causes.into_iter().collect();
+    causes.sort_by(|(a, x), (b, y)| y.len().cmp(&x.len()).then(a.cmp(b)));
+    let hosts = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&index| host(&sites[index].run.url))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(
+        out,
+        "| # | Premier blocage | Pages | Sites |\n| ---: | --- | ---: | --- |"
+    );
+    for (rank, (cause, indices)) in causes.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} |",
+            rank + 1,
+            cell(cause),
+            indices.len(),
+            cell(&hosts(indices)),
+        );
+    }
+    for (label, indices) in [
+        ("aucun blocage", &unblocked),
+        ("aucun script compté", &scriptless),
+    ] {
+        if !indices.is_empty() {
+            let _ = writeln!(
+                out,
+                "| | {label} | {} | {} |",
+                indices.len(),
+                cell(&hosts(indices)),
+            );
+        }
+    }
+}
+
+/// The summary of the run whose `settings` and `sites` are given.
+pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String {
+    let setting = |key: &str| {
+        settings
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let results: Vec<SiteResult> = sites.iter().map(SiteResult::of).collect();
+    let measured_sites: Vec<usize> = (0..sites.len())
+        .filter(|&index| matches!(results[index], SiteResult::Measured))
+        .collect();
+    let real_sites: Vec<usize> = measured_sites
+        .iter()
+        .copied()
+        .filter(|&index| sites[index].report.as_ref().is_some_and(real_page))
+        .collect();
+
+    // Every record, with its category and whether an earlier record of
+    // its page had failed: over every site, and over the real pages.
+    let mut all = Tables::default();
+    let mut real = Tables::default();
+    let mut per_site = Vec::new();
+    for (index, site) in sites.iter().enumerate() {
+        let measured = matches!(results[index], SiteResult::Measured);
+        if real_sites.contains(&index) {
+            real.add(index, site, measured);
+        }
+        per_site.push(all.add(index, site, measured));
+    }
+
+    let mut out = String::new();
+    let date = setting("date").unwrap_or("?");
+    let _ = writeln!(out, "# Mesure du corpus — {date}\n");
+    let _ = writeln!(
+        out,
+        "Relevé par `nav-corpus` (`corpus/README.md` dit la méthode et ses limites) : {} sites \
+         de `corpus/sites.txt`, page d'accueil seule, User-Agent de Nav, {} chargements à la \
+         fois, {} s au plus par site ; Nav {}{}. Durée du relevé : {} s.\n",
+        sites.len(),
+        setting("jobs").unwrap_or("?"),
+        setting("timeout").unwrap_or("?"),
+        setting("nav-version").unwrap_or("?"),
+        setting("label")
+            .filter(|label| !label.is_empty())
+            .map(|label| format!(", {label}"))
+            .unwrap_or_default(),
+        setting("wall")
+            .and_then(|wall| wall.parse::<f64>().ok())
+            .map_or("?".to_owned(), seconds),
+    );
+
+    // The real pages.
+    let _ = writeln!(out, "## Vraies pages : totaux\n");
+    let _ = writeln!(
+        out,
+        "Les trois premières parties ne portent que sur les sites qui ont servi leur vraie \
+         page : rapport complet, statut 2xx, titre sans indice de défi, de consentement ou \
+         d'erreur, HTML d'au moins 2 Ko. Une redirection vers un autre hôte n'exclut pas \
+         (`zoom.us` vers `zoom.com`, `yahoo.com` vers `fr.yahoo.com` servent la page du site). \
+         **{} sites sur {}** listés ({}) ; les autres sont dans « Sites qui n'ont peut-être pas \
+         servi leur vraie page », et un site arrêté au temps limite ou par un arrêt de `nav`, \
+         dont la page n'est pas connue, ne compte qu'avec tous les sites. L'heuristique peut \
+         garder un défi servi en 2xx sous un titre ordinaire : la colonne « Vraie page » du \
+         détail par site dit lesquels elle garde.\n",
+        real_sites.len(),
+        sites.len(),
+        percent(real_sites.len() as u64, sites.len() as u64),
+    );
+    write_all_ran(&mut out, "Vraies pages", &real_sites, &per_site, &real);
+    write_scripts(&mut out, "Scripts (vraies pages)", &real);
+    let _ = writeln!(
+        out,
+        "Les octets, ici et plus bas, sont ceux du texte des scripts que Nav a eus (en ligne, \
+         ou chargés) : un script qu'il n'a pas chargé (module externe, chargement en échec) n'a \
+         pas de taille connue et compte pour 0 dans les parts en octets.\n"
+    );
+
+    let _ = writeln!(out, "## Vraies pages : premier blocage\n");
+    let _ = writeln!(
+        out,
+        "Pour chaque vraie page, le premier échec, dans l'ordre d'exécution, qui arrête ce que \
+         Chrome exécuterait : refus, exception, erreur, module ou `src` non exécutés, dans un \
+         script, un écouteur, une minuterie ou la mise en place. Une page compte une fois. \
+         Lever la cause du haut débloque le plus de pages, jusqu'à leur échec suivant.\n"
+    );
+    write_first_blockers(&mut out, &real_sites, sites, &per_site);
+
+    let _ = writeln!(
+        out,
+        "\n## Vraies pages : causes de refus, par nombre de sites bloqués\n"
+    );
+    write_refusals(&mut out, real.refusals);
+
+    // Every site.
+    let count = |f: fn(&SiteResult) -> bool| results.iter().filter(|result| f(result)).count();
+    let _ = writeln!(out, "\n## Tous les sites : totaux\n");
+    let _ = writeln!(out, "| Sites | Nombre |\n| --- | ---: |");
+    let _ = writeln!(out, "| listés | {} |", sites.len());
+    let _ = writeln!(
+        out,
+        "| mesurés (rapport complet) | {} |",
+        measured_sites.len()
+    );
+    let _ = writeln!(out, "| dont vraies pages | {} |", real_sites.len());
+    let _ = writeln!(
+        out,
+        "| page non chargée par Nav | {} |",
+        count(|result| matches!(result, SiteResult::LoadFailed(_)))
+    );
+    let _ = writeln!(
+        out,
+        "| temps limite atteint | {} |",
+        count(|result| matches!(result, SiteResult::Timeout))
+    );
+    let _ = writeln!(
+        out,
+        "| arrêt de `nav` (panique, pile…) | {} |",
+        count(|result| matches!(result, SiteResult::Crashed(_)))
+    );
+    let _ = writeln!(
+        out,
+        "| pas de rapport | {} |\n",
+        count(|result| matches!(result, SiteResult::NoReport(_)))
+    );
+
+    write_all_ran(&mut out, "Sites mesurés", &measured_sites, &per_site, &all);
+    write_scripts(&mut out, "Scripts (tous les sites, partiels compris)", &all);
+
+    let Tables {
+        counts,
+        refusals,
+        exceptions,
+        others,
+        fetches,
+        data_blocks,
+        ..
+    } = all;
+    let _ = writeln!(
+        out,
+        "## Tous les sites : causes de refus, par nombre de sites bloqués\n"
+    );
+    write_refusals(&mut out, refusals);
 
     // Exceptions.
     let exceptions = Tally::ranked(exceptions);
-    let _ = writeln!(out, "\n## Exceptions non rattrapées\n");
+    let _ = writeln!(out, "\n## Tous les sites : exceptions non rattrapées\n");
     let _ = writeln!(
         out,
         "Sous l'exactitude stricte, une exception que Chrome ne lèverait pas est un bogue de \
@@ -701,7 +890,7 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
     let others = Tally::ranked(others);
     let _ = writeln!(
         out,
-        "\n## Autres erreurs : limites, syntaxe, erreurs internes\n"
+        "\n## Tous les sites : autres erreurs (limites, syntaxe, erreurs internes)\n"
     );
     if others.is_empty() {
         let _ = writeln!(out, "Aucune.");
@@ -725,7 +914,7 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
     }
 
     // Not run.
-    let _ = writeln!(out, "\n## Scripts non exécutés\n");
+    let _ = writeln!(out, "\n## Tous les sites : scripts non exécutés\n");
     let _ = writeln!(out, "| Raison | Scripts | Sites |\n| --- | ---: | ---: |");
     for category in [
         Category::Module,
@@ -790,7 +979,7 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
         "Heuristique : statut hors 2xx, redirection vers un autre hôte, titre de défi, de \
          consentement ou d'erreur, HTML de moins de 2 Ko, ou page non chargée. À relire : un \
          site redirigé vers son domaine national sert sa vraie page, mais pas celle de la \
-         liste.\n"
+         liste. Une redirection seule ne retire pas un site des vraies pages.\n"
     );
     let _ = writeln!(
         out,
@@ -827,17 +1016,18 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
         );
     }
 
-    // Every site.
+    // The detail of each site.
     let _ = writeln!(out, "\n## Détail par site\n");
     let _ = writeln!(
         out,
-        "Scripts comptés et allés au bout ; premier blocage dans l'ordre d'exécution ; durée \
-         de `nav` (chargement, scripts, styles et mise en page).\n"
+        "Vraie page ou non (voir « Vraies pages : totaux ») ; scripts comptés et allés au \
+         bout ; premier blocage dans l'ordre d'exécution ; durée de `nav` (chargement, scripts, \
+         styles et mise en page).\n"
     );
     let _ = writeln!(
         out,
-        "| # | Site | Résultat | Statut | HTML | Au bout | Premier blocage | Durée (s) |\n\
-         | ---: | --- | --- | ---: | ---: | ---: | --- | ---: |"
+        "| # | Site | Résultat | Vraie page | Statut | HTML | Au bout | Premier blocage | Durée (s) |\n\
+         | ---: | --- | --- | --- | ---: | ---: | ---: | --- | ---: |"
     );
     for (index, site) in sites.iter().enumerate() {
         let page = site.report.as_ref().and_then(|report| report.page.as_ref());
@@ -851,10 +1041,15 @@ pub(crate) fn summarize(settings: &[(String, String)], sites: &[Site]) -> String
         }
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} / {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} / {} | {} | {} |",
             index + 1,
             cell(&site.run.url),
             cell(&result.label()),
+            if real_sites.contains(&index) {
+                "oui"
+            } else {
+                "non"
+            },
             page.and_then(|page| page.status)
                 .map(|status| status.to_string())
                 .unwrap_or_default(),
@@ -940,6 +1135,112 @@ mod tests {
         );
         assert!(summary.contains("| en cours au temps limite ou à l'arrêt de `nav` | 1 |"));
         assert!(summary.contains("statut 403 ; titre « just a moment » ; HTML de 500 octets"));
-        assert!(summary.contains("| 4 | https://d.example/ | temps limite |"));
+        assert!(summary.contains("| 4 | https://d.example/ | temps limite | non |"));
+    }
+
+    /// A report of one page whose scripts end as `scripts` (outcome, kind,
+    /// message), served with `status`, `bytes` of HTML and `title` at
+    /// `url`.
+    fn page(url: &str, status: u16, bytes: u64, title: &str, scripts: &[&str]) -> String {
+        let mut report = format!("target\t{url}\n");
+        for (index, script) in scripts.iter().enumerate() {
+            let _ = writeln!(report, "script\t{index}\t\t100\t{script}");
+        }
+        let _ = writeln!(report, "page\t{url}\t{status}\t{bytes}\t{title}");
+        report.push_str("end\t1\n");
+        report
+    }
+
+    #[test]
+    fn counts_real_pages_apart_from_walls() {
+        const RAN: &str = "ran\t1\t\t\t";
+        const X: &str = "failed\t1\tUnsupported\t\tthe global `X` is not supported yet";
+        const Y: &str = "failed\t1\tUnsupported\t\tthe global `Y` is not supported yet";
+        let measured = Exit::Code(Some(0));
+        let sites = [
+            // Real pages: one blocked on `X` after a script that ran, one
+            // redirected to another host of the site, one whose scripts
+            // all ran.
+            site(
+                "https://a.example/",
+                measured.clone(),
+                &page("https://a.example/", 200, 5000, "A", &[RAN, X]),
+            ),
+            site(
+                "https://b.example/",
+                measured.clone(),
+                &page("https://www.b.example.org/", 200, 5000, "B", &[X]),
+            ),
+            site(
+                "https://f.example/",
+                measured.clone(),
+                &page("https://f.example/", 200, 5000, "F", &[RAN]),
+            ),
+            // Walls: an error status, a challenge's title, a tiny page,
+            // each blocked on `Y`.
+            site(
+                "https://c.example/",
+                measured.clone(),
+                &page("https://c.example/", 403, 5000, "C", &[Y]),
+            ),
+            site(
+                "https://d.example/",
+                measured.clone(),
+                &page("https://d.example/", 200, 5000, "Just a moment...", &[Y]),
+            ),
+            site(
+                "https://e.example/",
+                measured.clone(),
+                &page("https://e.example/", 200, 1500, "E", &[Y]),
+            ),
+            // Stopped at the time limit: its page is not known.
+            site(
+                "https://g.example/",
+                Exit::Timeout,
+                "target\tg\nscript\t0\t\t10\tstarted\t\t\t\t\n",
+            ),
+        ];
+        let summary = summarize(&[], &sites);
+        let (real, all) = summary
+            .split_once("## Tous les sites")
+            .expect("the real pages come first");
+        assert!(real.contains("**3 sites sur 7** listés (42,9 %)"), "{real}");
+        assert!(
+            real.contains("Vraies pages dont tous les scripts vont au bout : **1 sur 3**"),
+            "{real}"
+        );
+        assert!(
+            real.contains("| exécutés jusqu'au bout | 2 | 50,0 % |"),
+            "{real}"
+        );
+        // The first failure of each real page, then those with none.
+        assert!(
+            real.contains(
+                "| 1 | refus : the global `X` is not supported yet | 2 | a.example, b.example |"
+            ),
+            "{real}"
+        );
+        assert!(
+            real.contains("| | aucun blocage | 1 | f.example |"),
+            "{real}"
+        );
+        // The walls' cause is left out of the real pages, not of every site.
+        assert!(
+            real.contains("| 1 | the global `X` is not supported yet | 2 | 2 | 0 |"),
+            "{real}"
+        );
+        assert!(!real.contains("`Y`"), "{real}");
+        assert!(
+            all.contains("| 1 | the global `Y` is not supported yet | 3 | 3 | 0 |"),
+            "{all}"
+        );
+        assert!(
+            all.contains("| 2 | the global `X` is not supported yet | 2 | 2 | 0 |"),
+            "{all}"
+        );
+        assert!(all.contains("| dont vraies pages | 3 |"), "{all}");
+        assert!(all.contains("| 2 | https://b.example/ | mesuré | oui | 200 |"));
+        assert!(all.contains("| 4 | https://c.example/ | mesuré | non | 403 |"));
+        assert!(all.contains("| 7 | https://g.example/ | temps limite | non |"));
     }
 }

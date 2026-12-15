@@ -84,9 +84,24 @@ les pages écrivent dans leur console.
   rien n'y avait échoué avant elle (script, écouteur, chargement, module) ;
   les autres peuvent n'être que la suite d'un refus (une fonction jamais
   déclarée). Ce sont les premières qui désignent le mieux des bogues de Nav.
+- **Vraies pages.** Un mur anti-robots exécute ses propres scripts, pas
+  ceux du site : le résumé compte donc deux fois, d'abord sur les sites qui
+  ont servi leur vraie page (rapport complet, statut 2xx, titre sans indice
+  de défi, de consentement ou d'erreur, HTML d'au moins 2 Ko ; une
+  redirection vers un autre hôte n'exclut pas), puis sur tous les sites.
+  Les chiffres à citer sont ceux des vraies pages. Un site arrêté au temps
+  limite ou par un arrêt de `nav` n'a pas de page connue : il ne compte
+  qu'avec tous les sites.
+- **Premier blocage.** Pour chaque vraie page, le premier échec, dans
+  l'ordre d'exécution, qui arrête ce que Chrome exécuterait ; le tableau
+  les regroupe par cause : celle du haut débloque le plus de pages au pas
+  suivant, jusqu'à leur échec suivant.
 - **Sites qui n'ont pas servi leur vraie page** (heuristique, à relire) :
   statut hors 2xx, redirection vers un autre hôte, titre de défi, de
-  consentement ou d'erreur, HTML de moins de 2 Ko, page non chargée.
+  consentement ou d'erreur, HTML de moins de 2 Ko, page non chargée. Une
+  redirection seule ne retire pas un site des vraies pages ; à l'inverse,
+  un défi servi en 2xx sous un titre ordinaire y reste (colonne « Vraie
+  page » du détail par site).
 
 ## Ce que le relevé ne mesure pas, ou compte mal
 
@@ -110,7 +125,8 @@ les pages écrivent dans leur console.
 - Les serveurs répondent selon le User-Agent (celui de Nav n'est pas celui
   de Chrome), le pays de l'adresse IP et l'absence de cookies : murs de
   consentement, défis anti-robots, pages nationales. Le résumé les signale
-  par heuristique ; il faut les relire.
+  par heuristique ; il faut les relire. Le 15 décembre 2026, un quart des
+  sites n'a pas servi sa vraie page.
 - Les sites changent chaque jour : deux relevés de dates différentes ne
   mesurent pas les mêmes pages. Les causes se comparent mieux que les sites
   un à un.
