@@ -114,8 +114,8 @@ pub(crate) fn run(
         Intrinsic::ForInHas => {
             let key = args.get(1).cloned().unwrap_or(JsValue::Undefined);
             Ok(JsValue::Boolean(match &first {
-                JsValue::String(text) => match heap::property_key(&key)? {
-                    PropertyKey::Index(index) => (index as usize) < text.encode_utf16().count(),
+                JsValue::String(_) | JsValue::IllFormed(_) => match heap::property_key(&key)? {
+                    PropertyKey::Index(index) => (index as usize) < first.string_length(),
                     PropertyKey::Name(_) | PropertyKey::Symbol(_) => false,
                 },
                 JsValue::Object(_) | JsValue::Function(_) => heap::has_in(&key, &first)?,
@@ -301,8 +301,8 @@ pub(crate) fn copy_properties(
         | JsValue::Symbol(_) => {
             return Ok(());
         }
-        JsValue::String(text) => (
-            (0..text.encode_utf16().count())
+        JsValue::String(_) | JsValue::IllFormed(_) => (
+            (0..source.string_length())
                 .map(|index| Arc::from(index.to_string()))
                 .collect(),
             Vec::new(),

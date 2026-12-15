@@ -1134,10 +1134,7 @@ pub(crate) fn construct(
         temporary: Vec::new(),
         receiver: None,
     };
-    let mut values = Vec::with_capacity(args.len());
-    for arg in args {
-        values.push(cx.host_value(arg)?);
-    }
+    let values = host_values(&mut cx, args)?;
     let result = host.construct(&mut cx, member.name, values);
     let temporary = std::mem::take(&mut cx.temporary);
     let result = result.and_then(to_script);
@@ -1287,6 +1284,12 @@ fn to_host(value: JsValue) -> Result<(HostValue, Option<Handle>), Error> {
         JsValue::Boolean(value) => (HostValue::Boolean(value), None),
         JsValue::Number(value) => (HostValue::Number(value), None),
         JsValue::String(value) => (HostValue::String(value), None),
+        // The host takes strings as UTF-8.
+        JsValue::IllFormed(_) => {
+            return Err(unsupported(
+                "giving the host a string with a lone surrogate is not supported",
+            ));
+        }
         other => match unwrap(&other) {
             Some(object) if !is_transient(object) => (HostValue::Object(object), None),
             _ => {
@@ -1463,6 +1466,23 @@ fn run_member(
         Access::Set => args.into_iter().take(1).collect(),
         Access::Call => args,
     };
+    let values = host_values(&mut cx, args)?;
+    let result = host.invoke(&mut cx, member, object, values);
+    let temporary = std::mem::take(&mut cx.temporary);
+    let result = result.and_then(to_script);
+    for handle in temporary {
+        release(handle);
+    }
+    match member.access {
+        Access::Set => result.map(|_| JsValue::Undefined),
+        _ => result,
+    }
+}
+
+/// The arguments of a call of the host, as it sees them. A refused one
+/// (a string with a lone surrogate) lets go of the handles made for those
+/// before it.
+fn host_values(cx: &mut HostContext<'_>, args: Vec<JsValue>) -> Result<Vec<HostValue>, Error> {
     let mut values = Vec::with_capacity(args.len());
     for arg in args {
         match cx.host_value(arg) {
@@ -1475,16 +1495,7 @@ fn run_member(
             }
         }
     }
-    let result = host.invoke(&mut cx, member, object, values);
-    let temporary = std::mem::take(&mut cx.temporary);
-    let result = result.and_then(to_script);
-    for handle in temporary {
-        release(handle);
-    }
-    match member.access {
-        Access::Set => result.map(|_| JsValue::Undefined),
-        _ => result,
-    }
+    Ok(values)
 }
 
 /// Work for the host, run on the realm's thread.

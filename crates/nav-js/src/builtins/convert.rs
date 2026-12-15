@@ -92,9 +92,14 @@ fn to_primitive_owner(value: &JsValue) -> Option<Global> {
     None
 }
 
-/// `ToString`.
+/// `ToString`, as UTF-8: a string with a lone surrogate is refused.
 pub(crate) fn to_string(invoke: &mut dyn Invoke, value: &JsValue) -> Result<Arc<str>, Error> {
     value::to_js_string(&to_primitive(invoke, value, Hint::String)?)
+}
+
+/// `ToString`, as a string value in either form.
+pub(crate) fn to_string_value(invoke: &mut dyn Invoke, value: &JsValue) -> Result<JsValue, Error> {
+    value::to_string_value(&to_primitive(invoke, value, Hint::String)?)
 }
 
 /// `ToNumber`.
@@ -137,6 +142,9 @@ pub(crate) fn compare(
     a: &JsValue,
     b: &JsValue,
 ) -> Result<bool, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(value::compare_numbers(op, *a, *b));
+    }
     let (a, b) = operands(invoke, a, b, Hint::Number)?;
     value::compare(op, &a, &b)
 }
@@ -151,7 +159,11 @@ pub(crate) fn loose_equals(
     let primitive = |value: &JsValue| {
         matches!(
             value,
-            JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_)
+            JsValue::String(_)
+                | JsValue::IllFormed(_)
+                | JsValue::Number(_)
+                | JsValue::Boolean(_)
+                | JsValue::Symbol(_)
         )
     };
     let a = if a.as_object().is_some() && primitive(b) {
@@ -173,32 +185,32 @@ pub(crate) fn loose_equals(
 pub(crate) fn join(
     invoke: &mut dyn Invoke,
     array: &heap::ObjectRef,
-    separator: &str,
-) -> Result<Arc<str>, Error> {
+    separator: &JsValue,
+) -> Result<JsValue, Error> {
     if !heap::needs_script(&JsValue::Object(array.clone())) {
         return heap::array_join(array, separator);
     }
     if !heap::enter_join(array) {
-        return Ok(Arc::from(""));
+        return Ok(JsValue::string(""));
     }
     let result = (|| {
-        let mut text = String::new();
+        let mut text = heap::Joined::new();
         let mut index = 0;
         while index < heap::array_length(array) {
             if index > 0 {
-                text.push_str(separator);
+                text.push_value(separator)?;
             }
             let element = heap::get(
                 &JsValue::Object(array.clone()),
                 &PropertyKey::Index(u32::try_from(index).unwrap_or(u32::MAX)),
             )?;
             if !matches!(element, JsValue::Undefined | JsValue::Null) {
-                text.push_str(&to_string(invoke, &element)?);
+                text.push_value(&to_string_value(invoke, &element)?)?;
             }
-            invoke.charge(text.len() / 64 + 1)?;
+            invoke.charge(text.bytes() / 64 + 1)?;
             index += 1;
         }
-        Ok(Arc::from(text))
+        Ok(text.finish())
     })();
     heap::leave_join(array);
     result

@@ -92,6 +92,34 @@ impl Flags {
     }
 }
 
+/// The text of a pattern: UTF-8, or the UTF-16 code units of a pattern
+/// with a lone surrogate (built from a string that has one), which UTF-8
+/// cannot hold.
+#[derive(Clone, Debug)]
+pub(crate) enum Source {
+    Text(Arc<str>),
+    Units(Arc<[u16]>),
+}
+
+impl Source {
+    /// The same pattern, cheaply: the same text, or an equal one.
+    fn same(&self, other: &Source) -> bool {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => Arc::ptr_eq(a, b) || **a == **b,
+            (Self::Units(a), Self::Units(b)) => Arc::ptr_eq(a, b) || **a == **b,
+            _ => false,
+        }
+    }
+
+    /// Its length, in the units compiling it costs.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Units(units) => units.len(),
+        }
+    }
+}
+
 /// A compiled regular expression.
 #[derive(Debug)]
 pub(crate) struct Regex {
@@ -108,13 +136,21 @@ impl Regex {
     /// Compiles `pattern`: a `SyntaxError` worded as V8 does, or unsupported
     /// for what the engine refuses.
     pub(crate) fn new(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+        Self::of(&Source::Text(Arc::from(pattern)), flags)
+    }
+
+    /// Compiles a pattern in either form.
+    pub(crate) fn of(pattern: &Source, flags: Flags) -> Result<Regex, Error> {
         if flags.unicode_sets {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 "the `v` flag of regular expressions is not supported yet",
             ));
         }
-        let parsed = parse::parse(pattern, flags)?;
+        let parsed = match pattern {
+            Source::Text(text) => parse::parse(text, flags)?,
+            Source::Units(units) => parse::parse_units(units, flags)?,
+        };
         let program = compile::compile(&parsed, flags.unicode, flags.ignore_case)?;
         Ok(Regex {
             program,
@@ -149,11 +185,16 @@ pub(crate) fn advance_index(input: &[u16], index: usize, unicode: bool) -> usize
     matcher::advance(input, unicode, index)
 }
 
+/// Whether `index` is between the two halves of a surrogate pair.
+pub(crate) fn inside_pair(input: &[u16], index: usize) -> bool {
+    matcher::inside_pair(input, index)
+}
+
 /// Compiled patterns kept for reuse, most recent last.
 const CACHE_SIZE: usize = 64;
 
 /// A pattern, its flags and its compiled form.
-type Entry = (Arc<str>, Flags, Rc<Regex>);
+type Entry = (Source, Flags, Rc<Regex>);
 
 thread_local! {
     /// Each run has its own thread, so its own cache.
@@ -162,12 +203,12 @@ thread_local! {
 
 /// The compiled form of `source` with `flags`, compiled once and kept for
 /// the next calls, and whether it was compiled now.
-pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<(Rc<Regex>, bool), Error> {
+pub(crate) fn cached(source: &Source, flags: Flags) -> Result<(Rc<Regex>, bool), Error> {
     let found = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let position = cache.iter().position(|(other, other_flags, _)| {
-            *other_flags == flags && (Arc::ptr_eq(other, source) || **other == **source)
-        })?;
+        let position = cache
+            .iter()
+            .position(|(other, other_flags, _)| *other_flags == flags && other.same(source))?;
         let entry = cache.remove(position);
         let regex = Rc::clone(&entry.2);
         cache.push(entry);
@@ -176,13 +217,13 @@ pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<(Rc<Regex>, bool
     if let Some(regex) = found {
         return Ok((regex, false));
     }
-    let regex = Rc::new(Regex::new(source, flags)?);
+    let regex = Rc::new(Regex::of(source, flags)?);
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= CACHE_SIZE {
             cache.remove(0);
         }
-        cache.push((Arc::clone(source), flags, Rc::clone(&regex)));
+        cache.push((source.clone(), flags, Rc::clone(&regex)));
     });
     Ok((regex, true))
 }
@@ -235,6 +276,56 @@ pub(crate) fn escape_source(pattern: &str) -> String {
             }
             '\u{2029}' => {
                 out.push_str("\\u2029");
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+        index += 1;
+    }
+    out
+}
+
+/// [`escape_source`] of a pattern given as code units: what it escapes is
+/// in the Basic Multilingual Plane, so a code unit stands for each.
+pub(crate) fn escape_source_units(pattern: &[u16]) -> Vec<u16> {
+    if pattern.is_empty() {
+        return "(?:)".encode_utf16().collect();
+    }
+    let unit = |c: u8| u16::from(c);
+    let is_terminator = |c: u16| matches!(c, 0x0a | 0x0d | 0x2028 | 0x2029);
+    let mut out = Vec::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut index = 0;
+    while index < pattern.len() {
+        let c = pattern[index];
+        match c {
+            _ if c == unit(b'\\') => {
+                if pattern.get(index + 1).copied().is_some_and(is_terminator) {
+                    // The terminator is escaped on its own.
+                    index += 1;
+                    continue;
+                }
+                out.push(c);
+                index += 1;
+                if let Some(&next) = pattern.get(index) {
+                    out.push(next);
+                    index += 1;
+                }
+                continue;
+            }
+            _ if c == unit(b'/') && !in_class => out.push(unit(b'\\')),
+            _ if c == unit(b'[') => in_class = true,
+            _ if c == unit(b']') => in_class = false,
+            _ if is_terminator(c) => {
+                let escaped = match c {
+                    0x0a => "\\n",
+                    0x0d => "\\r",
+                    0x2028 => "\\u2028",
+                    _ => "\\u2029",
+                };
+                out.extend(escaped.encode_utf16());
                 index += 1;
                 continue;
             }

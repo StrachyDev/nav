@@ -1051,8 +1051,8 @@ pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
         | JsValue::Symbol(_) => {
             return Ok(Vec::new());
         }
-        JsValue::String(text) => {
-            return Ok((0..text.encode_utf16().count())
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            return Ok((0..value.string_length())
                 .map(|index| Arc::from(index.to_string()))
                 .collect());
         }
@@ -1230,10 +1230,10 @@ pub(crate) fn delete_property(
         JsValue::Undefined | JsValue::Null => Err(type_error(
             "Cannot convert undefined or null to object".to_owned(),
         )),
-        JsValue::String(text) => {
+        JsValue::String(_) | JsValue::IllFormed(_) => {
             let fixed = match key {
                 PropertyKey::Name(name) => &**name == "length",
-                PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
+                PropertyKey::Index(index) => (*index as usize) < receiver.string_length(),
                 PropertyKey::Symbol(_) => false,
             };
             if fixed {
@@ -1526,11 +1526,18 @@ pub(crate) fn is_constructor_value(value: &JsValue) -> Result<bool, Error> {
 /// `constructor` it has as data, `#<Map>`, or by its tag, `[object Array]`.
 pub(crate) fn shown(value: &JsValue) -> String {
     match value {
-        JsValue::Object(object) => builtins::receiver_text(value).unwrap_or_else(|_| {
-            let name = constructor_name(object).ok().flatten();
-            format!("#<{}>", name.as_deref().unwrap_or("Object"))
-        }),
+        JsValue::Object(object) => match builtins::receiver_text(value) {
+            Ok(text) => text,
+            // A name with a lone surrogate: shown by its mark.
+            Err(error) if error == value::ill_formed_unsupported() => crate::UNPRINTABLE.to_owned(),
+            Err(_) => {
+                let name = constructor_name(object).ok().flatten();
+                format!("#<{}>", name.as_deref().unwrap_or("Object"))
+            }
+        },
         JsValue::Function(function) => function_source(function).to_string(),
+        // Its mark makes an exception that shows it a refusal.
+        JsValue::IllFormed(_) => crate::UNPRINTABLE.to_owned(),
         other => {
             value::to_js_string(other).map_or_else(|_| "?".to_owned(), |text| text.to_string())
         }
@@ -2374,6 +2381,12 @@ pub(crate) fn property_key(value: &JsValue) -> Result<PropertyKey, Error> {
             }
         }
         JsValue::String(text) => PropertyKey::from_name(Arc::clone(text)),
+        JsValue::IllFormed(_) => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "a property key with a lone surrogate is not supported yet",
+            ));
+        }
         JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.clone()),
         other => PropertyKey::from_name(value::to_js_string(other)?),
     })
@@ -2504,7 +2517,9 @@ pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Err
             "Cannot read properties of {} (reading '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(text) => string_property(text, key).map(Found::Value),
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            string_property(receiver, key).map(Found::Value)
+        }
         JsValue::Number(_) => inherited_property(
             key,
             builtins::number_method,
@@ -2810,7 +2825,8 @@ fn inherited_property(
     }
 }
 
-fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
+/// A property of a string, in either form.
+fn string_property(string: &JsValue, key: &PropertyKey) -> Result<JsValue, Error> {
     match key {
         PropertyKey::Symbol(symbol) => {
             match builtins::namespace_symbol(Global::StringPrototype, symbol)? {
@@ -2819,26 +2835,29 @@ fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
             }
         }
         PropertyKey::Name(name) if &**name == "length" => {
-            Ok(JsValue::Number(text.encode_utf16().count() as f64))
+            Ok(JsValue::Number(string.string_length() as f64))
         }
-        PropertyKey::Index(index) => {
-            let Some(unit) = text.encode_utf16().nth(*index as usize) else {
-                return Ok(JsValue::Undefined);
-            };
-            match char::from_u32(u32::from(unit)) {
-                Some(ch) => Ok(JsValue::String(Arc::from(ch.to_string()))),
-                None => Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "indexing half of a surrogate pair is not supported",
-                )),
-            }
-        }
+        PropertyKey::Index(index) => Ok(string_unit(string, *index as usize)),
         PropertyKey::Name(_) => inherited_property(
             key,
             builtins::string_method,
             &[STRING_INHERITED, OBJECT_INHERITED],
             Builtin::StringConstructor,
         ),
+    }
+}
+
+/// The code unit at `index` of a string, as a string of one unit: half of
+/// a pair alone is a string with a lone surrogate. `undefined` past the end.
+pub(crate) fn string_unit(string: &JsValue, index: usize) -> JsValue {
+    let unit = match string {
+        JsValue::String(text) => text.encode_utf16().nth(index),
+        JsValue::IllFormed(units) => units.get(index).copied(),
+        _ => None,
+    };
+    match unit {
+        Some(unit) => value::from_units(&[unit]),
+        None => JsValue::Undefined,
     }
 }
 
@@ -2851,7 +2870,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
                 "Cannot convert undefined or null to object".to_owned(),
             ));
         }
-        JsValue::String(_) => Global::StringPrototype,
+        JsValue::String(_) | JsValue::IllFormed(_) => Global::StringPrototype,
         JsValue::Number(_) => Global::NumberPrototype,
         JsValue::Boolean(_) => Global::BooleanPrototype,
         JsValue::Symbol(_) => Global::SymbolPrototype,
@@ -3171,8 +3190,14 @@ pub(crate) fn assign(
             "Cannot set properties of {} (setting '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => {
+        JsValue::String(_)
+        | JsValue::IllFormed(_)
+        | JsValue::Number(_)
+        | JsValue::Boolean(_)
+        | JsValue::Symbol(_) => {
             if strict {
+                // The message shows the string, which a lone surrogate
+                // keeps out of a Rust string: refused by `to_js_string`.
                 let shown = match receiver {
                     JsValue::Symbol(symbol) => Arc::from(symbol.descriptive()),
                     other => value::to_js_string(other)?,
@@ -4035,10 +4060,79 @@ pub(crate) fn own_accessor_of(object: &ObjectRef, key: &Key) -> Option<(bool, bo
 /// the elements joined with commas. A nested array already being joined
 /// converts to an empty string, as in JavaScript engines.
 pub(crate) fn object_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
-    let mut text = String::new();
+    match object_to_string_value(object)? {
+        JsValue::String(text) => Ok(text),
+        _ => Err(value::ill_formed_unsupported()),
+    }
+}
+
+/// [`object_to_string`] as a string value in either form: an array may
+/// hold strings with lone surrogates.
+pub(crate) fn object_to_string_value(object: &ObjectRef) -> Result<JsValue, Error> {
+    let mut text = Joined::new();
     let mut active = Vec::new();
-    append_object(object, &mut text, &mut active, ",")?;
-    Ok(Arc::from(text))
+    append_object(object, &mut text, &mut active, &JsValue::string(","))?;
+    Ok(text.finish())
+}
+
+/// A string being built by joining parts: UTF-8 while every part is
+/// well-formed, UTF-16 code units from the first part with a lone
+/// surrogate on.
+pub(crate) enum Joined {
+    Text(String),
+    /// The units, and an upper bound of their length in the sense of
+    /// [`MAX_STRING_LENGTH`] (halves that pair across parts take less).
+    Units(Vec<u16>, usize),
+}
+
+impl Joined {
+    pub(crate) fn new() -> Self {
+        Self::Text(String::new())
+    }
+
+    pub(crate) fn push_str(&mut self, part: &str) {
+        match self {
+            Self::Text(text) => text.push_str(part),
+            Self::Units(units, bytes) => {
+                units.extend(part.encode_utf16());
+                *bytes += part.len();
+            }
+        }
+    }
+
+    /// Appends a string in either form, or another value as
+    /// [`value::to_js_string`] converts it.
+    pub(crate) fn push_value(&mut self, part: &JsValue) -> Result<(), Error> {
+        match part {
+            JsValue::String(text) => self.push_str(text),
+            JsValue::IllFormed(part) => {
+                if let Self::Text(text) = self {
+                    *self = Self::Units(text.encode_utf16().collect(), text.len());
+                }
+                if let Self::Units(units, bytes) = self {
+                    units.extend_from_slice(part);
+                    *bytes += value::wtf8_length(part);
+                }
+            }
+            other => self.push_str(&value::to_js_string(other)?),
+        }
+        Ok(())
+    }
+
+    /// The length so far, in the sense of [`MAX_STRING_LENGTH`].
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Units(_, bytes) => *bytes,
+        }
+    }
+
+    pub(crate) fn finish(self) -> JsValue {
+        match self {
+            Self::Text(text) => JsValue::String(Arc::from(text)),
+            Self::Units(units, _) => value::from_units(&units),
+        }
+    }
 }
 
 /// Whether converting `value` to a primitive would run the script's code:
@@ -4194,29 +4288,31 @@ pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Er
 
 /// `Array.prototype.join`: the elements joined with `separator`; nested
 /// arrays join with commas.
-pub(crate) fn array_join(object: &ObjectRef, separator: &str) -> Result<Arc<str>, Error> {
-    let mut text = String::new();
+pub(crate) fn array_join(object: &ObjectRef, separator: &JsValue) -> Result<JsValue, Error> {
+    let mut text = Joined::new();
     let mut active = Vec::new();
     append_object(object, &mut text, &mut active, separator)?;
-    Ok(Arc::from(text))
+    Ok(text.finish())
 }
 
+/// Appends what `object` converts to; `separator` is a string in either
+/// form.
 fn append_object(
     object: &ObjectRef,
-    text: &mut String,
+    text: &mut Joined,
     active: &mut Vec<usize>,
-    separator: &str,
+    separator: &JsValue,
 ) -> Result<(), Error> {
     match refuse_user_conversion(object)? {
         Conversion::Error => {
             text.push_str(&error_to_string(object)?);
-            return check_length(text);
+            return check_joined(text);
         }
         Conversion::RegExp => {
             text.push_str(&builtins::regexp_to_display(&JsValue::Object(
                 object.clone(),
             ))?);
-            return check_length(text);
+            return check_joined(text);
         }
         Conversion::Class => {}
     }
@@ -4225,25 +4321,25 @@ fn append_object(
     {
         text.push_str("[object ");
         text.push_str(&tag);
-        text.push(']');
-        return check_length(text);
+        text.push_str("]");
+        return check_joined(text);
     }
     match object.class() {
         Class::Object | Class::Error | Class::Function | Class::Cell => {
             text.push_str("[object Object]");
-            return check_length(text);
+            return check_joined(text);
         }
         Class::Internal(kind) => {
             text.push_str("[object ");
             text.push_str(kind.tag());
-            text.push(']');
-            return check_length(text);
+            text.push_str("]");
+            return check_joined(text);
         }
         Class::Namespace(global) => {
             text.push_str("[object ");
             text.push_str(global.tag());
-            text.push(']');
-            return check_length(text);
+            text.push_str("]");
+            return check_joined(text);
         }
         Class::Array => {}
     }
@@ -4260,21 +4356,21 @@ fn append_object(
     let elements: Vec<JsValue> = object.0.borrow().elements.clone();
     for (position, element) in elements.iter().enumerate() {
         if position > 0 {
-            text.push_str(separator);
+            text.push_value(separator)?;
         }
         match element {
             JsValue::Undefined | JsValue::Null => {}
-            JsValue::Object(inner) => append_object(inner, text, active, ",")?,
-            other => text.push_str(&value::to_js_string(other)?),
+            JsValue::Object(inner) => append_object(inner, text, active, &JsValue::string(","))?,
+            other => text.push_value(other)?,
         }
-        check_length(text)?;
+        check_joined(text)?;
     }
     active.pop();
     Ok(())
 }
 
-fn check_length(text: &str) -> Result<(), Error> {
-    if text.len() > MAX_STRING_LENGTH {
+fn check_joined(text: &Joined) -> Result<(), Error> {
+    if text.bytes() > MAX_STRING_LENGTH {
         Err(string_too_long())
     } else {
         Ok(())
@@ -4300,6 +4396,7 @@ fn render_value(value: &JsValue, text: &mut String, active: &mut Vec<usize>) {
         JsValue::String(string) => {
             let _ = write!(text, "{:?}", &**string);
         }
+        JsValue::IllFormed(units) => value::debug_units(text, units),
         other => text.push_str(&value::to_js_string(other).unwrap_or_else(|_| Arc::from("?"))),
     }
 }

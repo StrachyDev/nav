@@ -702,10 +702,12 @@ fn describe(value: &JsValue) -> Result<String, Error> {
     }
     if to_string == Some(Builtin::ObjectToString)
         && let JsValue::Function(constructor) = data("constructor")?
-        && let JsValue::String(constructor) = data_name(&constructor)?
-        && !constructor.is_empty()
     {
-        return Ok(format!("#<{constructor}>"));
+        match data_name(&constructor)? {
+            JsValue::String(name) if !name.is_empty() => return Ok(format!("#<{name}>")),
+            JsValue::IllFormed(_) => return Err(crate::value::ill_formed_unsupported()),
+            _ => {}
+        }
     }
     Ok(format!("[object {}]", heap::tag(object)))
 }
@@ -1173,7 +1175,9 @@ fn not_iterable(value: &JsValue) -> Result<Error, Error> {
         JsValue::Function(_) => "function".to_owned(),
         // V8 shows only the type of a symbol.
         JsValue::Symbol(_) => "symbol".to_owned(),
-        JsValue::String(_) => return Err(internal("a string is iterable")),
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            return Err(internal("a string is iterable"));
+        }
         // A function in V8, a namespace here.
         JsValue::Object(object)
             if heap::namespace_of(object) == Some(Global::FunctionPrototype) =>

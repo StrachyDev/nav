@@ -5,10 +5,13 @@
 //! `String` and `String.prototype`.
 //!
 //! JavaScript strings are sequences of UTF-16 code units, and every index
-//! below counts code units. The engine stores strings as UTF-8, which cannot
-//! hold half of a surrogate pair: an operation that would produce one is
-//! reported as unsupported rather than answered wrongly.
+//! below counts code units. The engine stores a well-formed string as
+//! UTF-8 and a string with a lone surrogate (half of a surrogate pair
+//! alone) as its code units (see `value::JsValue::IllFormed`): the methods
+//! below work on code units and give each result its one form. The case
+//! conversions, which need UTF-8, refuse a string with a lone surrogate.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::{Args, Builtin, Member, range_error, relative_index, to_integer, type_error};
@@ -34,6 +37,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "endsWith" => Builtin::StringEndsWith,
         "includes" => Builtin::StringIncludes,
         "indexOf" => Builtin::StringIndexOf,
+        "isWellFormed" => Builtin::StringIsWellFormed,
         "lastIndexOf" => Builtin::StringLastIndexOf,
         "match" => Builtin::StringMatch,
         "matchAll" => Builtin::StringMatchAll,
@@ -51,6 +55,7 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
         "toLowerCase" => Builtin::StringToLowerCase,
         "toString" => Builtin::StringToString,
         "toUpperCase" => Builtin::StringToUpperCase,
+        "toWellFormed" => Builtin::StringToWellFormed,
         "trim" => Builtin::StringTrim,
         "trimEnd" => Builtin::StringTrimEnd,
         "trimStart" => Builtin::StringTrimStart,
@@ -59,20 +64,21 @@ pub(super) fn method(name: &str) -> Option<Builtin> {
     })
 }
 
-fn units(text: &str) -> Vec<u16> {
-    text.encode_utf16().collect()
+/// The code units of a string value, in either form.
+fn units_of(string: &JsValue) -> Cow<'_, [u16]> {
+    string.units().unwrap_or_default()
 }
 
-/// A string from code units; half of a surrogate pair cannot be stored.
+/// `ToString(value)` as code units, without running the script.
+fn to_units(value: &JsValue) -> Result<Vec<u16>, Error> {
+    Ok(units_of(&value::to_string_value(value)?).into_owned())
+}
+
+/// A string from code units, in its one form; a unit takes at least a
+/// byte, so more units than [`MAX_STRING_LENGTH`] is too long.
 pub(crate) fn from_units(units: &[u16]) -> Result<JsValue, Error> {
-    String::from_utf16(units)
-        .map(|text| JsValue::String(Arc::from(text)))
-        .map_err(|_| {
-            Error::new(
-                ErrorKind::Unsupported,
-                "a string with half of a surrogate pair is not supported",
-            )
-        })
+    check_length(units.len())?;
+    Ok(value::from_units(units))
 }
 
 fn check_length(length: usize) -> Result<(), Error> {
@@ -132,14 +138,14 @@ fn rfind(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     find(&reversed, &needle, 0).map(|position| end - position - needle.len())
 }
 
-/// `this` as a string, after `RequireObjectCoercible`.
-fn this_string(cx: &Args<'_>, builtin: Builtin) -> Result<Arc<str>, Error> {
+/// `this` as a string value in either form, after `RequireObjectCoercible`.
+fn this_string(cx: &Args<'_>, builtin: Builtin) -> Result<JsValue, Error> {
     match &cx.this {
         JsValue::Undefined | JsValue::Null => Err(type_error(format!(
             "String.prototype.{} called on null or undefined",
             builtin.name()
         ))),
-        this => value::to_js_string(this),
+        this => value::to_string_value(this),
     }
 }
 
@@ -154,9 +160,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             if let JsValue::Symbol(symbol) = &value {
                 return Ok(JsValue::String(Arc::from(symbol.descriptive())));
             }
-            return Ok(JsValue::String(super::convert::to_string(
-                cx.invoke, &value,
-            )?));
+            return super::convert::to_string_value(cx.invoke, &value);
         }
         Builtin::StringFromCharCode => {
             let mut code_units = Vec::with_capacity(cx.args.len());
@@ -165,9 +169,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             }
             return from_units(&code_units);
         }
+        Builtin::EncodeUri | Builtin::EncodeUriComponent => {
+            let value = cx.arg(0);
+            let string = super::convert::to_string_value(cx.invoke, &value)?;
+            return encode_uri(&string, builtin == Builtin::EncodeUriComponent);
+        }
         Builtin::StringToString | Builtin::StringValueOf => {
             return match &cx.this {
-                JsValue::String(text) => Ok(JsValue::String(Arc::clone(text))),
+                this @ (JsValue::String(_) | JsValue::IllFormed(_)) => Ok(this.clone()),
                 _ => Err(type_error(format!(
                     "String.prototype.{} requires that 'this' be a String",
                     builtin.name()
@@ -181,20 +190,76 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
     if let Some(result) = super::regexp::string_method(builtin, &mut cx)? {
         return Ok(result);
     }
-    let text = this_string(&cx, builtin)?;
+    let string = this_string(&cx, builtin)?;
     match builtin {
-        Builtin::StringToLowerCase => Ok(JsValue::String(Arc::from(text.to_lowercase()))),
-        Builtin::StringToUpperCase => Ok(JsValue::String(Arc::from(text.to_uppercase()))),
-        Builtin::StringTrim => Ok(JsValue::string(text.trim_matches(is_js_whitespace))),
-        Builtin::StringTrimStart => Ok(JsValue::string(text.trim_start_matches(is_js_whitespace))),
-        Builtin::StringTrimEnd => Ok(JsValue::string(text.trim_end_matches(is_js_whitespace))),
-        Builtin::StringConcat => {
-            let mut out = text.to_string();
-            for arg in &cx.args {
-                out.push_str(&value::to_js_string(arg)?);
-                check_length(out.len())?;
+        Builtin::StringToLowerCase => Ok(JsValue::String(Arc::from(
+            value::to_js_string(&string)?.to_lowercase(),
+        ))),
+        Builtin::StringToUpperCase => Ok(JsValue::String(Arc::from(
+            value::to_js_string(&string)?.to_uppercase(),
+        ))),
+        Builtin::StringTrim | Builtin::StringTrimStart | Builtin::StringTrimEnd => {
+            if let JsValue::String(text) = &string {
+                return Ok(JsValue::string(match builtin {
+                    Builtin::StringTrim => text.trim_matches(is_js_whitespace),
+                    Builtin::StringTrimStart => text.trim_start_matches(is_js_whitespace),
+                    _ => text.trim_end_matches(is_js_whitespace),
+                }));
             }
-            Ok(JsValue::String(Arc::from(out)))
+            // White space is in the Basic Multilingual Plane: each of its
+            // characters is one code unit, never a surrogate.
+            let units = units_of(&string);
+            let space = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(is_js_whitespace);
+            let start = match builtin {
+                Builtin::StringTrimEnd => 0,
+                _ => units
+                    .iter()
+                    .position(|unit| !space(unit))
+                    .unwrap_or(units.len()),
+            };
+            let end = match builtin {
+                Builtin::StringTrimStart => units.len(),
+                _ => units
+                    .iter()
+                    .rposition(|unit| !space(unit))
+                    .map_or(start, |end| end + 1),
+            };
+            from_units(&units[start..end.max(start)])
+        }
+        Builtin::StringConcat => {
+            // UTF-8 while every part is well-formed, code units after.
+            let mut text = match &string {
+                JsValue::String(text) => Some(text.to_string()),
+                _ => None,
+            };
+            let mut units: Vec<u16> = Vec::new();
+            let mut bytes = 0;
+            if text.is_none() {
+                units = units_of(&string).into_owned();
+                bytes = value::wtf8_length(&units);
+            }
+            for arg in &cx.args {
+                let part = value::to_string_value(arg)?;
+                if let (Some(out), JsValue::String(part)) = (&mut text, &part) {
+                    out.push_str(part);
+                    check_length(out.len())?;
+                    continue;
+                }
+                if let Some(out) = text.take() {
+                    bytes = out.len();
+                    units = out.encode_utf16().collect();
+                }
+                let part = units_of(&part);
+                // Halves that pair across parts take fewer bytes: this
+                // bound is above the length.
+                bytes += value::wtf8_length(&part);
+                check_length(bytes)?;
+                units.extend_from_slice(&part);
+            }
+            match text {
+                Some(out) => Ok(JsValue::String(Arc::from(out))),
+                None => from_units(&units),
+            }
         }
         Builtin::StringRepeat => {
             let count = to_integer(&cx.arg(0))?;
@@ -204,19 +269,41 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                     number_to_string(count)
                 )));
             }
-            if text.is_empty() || count == 0.0 {
-                return Ok(JsValue::string(""));
+            match &string {
+                JsValue::String(text) => {
+                    if text.is_empty() || count == 0.0 {
+                        return Ok(JsValue::string(""));
+                    }
+                    if count * text.len() as f64 > MAX_STRING_LENGTH as f64 {
+                        return Err(heap::string_too_long());
+                    }
+                    Ok(JsValue::String(Arc::from(text.repeat(count as usize))))
+                }
+                _ => {
+                    let units = units_of(&string);
+                    if count == 0.0 {
+                        return Ok(JsValue::string(""));
+                    }
+                    if count * value::wtf8_length(&units) as f64 > MAX_STRING_LENGTH as f64 {
+                        return Err(heap::string_too_long());
+                    }
+                    // The halves at the ends may pair across copies.
+                    from_units(&units.repeat(count as usize))
+                }
             }
-            if count * text.len() as f64 > MAX_STRING_LENGTH as f64 {
-                return Err(heap::string_too_long());
-            }
-            Ok(JsValue::String(Arc::from(text.repeat(count as usize))))
         }
         Builtin::StringReplace | Builtin::StringReplaceAll => {
-            replace(&mut cx, &text, builtin == Builtin::StringReplaceAll)
+            replace(&mut cx, &string, builtin == Builtin::StringReplaceAll)
         }
+        Builtin::StringIsWellFormed => Ok(JsValue::Boolean(matches!(string, JsValue::String(_)))),
+        Builtin::StringToWellFormed => match &string {
+            JsValue::IllFormed(units) => {
+                Ok(JsValue::String(Arc::from(String::from_utf16_lossy(units))))
+            }
+            _ => Ok(string),
+        },
         _ => {
-            let code_units = units(&text);
+            let code_units = units_of(&string);
             unit_method(builtin, &cx, &code_units)
         }
     }
@@ -225,7 +312,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
 /// The methods that index the string by code units.
 fn unit_method(builtin: Builtin, cx: &Args<'_>, text: &[u16]) -> Result<JsValue, Error> {
     let length = text.len();
-    let search = || -> Result<Vec<u16>, Error> { Ok(units(&value::to_js_string(&cx.arg(0))?)) };
+    let search = || -> Result<Vec<u16>, Error> { to_units(&cx.arg(0)) };
     Ok(match builtin {
         Builtin::StringAt => {
             let relative = to_integer(&cx.arg(0))?;
@@ -347,7 +434,7 @@ fn unit_method(builtin: Builtin, cx: &Args<'_>, text: &[u16]) -> Result<JsValue,
             }
             let filler = match cx.arg(1) {
                 JsValue::Undefined => vec![u16::from(b' ')],
-                filler => units(&value::to_js_string(&filler)?),
+                filler => to_units(&filler)?,
             };
             if filler.is_empty() {
                 return from_units(text);
@@ -370,6 +457,34 @@ fn unit_method(builtin: Builtin, cx: &Args<'_>, text: &[u16]) -> Result<JsValue,
         Builtin::StringSplit => split(cx, text)?,
         _ => return Err(Error::new(ErrorKind::Internal, "not a string method")),
     })
+}
+
+/// `encodeURI` and `encodeURIComponent` (the standard's `Encode`): every
+/// code point outside the unescaped set as the `%XX` of its UTF-8 bytes; a
+/// lone surrogate throws.
+fn encode_uri(string: &JsValue, component: bool) -> Result<JsValue, Error> {
+    use std::fmt::Write as _;
+    let unescaped = |ch: char| {
+        ch.is_ascii_alphanumeric()
+            || "-_.!~*'()".contains(ch)
+            || (!component && ";/?:@&=+$,#".contains(ch))
+    };
+    let units = units_of(string);
+    let mut out = String::with_capacity(units.len());
+    for piece in char::decode_utf16(units.iter().copied()) {
+        let Ok(ch) = piece else {
+            return Err(Error::new(ErrorKind::Uncaught, "URIError: URI malformed"));
+        };
+        if unescaped(ch) {
+            out.push(ch);
+            continue;
+        }
+        for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
+            let _ = write!(out, "%{byte:02X}");
+        }
+        check_length(out.len())?;
+    }
+    Ok(JsValue::String(Arc::from(out)))
 }
 
 /// An integer position clamped to `0..=length`.
@@ -403,7 +518,7 @@ fn split(cx: &Args<'_>, text: &[u16]) -> Result<JsValue, Error> {
         let parts = if limit == 0 { Vec::new() } else { vec![whole] };
         return Ok(JsValue::Object(heap::new_array(parts)?));
     }
-    let separator = units(&value::to_js_string(&separator)?);
+    let separator = to_units(&separator)?;
     let mut parts = Vec::new();
     if limit == 0 {
         return Ok(JsValue::Object(heap::new_array(parts)?));
@@ -436,7 +551,7 @@ fn split(cx: &Args<'_>, text: &[u16]) -> Result<JsValue, Error> {
 }
 
 /// `replace` and `replaceAll` with a string pattern.
-fn replace(cx: &mut Args<'_>, text: &str, all: bool) -> Result<JsValue, Error> {
+fn replace(cx: &mut Args<'_>, string: &JsValue, all: bool) -> Result<JsValue, Error> {
     let pattern = cx.arg(0);
     if pattern.as_object().is_some() && !matches!(pattern, JsValue::Function(_)) {
         let is_array = heap::is_array(&pattern);
@@ -447,13 +562,13 @@ fn replace(cx: &mut Args<'_>, text: &str, all: bool) -> Result<JsValue, Error> {
             ));
         }
     }
-    let pattern = units(&value::to_js_string(&pattern)?);
+    let pattern = to_units(&pattern)?;
     let replacement = cx.arg(1);
     let replacement_text = match &replacement {
         JsValue::Function(_) => None,
-        other => Some(units(&value::to_js_string(other)?)),
+        other => Some(to_units(other)?),
     };
-    let haystack = units(text);
+    let haystack = units_of(string);
     let mut positions = Vec::new();
     let mut from = 0;
     while let Some(found) = find(&haystack, &pattern, from) {
@@ -477,10 +592,10 @@ fn replace(cx: &mut Args<'_>, text: &str, all: bool) -> Result<JsValue, Error> {
                 let args = vec![
                     from_units(matched)?,
                     JsValue::Number(position as f64),
-                    JsValue::String(Arc::from(text)),
+                    string.clone(),
                 ];
                 let result = cx.call(&replacement, JsValue::Undefined, args)?;
-                out.extend(value::to_js_string(&result)?.encode_utf16());
+                out.extend_from_slice(&to_units(&result)?);
             }
         }
         check_length(out.len())?;

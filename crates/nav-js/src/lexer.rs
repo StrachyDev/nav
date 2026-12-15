@@ -14,13 +14,16 @@ use crate::{Error, ErrorKind};
 pub(crate) enum Token {
     Number(f64),
     String(Box<str>),
+    /// A string literal with a lone surrogate, written with `\u` escapes:
+    /// its UTF-16 code units.
+    IllFormedString(Box<[u16]>),
     /// An identifier or a keyword; the parser tells them apart.
     Ident(Box<str>),
     Punct(&'static str),
     /// A piece of a template literal, cooked: `head` when it starts at the
     /// backquote, `tail` when it ends at one; in between, a `${...}`.
     Template {
-        cooked: Box<str>,
+        cooked: Cooked,
         head: bool,
         tail: bool,
     },
@@ -31,6 +34,65 @@ pub(crate) enum Token {
         flags: Box<str>,
     },
     Eof,
+}
+
+/// The text of a string literal or of a piece of a template, after its
+/// escapes: UTF-8, or the UTF-16 code units of a text with a lone
+/// surrogate, which UTF-8 cannot hold.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Cooked {
+    Text(Box<str>),
+    Units(Box<[u16]>),
+}
+
+impl Cooked {
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Text(text) if text.is_empty())
+    }
+
+    /// The string, as a constant of the program.
+    pub(crate) fn value(&self) -> crate::Value {
+        match self {
+            Self::Text(text) => crate::Value::String(std::sync::Arc::from(&**text)),
+            Self::Units(units) => crate::Value::IllFormedString(std::sync::Arc::from(&**units)),
+        }
+    }
+}
+
+/// The text of a literal being read: UTF-8 until an escape writes a
+/// surrogate, UTF-16 code units from then on. Two escapes may write the
+/// two halves of a pair, so the units are checked once, at the end.
+enum Buffer {
+    Text(String),
+    Units(Vec<u16>),
+}
+
+impl Buffer {
+    fn push(&mut self, ch: char) {
+        match self {
+            Self::Text(text) => text.push(ch),
+            Self::Units(units) => units.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
+        }
+    }
+
+    fn push_surrogate(&mut self, unit: u16) {
+        if let Self::Text(text) = self {
+            *self = Self::Units(text.encode_utf16().collect());
+        }
+        if let Self::Units(units) = self {
+            units.push(unit);
+        }
+    }
+
+    fn finish(self) -> Cooked {
+        match self {
+            Self::Text(text) => Cooked::Text(text.into()),
+            Self::Units(units) => match String::from_utf16(&units) {
+                Ok(text) => Cooked::Text(text.into()),
+                Err(_) => Cooked::Units(units.into()),
+            },
+        }
+    }
 }
 
 /// A token with its byte offsets and whether a line break precedes it, which
@@ -486,7 +548,7 @@ impl Lexer<'_> {
 
     fn string(&mut self, quote: char, start: usize) -> Result<Token, Error> {
         self.pos += 1;
-        let mut text = String::new();
+        let mut text = Buffer::Text(String::new());
         loop {
             match self.bump() {
                 None | Some('\n' | '\r') => {
@@ -497,10 +559,13 @@ impl Lexer<'_> {
                 Some(ch) => text.push(ch),
             }
         }
-        Ok(Token::String(text.into()))
+        Ok(match text.finish() {
+            Cooked::Text(text) => Token::String(text),
+            Cooked::Units(units) => Token::IllFormedString(units),
+        })
     }
 
-    fn escape(&mut self, text: &mut String, start: usize) -> Result<(), Error> {
+    fn escape(&mut self, text: &mut Buffer, start: usize) -> Result<(), Error> {
         let escape = self.pos - 1;
         let Some(ch) = self.bump() else {
             return Err(self.error(ErrorKind::Syntax, "unterminated string", start));
@@ -526,10 +591,12 @@ impl Lexer<'_> {
                     .ok_or_else(|| self.error(ErrorKind::Syntax, "invalid `\\x` escape", escape))?;
                 text.push(self.code_point(code, escape)?);
             }
-            'u' => {
-                let unit = self.unicode_escape(escape)?;
-                text.push(self.surrogate_pair(unit, escape)?);
-            }
+            // A surrogate is a code unit of its own: with the escape that
+            // follows, it may make a pair, or stay alone.
+            'u' => match self.unicode_escape(escape)? {
+                unit @ 0xd800..=0xdfff => text.push_surrogate(unit as u16),
+                code => text.push(self.code_point(code, escape)?),
+            },
             // A backslash before a line break continues the string.
             '\r' => {
                 if self.peek() == Some('\n') {
@@ -565,33 +632,6 @@ impl Lexer<'_> {
         Ok(value)
     }
 
-    /// Combines a high surrogate with the `\u` escape that must follow it.
-    /// Strings are stored as UTF-8, so a lone surrogate cannot be kept.
-    fn surrogate_pair(&mut self, unit: u32, escape: usize) -> Result<char, Error> {
-        let lone = |lexer: &Self| {
-            lexer.error(
-                ErrorKind::Unsupported,
-                "lone surrogates are not supported",
-                escape,
-            )
-        };
-        if (0xdc00..=0xdfff).contains(&unit) {
-            return Err(lone(self));
-        }
-        if !(0xd800..=0xdbff).contains(&unit) {
-            return self.code_point(unit, escape);
-        }
-        if self.peek() != Some('\\') || self.peek_second() != Some('u') {
-            return Err(lone(self));
-        }
-        self.pos += 2;
-        let low = self.unicode_escape(escape)?;
-        if !(0xdc00..=0xdfff).contains(&low) {
-            return Err(lone(self));
-        }
-        self.code_point(0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00), escape)
-    }
-
     fn code_point(&self, code: u32, escape: usize) -> Result<char, Error> {
         char::from_u32(code)
             .ok_or_else(|| self.error(ErrorKind::Syntax, "invalid character escape", escape))
@@ -610,7 +650,7 @@ impl Lexer<'_> {
     /// The cooked text of a template piece, after its backquote or `}`,
     /// through the next backquote or `${`.
     fn template(&mut self, start: usize, head: bool) -> Result<Token, Error> {
-        let mut text = String::new();
+        let mut text = Buffer::Text(String::new());
         loop {
             match self.bump() {
                 None => {
@@ -618,7 +658,7 @@ impl Lexer<'_> {
                 }
                 Some('`') => {
                     return Ok(Token::Template {
-                        cooked: text.into(),
+                        cooked: text.finish(),
                         head,
                         tail: true,
                     });
@@ -627,7 +667,7 @@ impl Lexer<'_> {
                     self.pos += 1;
                     self.substitutions.push(self.braces);
                     return Ok(Token::Template {
-                        cooked: text.into(),
+                        cooked: text.finish(),
                         head,
                         tail: false,
                     });
@@ -656,7 +696,10 @@ impl Lexer<'_> {
             return true;
         };
         match &last.token {
-            Token::Number(_) | Token::String(_) | Token::RegExp { .. } => false,
+            Token::Number(_)
+            | Token::String(_)
+            | Token::IllFormedString(_)
+            | Token::RegExp { .. } => false,
             Token::Template { tail, .. } => !tail,
             // After `.` or `?.` a keyword is a property name.
             Token::Ident(_) if self.after_dot(1) => false,

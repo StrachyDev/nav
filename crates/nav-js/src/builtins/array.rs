@@ -231,12 +231,12 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::ArrayJoin => {
             let separator = match cx.arg(0) {
-                JsValue::Undefined => Arc::from(","),
-                separator => value::to_js_string(&separator)?,
+                JsValue::Undefined => JsValue::string(","),
+                separator => value::to_string_value(&separator)?,
             };
-            JsValue::String(super::convert::join(cx.invoke, &object, &separator)?)
+            super::convert::join(cx.invoke, &object, &separator)?
         }
-        Builtin::ArrayToString => JsValue::String(super::convert::join(cx.invoke, &object, ",")?),
+        Builtin::ArrayToString => super::convert::join(cx.invoke, &object, &JsValue::string(","))?,
         Builtin::ArrayReverse => {
             let mut values = heap::array_values(&object);
             values.reverse();
@@ -644,17 +644,14 @@ fn sort(
         let mut keyed: Vec<JsValue> = Vec::with_capacity(defined.len());
         let mut keys = Vec::with_capacity(defined.len());
         for (index, value) in defined.drain(..).enumerate() {
-            keys.push((value::to_js_string(&value)?, value));
+            keys.push((value::to_string_value(&value)?, value));
             keyed.push(JsValue::Number(index as f64));
         }
         super::sort::sort(&mut keyed, &mut |a, b| {
             let (JsValue::Number(a), JsValue::Number(b)) = (a, b) else {
                 return Ok(0.0);
             };
-            let ordering = keys[*a as usize]
-                .0
-                .encode_utf16()
-                .cmp(keys[*b as usize].0.encode_utf16());
+            let ordering = value::string_ordering(&keys[*a as usize].0, &keys[*b as usize].0);
             Ok(match ordering {
                 Ordering::Less => -1.0,
                 Ordering::Greater => 1.0,

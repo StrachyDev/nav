@@ -3669,6 +3669,189 @@ les deux interprètes. `nav-net` : l'en-tête `User-Agent` d'une requête est
 refuse `hidden` sans visibilité. `nav-cli` : page visible, hors ligne pour
 un fichier.
 
+### M6ai — chaînes UTF-16 et demi-paires (étape 4, reprise pour YouTube)
+
+Une chaîne JavaScript est une suite d'unités UTF-16 et peut tenir une
+demi-paire seule : une unité de `\uD800`–`\uDFFF` sans sa moitié. Le
+moteur range ses chaînes en UTF-8 (`JsValue::String(Arc<str>)`), qui ne
+peut pas en tenir ; le lexeur refusait donc tout littéral qui en a une.
+Cela arrêtait YouTube : la détection du sens d'écriture de la bibliothèque
+Closure bâtit ses expressions régulières à partir de littéraux comme
+`"\u2c00-\ud801\ud804-\ud839\ud83c-\udbff"`
+(`RegExp("[" + plages + "]")`), puis les essaie sur du texte, sans `u`,
+donc unité par unité : une classe aux plages de demi-paires reconnaît
+séparément chaque moitié d'un caractère astral.
+
+**Représentation choisie : deux formes, une seule par chaîne.**
+
+- Une chaîne bien formée, c'est-à-dire sans demi-paire seule (presque
+  toutes), reste `JsValue::String(Arc<str>)`, inchangée : mêmes octets,
+  mêmes chemins courts.
+- Une chaîne mal formée prend une forme à part,
+  `JsValue::IllFormed(Arc<[u16]>)` : ses unités UTF-16, dont au moins une
+  demi-paire seule. La forme est canonique : toute chaîne faite d'unités
+  passe par `value::from_units`, qui rend la forme UTF-8 dès que les unités
+  sont bien formées. Deux chaînes égales ont donc la même forme : `===`, les
+  clés de `Map` et le cache des expressions régulières comparent une forme
+  à elle-même, et deux formes différentes ne sont jamais égales.
+- Les deux formes sont du type `string` (`Kind::String`) pour l'inférence ;
+  seuls les endroits qui lisent le contenu les distinguent.
+
+Pourquoi pas un seul type de chaîne (WTF-8 ou UTF-16 partout) : il faudrait
+changer le type de toutes les chaînes du moteur, que quelque 200 endroits
+lisent comme `&str`, et chaque opération sur une chaîne ordinaire paierait
+une vérification ou une conversion. Avec une forme à part, les chaînes
+ordinaires ne paient rien : la variante ne grossit pas `JsValue` (sa charge
+est un pointeur large, comme `Arc<str>`, ce qu'une assertion vérifie à la
+compilation) et les chemins de deux chaînes UTF-8 (`+`, `===`,
+comparaisons, propriétés) sont ceux d'avant ; les `match` gagnent un bras.
+Surtout, ce qui ne connaît pas la nouvelle forme la refuse au lieu de se
+tromper : `value::to_js_string`, par où passent toutes les fonctions
+intégrées qui veulent un `&str`, rend `Unsupported` pour une chaîne mal
+formée ; seules les opérations revues une à une lisent les unités.
+
+Pourquoi UTF-16 plutôt que WTF-8 pour la forme rare : la longueur et
+l'indexation sont en temps constant, et le moteur d'expressions régulières
+(M6o) cherche déjà dans des unités UTF-16 : une chaîne mal formée s'y
+cherche sans conversion.
+
+La concaténation de deux chaînes UTF-8 reste UTF-8, sans rien vérifier.
+Une demi-paire ne peut se refermer qu'entre deux chaînes mal formées (une
+chaîne bien formée ne finit pas par une moitié haute seule et ne commence
+pas par une moitié basse seule) : `"\ud83d" + "\ude00"` rend la forme UTF-8
+de `"😀"`, égale à `"😀"` comme dans V8.
+
+Les constantes du programme sont des `Value` : l'énumération publique gagne
+une variante, `Value::IllFormedString(Arc<[u16]>)`, qui s'affiche comme
+`JSON.stringify` l'écrit (`"\ud801"`). L'interface de l'hôte (`HostValue`)
+ne change pas : une chaîne mal formée qui irait vers l'hôte est refusée.
+La sortie de `console.log` suit ce que Node.js écrit sur sa sortie standard
+en UTF-8 : une demi-paire seule y devient U+FFFD ; l'inspection d'une
+chaîne dans un tableau ou un objet l'échappe comme `util.inspect`
+(`[ '\ud801' ]`).
+
+**Chaînes (première partie).** Ajouté, exactement comme V8 :
+
+- les littéraux : le lexeur lit chaque échappement `\u` (et `\u{…}`) comme
+  une unité, et vérifie les unités une fois la chaîne lue : deux
+  échappements qui écrivent les deux moitiés d'une paire font le
+  caractère, une moitié seule reste seule ; de même dans les gabarits ;
+- `String.fromCharCode` de demi-paires, la concaténation (`+`, `+=`,
+  gabarits, `concat`) où deux moitiés font une paire, l'interpréteur typé
+  compris (`Concat` garde son chemin pour deux chaînes UTF-8) ;
+- `length`, `s[i]`, `charAt`, `charCodeAt`, `codePointAt`, `at`, `slice`,
+  `substring`, `substr` qui coupent une paire, `split` (séparateur chaîne),
+  `indexOf`, `lastIndexOf`, `includes`, `startsWith`, `endsWith`, `padStart`,
+  `padEnd`, `repeat` (les moitiés des bords se rejoignent d'une copie à
+  l'autre), `trim`, `trimStart`, `trimEnd`, `replace`/`replaceAll` d'un motif
+  chaîne, `toString`, `valueOf`, `String(s)` ;
+- `isWellFormed` et `toWellFormed` (chaque demi-paire seule devient U+FFFD) ;
+- `===`, `==` (une chaîne mal formée vaut `NaN` en nombre), `<` et ses
+  frères par unités, `switch`, le tri par défaut de `sort` ;
+- l'itération par points de code (`for…of`, `...`, `Array.from`,
+  déstructuration) : une demi-paire seule est un point de code à elle ;
+  `Object.keys`/`entries`/`values`, `for…in`, `{...s}` sur une telle chaîne ;
+- les clés de `Map` et de `Set` ;
+- `JSON.stringify` bien formé (`"\ud801"` échappé) et `JSON.parse` d'un
+  échappement de demi-paire ; l'écart de `JSON.stringify` compte enfin dix
+  unités, et non dix caractères ;
+- `console.log` (U+FFFD en sortie, échappement à l'inspection, `%s`, `%j`) ;
+- `encodeURI` et `encodeURIComponent`, nouveaux : `%XX` des octets UTF-8 de
+  chaque point de code hors de l'ensemble non échappé, `URIError: URI
+  malformed` pour une demi-paire seule.
+
+Refusé, sans réponse fausse : une clé de propriété qui a une demi-paire
+seule (`o["\ud801"]`, `{"\ud801": 1}`, `in`, la liste de `JSON.stringify`,
+une clé de `JSON.parse`) ; ce qui veut la chaîne en UTF-8 : `toUpperCase`,
+`toLowerCase` (les règles de casse, le sigma final, sont à vérifier pour
+une moitié seule), `normalize`, `localeCompare`, `parseInt`, `parseFloat`,
+`new Date(s)`, `new Error(s)`, `Symbol(s)`, l'écart de `JSON.stringify` ; un
+message d'erreur qui montrerait une telle chaîne (`"\ud801".f()`, `throw`
+d'une telle chaîne non attrapée, l'affectation stricte à une propriété d'une
+telle chaîne) : le texte d'une expression citée par une erreur porte une
+marque (`UNPRINTABLE`), et `Error::new` fait d'une exception qui la contient
+un refus.
+
+**Tableaux.** `join`, `toString` et la conversion d'un tableau (`"" + a`,
+`String(a)`) acceptent des éléments et un séparateur mal formés :
+`heap::Joined` accumule en UTF-8 et ne passe aux unités qu'à la première
+partie mal formée ; le résultat prend sa forme canonique (`["\ud83d",
+"\ude00"].join("")` est la paire).
+
+**Expressions régulières.** Le moteur de M6o cherchait déjà dans des unités
+UTF-16 : sans `u`, une classe de demi-paires reconnaît chaque moitié d'un
+caractère astral ; il manquait des chaînes pour porter les motifs et les
+résultats. Ajouté :
+
+- un motif fait d'une chaîne mal formée (`new RegExp(s)`, `RegExp(s)`,
+  `match`, `search`, `matchAll` d'une chaîne) : `regexp::Source` porte le
+  texte du motif, UTF-8 ou unités, le cache des motifs compilés le compare
+  tel quel, et l'analyseur lit les unités (sans `u`) ou les points de code
+  où une demi-paire seule compte pour un (avec `u`) ; `source` l'échappe
+  comme V8 (`/`, fins de ligne) ; `toString` le rend ;
+- un sujet mal formé pour `exec`, `test`, `match`, `matchAll`, `replace`,
+  `replaceAll`, `search`, `split`, et des résultats (correspondances,
+  groupes, `input`, morceaux de `split`, arguments d'une fonction de
+  remplacement) qui coupent une paire ; `lastIndex` et les indices comptent
+  des unités ; `$<nom>` d'un nom mal formé ne désigne aucun groupe ;
+- `RegExp.escape` d'une chaîne mal formée (`\ud801` pour chaque moitié
+  seule).
+
+Avec `u`, V8 s'écarte de la norme, et le moteur le suit : la recherche
+avance d'une unité à la fois (`UnanchoredAdvance` de V8), si bien qu'une
+correspondance peut commencer au milieu d'une paire ; rien ne s'y lit (V8
+n'accepte une moitié basse seule que si aucune moitié haute ne la précède,
+et une moitié haute seule que si aucune basse ne la suit), mais une
+assertion ou une correspondance vide y tient : `/\B/u.exec("b😀")` trouve
+l'indice 2, `"b😀".split(/\B/u)` coupe la paire. Un `lastIndex` au milieu
+d'une paire part de la paire, puis, collant (`y`), du milieu
+(`OptionallyStepBackToLeadSurrogate`). Le lecteur du moteur rend donc
+« aucun caractère » au milieu d'une paire avec `u`, et la boucle de recherche
+avance d'une unité. Une erreur de syntaxe d'un motif mal formé est refusée :
+le message de V8 montre le motif.
+
+Refusé : la conversion d'une expression régulière mal formée en chaîne
+autrement que par `toString` (`String(re)`, `"" + re`, `console.log(re)`),
+des drapeaux mal formés.
+
+**Le cas de YouTube.** Le script principal de YouTube écrit la détection du
+sens d'écriture de Closure en un littéral :
+`RegExp("^[^A-Za-z…\u2c00-\ud801\ud804-\ud839\ud83c-\udbff…]*[…\ud802-\ud803\ud83a-\ud83b…]")`.
+Le lexeur le refusait (« lone surrogates are not supported ») : tout le
+script s'arrêtait là, avant même l'analyse. Le lexeur l'accepte désormais ;
+ce script s'arrête maintenant à l'analyse, sur une fonction génératrice
+(autre étape). Les cas de l'oracle reprennent `goog.i18n.bidi` : les
+classes `ltrChars` et `rtlChars` (chaînes de demi-paires concaténées), les
+six expressions régulières qui en sont faites, `estimateDirection`, et le
+littéral de YouTube tel quel, essayés sur de l'ASCII, du texte accentué, de
+l'hébreu, de l'arabe, des emoji, des caractères astraux de droite à gauche
+(U+10800, adlam) et des demi-paires seules.
+
+Vérification : 400 cas calculés par Node.js 24 (`tests/data/gen-surrogates.js`)
+et 400 programmes aléatoires (`tests/data/gen-surrogate-programs.js` : motifs
+de demi-paires, écrits en échappements ou en unités, avec ou sans `u`, sur
+des chaînes à demi-paires seules et à paires), dans les trois exécutions,
+et 37 refus (`tests/surrogates.rs`), plus un test de l'hôte (`tests/host.rs` :
+le refus, et les poignées des arguments précédents rendues aussitôt) ;
+hors de la suite, 16 000 programmes aléatoires de plus (deux graines du
+nouveau générateur, une de `gen-regexp-programs.js`) sans écart. Les tables
+existantes restent vertes ; sept refus d'autres tests (`compile.rs`,
+`objects.rs`, `regexp.rs`) sont devenus des réponses, déplacées dans la
+table, et le test de fuites qui refusait au milieu d'un remplacement refuse
+autre chose.
+
+Mesures (`nav-js bench --runs 7`, trois passes alternées avec le commit de
+départ, médianes) : IR typé de −5 % à +1 %, dans le bruit ; code natif
+inchangé (`fib` 0,45 → 0,44 ms, `numeric-loop` 2,5 → 2,5 ms, `collatz` 1,6 →
+1,6 ms) ; interprète de référence de 0 à 10 % plus rapide (`fib` 53,2 →
+48,0 ms, `numeric-loop` 90,0 → 82,6 ms, `emitter` 182,6 → 168,9 ms) : `+`
+et les comparaisons de deux nombres y prennent désormais un chemin court,
+avant `ToPrimitive`. Une première mesure montrait l'IR typé 4 à 5 % plus
+lent sur les charges de chaînes (`dream-add`, `collections`, `markup`) : la
+concaténation typée passait par `concat_values` ; elle reprend le chemin
+d'avant pour deux chaînes UTF-8 (le reste hors ligne, `concat_rare`), de même
+que `ToString` d'un nombre.
+
 ### M6aj — `trustedTypes` (étape 6, reprise pour YouTube)
 
 Un script de YouTube lit `globalThis.trustedTypes` et appelle
@@ -4361,6 +4544,7 @@ dans les deux interprètes.
 | 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 37 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
 | 2026-12-15 | — | M6ah | `visibilityState`, `hidden`, `webkitVisibilityState`, `webkitHidden` donnés par l'embarqueur (`Visibility`, `PageLoader::with_visibility`, `nav-cli`, `nav-viewer`), fixes pour la vie de la page ; `navigator` et l'interface `Navigator` : chaînes fixées par HTML, `webdriver`, `pdfViewerEnabled`, `doNotTrack`, `javaEnabled()`, `platform` sous Windows, `userAgent` et `appVersion` (l'en-tête `User-Agent` que `nav-net` envoie, désormais public), `onLine` d'après le `Fetcher`, `cookieEnabled` faux ; changement de visibilité, `vendor`, langues, matériel et les autres membres de Chromium refusés | 12 cas identiques à Chromium (6 de visibilité, 6 de `navigator`), 34 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `visibilityState` ni `navigator` (à leur place : `userAgentData` de `Navigator` et le global `CustomEvent`) |
+| 2026-12-15 | `02ec1a5`, `6732219`, `ed7aa8a`, `bfde01a` | M6ai | Chaînes à demi-paires seules : seconde forme canonique `JsValue::IllFormed` (unités UTF-16), `Value::IllFormedString` public ; littéraux, concaténation qui refait les paires, méthodes de chaînes par unités, `isWellFormed`/`toWellFormed`, `encodeURI`/`encodeURIComponent`, `JSON`, `console.log`, `join`, clés de `Map`/`Set` ; expressions régulières faites de telles chaînes, sujets et résultats ; avec `u`, recherche unité par unité comme V8 ; clés de propriétés, casse et messages qui les montreraient refusés | 400 cas et 400 programmes aléatoires identiques à Node.js, 37 refus, 16 000 programmes de plus sans écart ; IR typé et natif inchangés, interprète de référence 0 à 10 % plus rapide (chemins courts des nombres dans `+` et les comparaisons) ; YouTube : le script principal passe le lexeur (littéral `goog.i18n.bidi`) et s'arrête sur une fonction génératrice |
 | 2026-12-15 | — | M6aj | `trustedTypes` : `TrustedTypePolicyFactory`, politiques, `TrustedHTML`/`TrustedScript`/`TrustedScriptURL` transitoires, `isHTML` et ses sœurs, `emptyHTML`, `defaultPolicy`, puits `innerHTML` et `setAttribute` qui prennent la chaîne propre ; en-têtes `Content-Security-Policy` gardés par `nav-net` et donnés à la page (`Page::set_response`), `<meta>` de la tête lus ; sous `require-trusted-types-for` (celle de YouTube), un puits sans sa valeur sûre refusé ; sous `trusted-types`, `createPolicy` refusé ; `getAttributeType`, `getPropertyType`, `getTypeMapping` refusés | 21 cas identiques à Chromium (17 sans politique, 4 sous `require-trusted-types-for`), 21 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `trustedTypes` (celui-ci s'arrête désormais sur `postMessage` de `Window`) |
 | 2026-12-15 | — | M6ak | `CustomEvent` : constructeur, `detail`, `initCustomEvent`, `createEvent('CustomEvent')`, distribution ; `detail` tenu par l'enveloppe (`HostContext::hold`, `held`, `receiver` de `nav-js`) | 11 cas identiques à Chromium, 3 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `CustomEvent` (celui-ci s'arrête désormais sur le global `DocumentFragment`) |
 | 2026-12-15 | — | M6al | `navigator.userAgentData` dans un contexte sûr : `NavigatorUAData`, `brands` (tableau gelé), `mobile`, `platform` sous Windows, `toJSON`, `getHighEntropyValues` (`uaFullVersion`, `fullVersionList`, `bitness`, `wow64`, `model`) résolu par une tâche ; `isSecureContext` ; URL du document donnée à la page (`Response::url`), `userAgentData` retiré hors contexte sûr ; marque de l'embarqueur (`Brand`, `BRAND` et `VERSION` de `nav-net`) ; `nav-js` : objets, tableaux, promesses, itération, tâches de l'hôte, méthodes qui rendent une promesse, tableaux gelés dont toute modification est refusée ; `platformVersion`, `formFactors`, `architecture` refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : 10 scripts en échec (11 avant), plus aucun sur `userAgentData` |

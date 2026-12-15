@@ -117,6 +117,29 @@ pub(super) fn parse(source: &str, flags: Flags) -> Result<Pattern, Error> {
     } else {
         source.encode_utf16().map(u32::from).collect()
     };
+    parse_chars(source, chars, flags)
+}
+
+/// Parses a pattern with a lone surrogate, given as code units; with `u`,
+/// a lone surrogate is a code point of its own. A syntax error is refused:
+/// V8's message shows the pattern, which a Rust string cannot hold (its
+/// text is [`crate::UNPRINTABLE`], which makes the error a refusal).
+pub(super) fn parse_units(units: &[u16], flags: Flags) -> Result<Pattern, Error> {
+    let chars: Vec<u32> = if flags.unicode {
+        char::decode_utf16(units.iter().copied())
+            .map(|piece| match piece {
+                Ok(ch) => u32::from(ch),
+                Err(lone) => u32::from(lone.unpaired_surrogate()),
+            })
+            .collect()
+    } else {
+        units.iter().copied().map(u32::from).collect()
+    };
+    parse_chars(crate::UNPRINTABLE, chars, flags)
+}
+
+/// Parses the characters of a pattern: code units, or code points with `u`.
+fn parse_chars(source: &str, chars: Vec<u32>, flags: Flags) -> Result<Pattern, Error> {
     let mut parser = Parser {
         source,
         flags,

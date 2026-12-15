@@ -99,6 +99,18 @@ fn internal(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Internal, message)
 }
 
+/// A typed concatenation whose operands are not both UTF-8 strings: a
+/// string with a lone surrogate, or a value the inference got wrong.
+#[inline(never)]
+fn concat_rare(left: &JsValue, right: &JsValue) -> Result<JsValue, Error> {
+    for operand in [left, right] {
+        if !operand.is_string() {
+            return Err(mismatch(TypeSet::STRING, operand, "a string operand"));
+        }
+    }
+    value::concat_values(left, right)
+}
+
 fn mismatch(expected: TypeSet, found: &JsValue, place: &str) -> Error {
     internal(format!(
         "{place} typed {expected} received a {}",
@@ -631,9 +643,10 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn string(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<Arc<str>, Error> {
+    /// A string operand, in either form.
+    fn string(&mut self, expr: &Expr, frame: &mut Frame<'a>) -> Result<JsValue, Error> {
         match self.eval(expr, frame)? {
-            JsValue::String(text) => Ok(text),
+            value @ (JsValue::String(_) | JsValue::IllFormed(_)) => Ok(value),
             other => Err(mismatch(TypeSet::STRING, &other, "a string operand")),
         }
     }
@@ -661,6 +674,10 @@ impl<'a> Machine<'a> {
             && text.len() > builtins::WORK_PER_STEP * 16
         {
             Invoke::charge(self, text.len())?;
+        } else if let JsValue::IllFormed(units) = value
+            && units.len() > builtins::WORK_PER_STEP * 16
+        {
+            Invoke::charge(self, units.len())?;
         }
         Ok(())
     }
@@ -724,10 +741,15 @@ impl<'a> Machine<'a> {
                 JsValue::Number(value::arithmetic(*op, left, right))
             }
             ExprKind::Concat { left, right } => {
-                let left = self.string(left, frame)?;
-                let right = self.string(right, frame)?;
+                let left = self.eval(left, frame)?;
+                let right = self.eval(right, frame)?;
                 self.counters.typed += 1;
-                let result = JsValue::String(value::concat(&left, &right)?);
+                let result = match (left, right) {
+                    (JsValue::String(left), JsValue::String(right)) => {
+                        JsValue::String(value::concat(&left, &right)?)
+                    }
+                    (left, right) => concat_rare(&left, &right)?,
+                };
                 self.charge_string(&result)?;
                 result
             }
@@ -741,7 +763,7 @@ impl<'a> Machine<'a> {
                 let left = self.string(left, frame)?;
                 let right = self.string(right, frame)?;
                 self.counters.typed += 1;
-                JsValue::Boolean(value::compare_strings(*op, &left, &right))
+                JsValue::Boolean(value::compare_string_values(*op, &left, &right))
             }
             ExprKind::Same {
                 kind,
@@ -784,7 +806,7 @@ impl<'a> Machine<'a> {
                 self.counters.typed += 1;
                 match to {
                     Target::Number => JsValue::Number(self.number_any(&operand)?),
-                    Target::String => JsValue::String(self.string_any(&operand)?),
+                    Target::String => self.string_any(&operand)?,
                     Target::Boolean => JsValue::Boolean(value::to_boolean(&operand)),
                 }
             }
@@ -1041,7 +1063,7 @@ impl<'a> Machine<'a> {
     /// to be an object.
     fn in_key(&mut self, key: &JsValue, object: &JsValue) -> Result<JsValue, Error> {
         if key.as_object().is_some() && object.as_object().is_some() {
-            return Ok(JsValue::String(self.string_any(key)?));
+            return self.string_any(key);
         }
         Ok(key.clone())
     }
@@ -1055,11 +1077,14 @@ impl<'a> Machine<'a> {
     }
 
     /// `ToString` of a value of any kind.
-    fn string_any(&mut self, value: &JsValue) -> Result<Arc<str>, Error> {
-        if value.as_object().is_some() {
-            return builtins::convert::to_string(self, value);
+    fn string_any(&mut self, value: &JsValue) -> Result<JsValue, Error> {
+        if let JsValue::IllFormed(_) = value {
+            return Ok(value.clone());
         }
-        value::to_js_string(value)
+        if value.as_object().is_some() {
+            return builtins::convert::to_string_value(self, value);
+        }
+        Ok(JsValue::String(value::to_js_string(value)?))
     }
 
     /// `a op b` on values of any kind: objects become primitives first.
@@ -1191,7 +1216,7 @@ impl<'a> Machine<'a> {
             (DynamicOp::InstanceOf, [value, constructor]) => {
                 JsValue::Boolean(heap::instance_of(value, constructor)?)
             }
-            (DynamicOp::ToString, [a]) => JsValue::String(self.string_any(a)?),
+            (DynamicOp::ToString, [a]) => self.string_any(a)?,
             (DynamicOp::ToNumber, [a]) => JsValue::Number(self.number_any(a)?),
             (DynamicOp::ToBoolean, [a]) => JsValue::Boolean(value::to_boolean(a)),
             (DynamicOp::Typeof, [a]) => JsValue::string(value::type_of(a)),

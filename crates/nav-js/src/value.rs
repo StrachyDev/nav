@@ -32,6 +32,10 @@ pub enum Value {
     Boolean(bool),
     Number(f64),
     String(Arc<str>),
+    /// A string that UTF-8 cannot hold, with at least one lone surrogate
+    /// (half of a surrogate pair without its other half): its UTF-16 code
+    /// units. A well-formed string is always a [`Value::String`].
+    IllFormedString(Arc<[u16]>),
     /// An object or an array, as a readable rendering: objects do not
     /// outlive the run that created them.
     Object(Arc<str>),
@@ -52,7 +56,7 @@ impl Value {
             Self::Null => Kind::Null,
             Self::Boolean(_) => Kind::Boolean,
             Self::Number(_) => Kind::Number,
-            Self::String(_) => Kind::String,
+            Self::String(_) | Self::IllFormedString(_) => Kind::String,
             Self::Object(_) => Kind::Object,
             Self::Function(_) => Kind::Function,
             Self::Symbol(_) => Kind::Symbol,
@@ -68,6 +72,7 @@ impl Value {
             }
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Boolean(a), Self::Boolean(b)) => a == b,
+            (Self::IllFormedString(a), Self::IllFormedString(b)) => a == b,
             (Self::String(a), Self::String(b))
             | (Self::Object(a), Self::Object(b))
             | (Self::Function(a), Self::Function(b))
@@ -85,11 +90,42 @@ impl fmt::Display for Value {
             Self::Boolean(value) => write!(f, "{value}"),
             Self::Number(value) => f.write_str(&number_to_string(*value)),
             Self::String(text) => write!(f, "{:?}", &**text),
+            Self::IllFormedString(units) => {
+                let mut text = String::new();
+                debug_units(&mut text, units);
+                f.write_str(&text)
+            }
             Self::Object(rendering) | Self::Function(rendering) | Self::Symbol(rendering) => {
                 f.write_str(rendering)
             }
         }
     }
+}
+
+/// Writes code units in double quotes as `{:?}` writes a string, each lone
+/// surrogate as `JSON.stringify` writes it (`\ud801`).
+pub(crate) fn debug_units(out: &mut String, units: &[u16]) {
+    use std::fmt::Write as _;
+    let flush = |out: &mut String, run: &mut String| {
+        if !run.is_empty() {
+            let quoted = format!("{:?}", run.as_str());
+            out.push_str(&quoted[1..quoted.len() - 1]);
+            run.clear();
+        }
+    };
+    out.push('"');
+    let mut run = String::new();
+    for piece in char::decode_utf16(units.iter().copied()) {
+        match piece {
+            Ok(ch) => run.push(ch),
+            Err(lone) => {
+                flush(out, &mut run);
+                let _ = write!(out, "\\u{:04x}", lone.unpaired_surrogate());
+            }
+        }
+    }
+    flush(out, &mut run);
+    out.push('"');
 }
 
 /// A value while a script runs.
@@ -99,11 +135,20 @@ pub(crate) enum JsValue {
     Null,
     Boolean(bool),
     Number(f64),
+    /// A well-formed string, as UTF-8: every string without a lone
+    /// surrogate takes this form.
     String(Arc<str>),
+    /// A string with at least one lone surrogate, which UTF-8 cannot hold:
+    /// its UTF-16 code units. Never well-formed: [`from_units`] gives each
+    /// string its one form, so that two equal strings have the same form.
+    IllFormed(Arc<[u16]>),
     Object(ObjectRef),
     Function(ObjectRef),
     Symbol(Symbol),
 }
+
+// The rare form of strings does not make every value larger.
+const _: () = assert!(std::mem::size_of::<JsValue>() <= 3 * std::mem::size_of::<usize>());
 
 /// A symbol: a primitive whose identity is its own, with an optional
 /// description. `Symbol.for` gives the one registered under a key.
@@ -161,6 +206,7 @@ impl From<&Value> for JsValue {
             Value::Null => Self::Null,
             Value::Boolean(boolean) => Self::Boolean(*boolean),
             Value::Number(number) => Self::Number(*number),
+            Value::IllFormedString(units) => Self::IllFormed(Arc::clone(units)),
             Value::String(text)
             | Value::Object(text)
             | Value::Function(text)
@@ -180,10 +226,34 @@ impl JsValue {
             Self::Null => Kind::Null,
             Self::Boolean(_) => Kind::Boolean,
             Self::Number(_) => Kind::Number,
-            Self::String(_) => Kind::String,
+            Self::String(_) | Self::IllFormed(_) => Kind::String,
             Self::Object(_) => Kind::Object,
             Self::Function(_) => Kind::Function,
             Self::Symbol(_) => Kind::Symbol,
+        }
+    }
+
+    /// Whether the value is a string, in either form.
+    #[inline]
+    pub(crate) fn is_string(&self) -> bool {
+        matches!(self, Self::String(_) | Self::IllFormed(_))
+    }
+
+    /// The length of a string in UTF-16 code units, 0 for any other value.
+    pub(crate) fn string_length(&self) -> usize {
+        match self {
+            Self::String(text) => text.encode_utf16().count(),
+            Self::IllFormed(units) => units.len(),
+            _ => 0,
+        }
+    }
+
+    /// The UTF-16 code units of a string, in either form.
+    pub(crate) fn units(&self) -> Option<std::borrow::Cow<'_, [u16]>> {
+        match self {
+            Self::String(text) => Some(std::borrow::Cow::Owned(text.encode_utf16().collect())),
+            Self::IllFormed(units) => Some(std::borrow::Cow::Borrowed(units)),
+            _ => None,
         }
     }
 
@@ -203,6 +273,7 @@ impl JsValue {
             Self::Boolean(boolean) => Value::Boolean(*boolean),
             Self::Number(number) => Value::Number(*number),
             Self::String(text) => Value::String(Arc::clone(text)),
+            Self::IllFormed(units) => Value::IllFormedString(Arc::clone(units)),
             Self::Object(object) => Value::Object(Arc::from(heap::render(object))),
             Self::Function(function) => Value::Function(Arc::from(heap::render(function))),
             Self::Symbol(symbol) => Value::Symbol(Arc::from(symbol.descriptive())),
@@ -220,7 +291,7 @@ pub(crate) fn type_name(value: &JsValue) -> &'static str {
 #[inline]
 pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
-        JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
+        JsValue::Object(object) => heap::object_to_string_value(object),
         JsValue::Function(function) => Ok(JsValue::String(heap::function_to_primitive(function)?)),
         other => Ok(other.clone()),
     }
@@ -234,7 +305,12 @@ pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
         JsValue::Boolean(value) => f64::from(u8::from(*value)),
         JsValue::Number(value) => *value,
         JsValue::String(text) => string_to_number(text),
-        JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
+        // A lone surrogate is neither white space nor part of a number.
+        JsValue::IllFormed(_) => f64::NAN,
+        JsValue::Object(object) => match heap::object_to_string_value(object)? {
+            JsValue::String(text) => string_to_number(&text),
+            _ => f64::NAN,
+        },
         JsValue::Function(function) => string_to_number(&heap::function_to_primitive(function)?),
         JsValue::Symbol(_) => return Err(symbol_to_number()),
     })
@@ -256,6 +332,9 @@ pub(crate) fn symbol_to_string() -> Error {
     )
 }
 
+/// `ToString`, as UTF-8: a string with a lone surrogate is refused, so that
+/// whatever reads strings as `&str` refuses them rather than goes wrong.
+/// [`to_string_value`] keeps them.
 pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
     Ok(match value {
         JsValue::Undefined => Arc::from("undefined"),
@@ -264,10 +343,58 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
         JsValue::Boolean(false) => Arc::from("false"),
         JsValue::Number(value) => Arc::from(number_to_string(*value)),
         JsValue::String(text) => Arc::clone(text),
+        JsValue::IllFormed(_) => return Err(ill_formed_unsupported()),
         JsValue::Object(object) => heap::object_to_string(object)?,
         JsValue::Function(function) => heap::function_to_primitive(function)?,
         JsValue::Symbol(_) => return Err(symbol_to_string()),
     })
+}
+
+/// `ToString`, as a string value in either form.
+pub(crate) fn to_string_value(value: &JsValue) -> Result<JsValue, Error> {
+    match value {
+        JsValue::String(_) | JsValue::IllFormed(_) => Ok(value.clone()),
+        JsValue::Object(object) => heap::object_to_string_value(object),
+        other => Ok(JsValue::String(to_js_string(other)?)),
+    }
+}
+
+/// The refusal of a use of a string with a lone surrogate that the engine
+/// does not provide: it needs the string as UTF-8.
+pub(crate) fn ill_formed_unsupported() -> Error {
+    Error::new(
+        crate::ErrorKind::Unsupported,
+        "this use of a string with a lone surrogate is not supported yet",
+    )
+}
+
+/// Whether `unit` is a high (leading) surrogate.
+#[inline]
+pub(crate) fn is_high_surrogate(unit: u16) -> bool {
+    (0xd800..0xdc00).contains(&unit)
+}
+
+/// Whether `unit` is a low (trailing) surrogate.
+#[inline]
+pub(crate) fn is_low_surrogate(unit: u16) -> bool {
+    (0xdc00..0xe000).contains(&unit)
+}
+
+/// A string from UTF-16 code units, in its one form: UTF-8 when the units
+/// are well-formed, the units themselves otherwise.
+pub(crate) fn from_units(units: &[u16]) -> JsValue {
+    match String::from_utf16(units) {
+        Ok(text) => JsValue::String(Arc::from(text)),
+        Err(_) => JsValue::IllFormed(Arc::from(units)),
+    }
+}
+
+/// The length of a string in the sense of [`heap::MAX_STRING_LENGTH`]: its
+/// UTF-8 bytes, a lone surrogate counting the three bytes of WTF-8.
+pub(crate) fn wtf8_length(units: &[u16]) -> usize {
+    char::decode_utf16(units.iter().copied())
+        .map(|piece| piece.map_or(3, char::len_utf8))
+        .sum()
 }
 
 #[inline]
@@ -277,6 +404,8 @@ pub(crate) fn to_boolean(value: &JsValue) -> bool {
         JsValue::Boolean(value) => *value,
         JsValue::Number(value) => !(*value == 0.0 || value.is_nan()),
         JsValue::String(text) => !text.is_empty(),
+        // It has a lone surrogate, so it is not empty.
+        JsValue::IllFormed(_) => true,
         JsValue::Object(_) | JsValue::Function(_) | JsValue::Symbol(_) => true,
     }
 }
@@ -293,6 +422,8 @@ pub(crate) fn strict_equals(a: &JsValue, b: &JsValue) -> bool {
         (JsValue::Boolean(a), JsValue::Boolean(b)) => a == b,
         (JsValue::Number(a), JsValue::Number(b)) => a == b,
         (JsValue::String(a), JsValue::String(b)) => a == b,
+        // Each string has one form: the two forms are never equal.
+        (JsValue::IllFormed(a), JsValue::IllFormed(b)) => a == b,
         (JsValue::Object(a), JsValue::Object(b)) | (JsValue::Function(a), JsValue::Function(b)) => {
             a.ptr_eq(b)
         }
@@ -312,15 +443,47 @@ pub(crate) fn concat(a: &str, b: &str) -> Result<Arc<str>, Error> {
     Ok(Arc::from(text))
 }
 
+/// Concatenates two strings in either form. Two halves of a pair, each
+/// alone at the end of `a` and the start of `b`, make the pair: the result
+/// may be well-formed.
+#[inline]
+pub(crate) fn concat_values(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    if let (JsValue::String(a), JsValue::String(b)) = (a, b) {
+        return Ok(JsValue::String(concat(a, b)?));
+    }
+    concat_units(a, b)
+}
+
+#[inline(never)]
+fn concat_units(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    let (Some(a), Some(b)) = (a.units(), b.units()) else {
+        return Err(Error::new(
+            crate::ErrorKind::Internal,
+            "a concatenation of a value that is no string",
+        ));
+    };
+    // A unit takes at least a byte.
+    if a.len() + b.len() > heap::MAX_STRING_LENGTH {
+        return Err(heap::string_too_long());
+    }
+    let mut units = Vec::with_capacity(a.len() + b.len());
+    units.extend_from_slice(&a);
+    units.extend_from_slice(&b);
+    if wtf8_length(&units) > heap::MAX_STRING_LENGTH {
+        return Err(heap::string_too_long());
+    }
+    Ok(from_units(&units))
+}
+
 /// The `+` operator.
 pub(crate) fn add(a: &JsValue, b: &JsValue) -> Result<JsValue, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(JsValue::Number(a + b));
+    }
     let a = to_primitive(a)?;
     let b = to_primitive(b)?;
-    if matches!(a, JsValue::String(_)) || matches!(b, JsValue::String(_)) {
-        Ok(JsValue::String(concat(
-            &to_js_string(&a)?,
-            &to_js_string(&b)?,
-        )?))
+    if a.is_string() || b.is_string() {
+        concat_values(&to_string_value(&a)?, &to_string_value(&b)?)
     } else {
         Ok(JsValue::Number(to_number(&a)? + to_number(&b)?))
     }
@@ -396,15 +559,18 @@ pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
         (JsValue::Undefined | JsValue::Null, JsValue::Undefined | JsValue::Null) => true,
         (JsValue::Number(a), JsValue::String(b)) => *a == string_to_number(b),
         (JsValue::String(a), JsValue::Number(b)) => string_to_number(a) == *b,
+        // A string with a lone surrogate converts to NaN.
+        (JsValue::Number(_), JsValue::IllFormed(_))
+        | (JsValue::IllFormed(_), JsValue::Number(_)) => false,
         (JsValue::Boolean(_), _) => loose_equals(&JsValue::Number(to_number(a)?), b)?,
         (_, JsValue::Boolean(_)) => loose_equals(a, &JsValue::Number(to_number(b)?))?,
         (
-            JsValue::Number(_) | JsValue::String(_) | JsValue::Symbol(_),
+            JsValue::Number(_) | JsValue::String(_) | JsValue::IllFormed(_) | JsValue::Symbol(_),
             JsValue::Object(_) | JsValue::Function(_),
         ) => loose_equals(a, &to_primitive(b)?)?,
         (
             JsValue::Object(_) | JsValue::Function(_),
-            JsValue::Number(_) | JsValue::String(_) | JsValue::Symbol(_),
+            JsValue::Number(_) | JsValue::String(_) | JsValue::IllFormed(_) | JsValue::Symbol(_),
         ) => loose_equals(&to_primitive(a)?, b)?,
         _ => false,
     })
@@ -414,12 +580,31 @@ pub(crate) fn loose_equals(a: &JsValue, b: &JsValue) -> Result<bool, Error> {
 /// strings only when both are strings.
 #[inline]
 pub(crate) fn compare(op: CompareOp, a: &JsValue, b: &JsValue) -> Result<bool, Error> {
+    if let (JsValue::Number(a), JsValue::Number(b)) = (a, b) {
+        return Ok(compare_numbers(op, *a, *b));
+    }
     let a = to_primitive(a)?;
     let b = to_primitive(b)?;
     Ok(match (&a, &b) {
         (JsValue::String(a), JsValue::String(b)) => compare_strings(op, a, b),
+        _ if a.is_string() && b.is_string() => compare_string_values(op, &a, &b),
         _ => compare_numbers(op, to_number(&a)?, to_number(&b)?),
     })
+}
+
+/// Two strings in either form compared by their code units.
+pub(crate) fn compare_string_values(op: CompareOp, a: &JsValue, b: &JsValue) -> bool {
+    ordered(op, string_ordering(a, b))
+}
+
+/// The order of two strings in either form, by their code units.
+pub(crate) fn string_ordering(a: &JsValue, b: &JsValue) -> Ordering {
+    if let (JsValue::String(a), JsValue::String(b)) = (a, b) {
+        return a.encode_utf16().cmp(b.encode_utf16());
+    }
+    a.units()
+        .unwrap_or_default()
+        .cmp(&b.units().unwrap_or_default())
 }
 
 /// Any comparison with NaN is false.
@@ -436,7 +621,10 @@ pub(crate) fn compare_numbers(op: CompareOp, a: f64, b: f64) -> bool {
 /// Strings compare by UTF-16 code units, not by UTF-8 bytes: the orders
 /// differ for characters outside the Basic Multilingual Plane.
 pub(crate) fn compare_strings(op: CompareOp, a: &str, b: &str) -> bool {
-    let ordering = a.encode_utf16().cmp(b.encode_utf16());
+    ordered(op, a.encode_utf16().cmp(b.encode_utf16()))
+}
+
+fn ordered(op: CompareOp, ordering: Ordering) -> bool {
     match op {
         CompareOp::Lt => ordering == Ordering::Less,
         CompareOp::Gt => ordering == Ordering::Greater,

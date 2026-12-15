@@ -117,8 +117,6 @@ pub(crate) const UNSUPPORTED_GLOBALS: &[&str] = &[
     "WeakSet",
     "decodeURI",
     "decodeURIComponent",
-    "encodeURI",
-    "encodeURIComponent",
     "escape",
     "eval",
     "globalThis",
@@ -545,7 +543,10 @@ fn simple_member(object: &Expr, key: &Key) -> bool {
     simple_callee(object)
         && match key {
             Key::Static(_) => true,
-            Key::Computed(key) => matches!(&**key, Expr::Literal(Value::String(_))),
+            Key::Computed(key) => matches!(
+                &**key,
+                Expr::Literal(Value::String(_) | Value::IllFormedString(_))
+            ),
         }
 }
 
@@ -701,6 +702,7 @@ fn printed_text(expr: &Expr, iterator: bool) -> String {
         Expr::Name(ident) => ident.name.to_string(),
         Expr::This { .. } => "this".to_owned(),
         Expr::Literal(Value::String(text)) => format!("\"{text}\""),
+        Expr::Literal(Value::IllFormedString(_)) => crate::UNPRINTABLE.to_owned(),
         Expr::Literal(value) => value.to_string(),
         Expr::Intrinsic {
             op: Intrinsic::RegExp { pattern, flags },
@@ -930,7 +932,7 @@ impl Parser<'_> {
     fn describe(&self) -> String {
         match self.token() {
             Token::Number(_) => "a number".to_owned(),
-            Token::String(_) => "a string".to_owned(),
+            Token::String(_) | Token::IllFormedString(_) => "a string".to_owned(),
             Token::Ident(name) => format!("`{name}`"),
             Token::Punct(punct) => format!("`{punct}`"),
             Token::Template { .. } => "a template".to_owned(),
@@ -1087,7 +1089,7 @@ impl Parser<'_> {
         let mut index = self.pos;
         let mut strict = self.context.strict;
         while let Some(Lexed {
-            token: Token::String(text),
+            token: token @ (Token::String(_) | Token::IllFormedString(_)),
             offset,
             end,
             ..
@@ -1100,7 +1102,10 @@ impl Parser<'_> {
                     token: Token::Punct(";" | "}") | Token::Eof,
                     ..
                 }) | Some(Lexed {
-                    token: Token::Ident(_) | Token::String(_) | Token::Number(_),
+                    token: Token::Ident(_)
+                        | Token::String(_)
+                        | Token::IllFormedString(_)
+                        | Token::Number(_),
                     newline_before: true,
                     ..
                 })
@@ -1110,7 +1115,10 @@ impl Parser<'_> {
             }
             // Only the exact text counts: an escape makes it an ordinary
             // string.
-            if &**text == "use strict" && end - offset == "'use strict'".len() {
+            if let Token::String(text) = token
+                && &**text == "use strict"
+                && end - offset == "'use strict'".len()
+            {
                 strict = true;
             }
             index += 1;
@@ -4317,6 +4325,7 @@ impl Parser<'_> {
                             Token::Ident(_)
                                 | Token::Number(_)
                                 | Token::String(_)
+                                | Token::IllFormedString(_)
                                 | Token::Template { .. }
                         )
                     ) =>
@@ -4782,6 +4791,11 @@ impl Parser<'_> {
                 self.advance();
                 (Key::Static(Arc::from(text)), PropertyNameKind::Literal)
             }
+            Token::IllFormedString(_) => {
+                return Err(
+                    self.unsupported("a property key with a lone surrogate is not supported yet")
+                );
+            }
             Token::Number(number) => {
                 self.advance();
                 (
@@ -4843,6 +4857,10 @@ impl Parser<'_> {
             Token::String(text) => {
                 self.advance();
                 Ok(Expr::Literal(Value::String(Arc::from(text))))
+            }
+            Token::IllFormedString(units) => {
+                self.advance();
+                Ok(Expr::Literal(Value::IllFormedString(Arc::from(units))))
             }
             Token::Punct("(") => {
                 if self.arrow_ahead() {
@@ -5038,7 +5056,7 @@ impl Parser<'_> {
             return Err(self.error(ErrorKind::Internal, "not a template"));
         };
         self.advance();
-        let mut result = Expr::Literal(Value::String(Arc::from(&*cooked)));
+        let mut result = Expr::Literal(cooked.value());
         let mut finished = tail;
         let mut levels = 0;
         let outcome = (|| -> Result<(), Error> {
@@ -5075,7 +5093,7 @@ impl Parser<'_> {
                     binary(
                         BinaryOp::Arith(ArithOp::Add),
                         joined,
-                        Expr::Literal(Value::String(Arc::from(&*cooked))),
+                        Expr::Literal(cooked.value()),
                     )
                 };
                 finished = tail;
