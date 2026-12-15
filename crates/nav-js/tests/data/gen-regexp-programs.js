@@ -13,11 +13,11 @@
 // `k`, the Kelvin sign, `ß`…), an astral character and line terminators,
 // with random flags, run by `exec`, `replace`, `split`, `match` and
 // `search` on random strings. Programs whose results would hold half of a
-// surrogate pair, which the engine refuses, are left out, and so are the
-// two kinds of patterns V8 handles differently from the standard, which
-// the engine refuses too: groups of the same name that can both match, and
-// characters outside Latin-1 with Latin-1 case equivalents under `(?i:…)`
-// without the `i` flag.
+// surrogate pair, which gen-surrogate-programs.js covers, are left out,
+// and so are the two kinds of patterns V8 handles differently from the
+// standard, which the engine refuses: groups of the same name that can
+// both match, and characters outside Latin-1 with Latin-1 case
+// equivalents under `(?i:…)` without the `i` flag.
 "use strict";
 const fs = require("fs");
 const util = require("util");

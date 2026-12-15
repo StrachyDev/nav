@@ -102,7 +102,16 @@ fn check_table(table: &str, minimum: usize) {
 
 #[test]
 fn surrogates_match_javascript() {
-    check_table(include_str!("data/surrogates.tsv"), 200);
+    check_table(include_str!("data/surrogates.tsv"), 300);
+}
+
+/// Random patterns over halves of pairs, written as escapes or as the code
+/// units themselves, matched by `exec`, `replace`, `split`, `match` and
+/// `search` against random strings with lone surrogates
+/// (`tests/data/gen-surrogate-programs.js`).
+#[test]
+fn random_patterns_over_lone_surrogates_match_javascript() {
+    check_table(include_str!("data/surrogate-programs.tsv"), 300);
 }
 
 /// What the engine does not provide yet for strings with lone surrogates is
@@ -125,12 +134,16 @@ fn unprovided_uses_of_lone_surrogates_are_refused() {
         r#"parseFloat("1.5@ud801")"#,
         r#"new Error("@ud801")"#,
         r#"new Date("@ud801")"#,
-        r#"["@ud801"].join()"#,
-        r#"String(["@ud801"])"#,
-        r#""" + ["a", "@udc00"]"#,
         r#"JSON.stringify({a: 1}, null, "@ud801")"#,
         r#"JSON.parse("@ud801")"#,
         r#"console.log("%s@ud801", 1)"#,
+        // Regular expressions converted to strings, and their errors.
+        r#"String(new RegExp("@ud801"))"#,
+        r#""" + new RegExp("@udc00", "g")"#,
+        r#"console.log(new RegExp("@ud801"))"#,
+        r#"new RegExp("@ud801(")"#,
+        r#"new RegExp("[@udc00-@ud800]")"#,
+        r#"new RegExp("a", "@ud801")"#,
         // Messages that would show one.
         r#"throw "@ud801""#,
         r#""@ud801"()"#,

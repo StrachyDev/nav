@@ -3607,13 +3607,54 @@ seule (`o["\ud801"]`, `{"\ud801": 1}`, `in`, la liste de `JSON.stringify`,
 une clé de `JSON.parse`) ; ce qui veut la chaîne en UTF-8 : `toUpperCase`,
 `toLowerCase` (les règles de casse, le sigma final, sont à vérifier pour
 une moitié seule), `normalize`, `localeCompare`, `parseInt`, `parseFloat`,
-`new Date(s)`, `new Error(s)`, `Symbol(s)`, `join` et la conversion d'un
-tableau qui en contient une, l'écart de `JSON.stringify` ; un message
-d'erreur qui montrerait une telle chaîne (`"\ud801".f()`, `throw` d'une telle
-chaîne non attrapée, l'affectation stricte à une propriété d'une telle
-chaîne) : le texte d'une expression citée par une erreur porte une marque
-(`UNPRINTABLE`), et `Error::new` fait d'une exception qui la contient un
-refus.
+`new Date(s)`, `new Error(s)`, `Symbol(s)`, l'écart de `JSON.stringify` ; un
+message d'erreur qui montrerait une telle chaîne (`"\ud801".f()`, `throw`
+d'une telle chaîne non attrapée, l'affectation stricte à une propriété d'une
+telle chaîne) : le texte d'une expression citée par une erreur porte une
+marque (`UNPRINTABLE`), et `Error::new` fait d'une exception qui la contient
+un refus.
+
+**Tableaux.** `join`, `toString` et la conversion d'un tableau (`"" + a`,
+`String(a)`) acceptent des éléments et un séparateur mal formés :
+`heap::Joined` accumule en UTF-8 et ne passe aux unités qu'à la première
+partie mal formée ; le résultat prend sa forme canonique (`["\ud83d",
+"\ude00"].join("")` est la paire).
+
+**Expressions régulières.** Le moteur de M6o cherchait déjà dans des unités
+UTF-16 : sans `u`, une classe de demi-paires reconnaît chaque moitié d'un
+caractère astral ; il manquait des chaînes pour porter les motifs et les
+résultats. Ajouté :
+
+- un motif fait d'une chaîne mal formée (`new RegExp(s)`, `RegExp(s)`,
+  `match`, `search`, `matchAll` d'une chaîne) : `regexp::Source` porte le
+  texte du motif, UTF-8 ou unités, le cache des motifs compilés le compare
+  tel quel, et l'analyseur lit les unités (sans `u`) ou les points de code
+  où une demi-paire seule compte pour un (avec `u`) ; `source` l'échappe
+  comme V8 (`/`, fins de ligne) ; `toString` le rend ;
+- un sujet mal formé pour `exec`, `test`, `match`, `matchAll`, `replace`,
+  `replaceAll`, `search`, `split`, et des résultats (correspondances,
+  groupes, `input`, morceaux de `split`, arguments d'une fonction de
+  remplacement) qui coupent une paire ; `lastIndex` et les indices comptent
+  des unités ; `$<nom>` d'un nom mal formé ne désigne aucun groupe ;
+- `RegExp.escape` d'une chaîne mal formée (`\ud801` pour chaque moitié
+  seule).
+
+Avec `u`, V8 s'écarte de la norme, et le moteur le suit : la recherche
+avance d'une unité à la fois (`UnanchoredAdvance` de V8), si bien qu'une
+correspondance peut commencer au milieu d'une paire ; rien ne s'y lit (V8
+n'accepte une moitié basse seule que si aucune moitié haute ne la précède,
+et une moitié haute seule que si aucune basse ne la suit), mais une
+assertion ou une correspondance vide y tient : `/\B/u.exec("b😀")` trouve
+l'indice 2, `"b😀".split(/\B/u)` coupe la paire. Un `lastIndex` au milieu
+d'une paire part de la paire, puis, collant (`y`), du milieu
+(`OptionallyStepBackToLeadSurrogate`). Le lecteur du moteur rend donc
+« aucun caractère » au milieu d'une paire avec `u`, et la boucle de recherche
+avance d'une unité. Une erreur de syntaxe d'un motif mal formé est refusée :
+le message de V8 montre le motif.
+
+Refusé : la conversion d'une expression régulière mal formée en chaîne
+autrement que par `toString` (`String(re)`, `"" + re`, `console.log(re)`),
+des drapeaux mal formés.
 
 ## 6. Invariants
 

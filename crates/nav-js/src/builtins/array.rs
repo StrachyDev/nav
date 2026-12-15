@@ -218,12 +218,12 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
         }
         Builtin::ArrayJoin => {
             let separator = match cx.arg(0) {
-                JsValue::Undefined => Arc::from(","),
-                separator => value::to_js_string(&separator)?,
+                JsValue::Undefined => JsValue::string(","),
+                separator => value::to_string_value(&separator)?,
             };
-            JsValue::String(super::convert::join(cx.invoke, &object, &separator)?)
+            super::convert::join(cx.invoke, &object, &separator)?
         }
-        Builtin::ArrayToString => JsValue::String(super::convert::join(cx.invoke, &object, ",")?),
+        Builtin::ArrayToString => super::convert::join(cx.invoke, &object, &JsValue::string(","))?,
         Builtin::ArrayReverse => {
             let mut values = heap::array_values(&object);
             values.reverse();

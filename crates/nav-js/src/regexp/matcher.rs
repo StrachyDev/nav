@@ -76,31 +76,48 @@ fn combine(lead: u16, trail: u16) -> u32 {
     0x10000 + ((u32::from(lead) - 0xd800) << 10) + (u32::from(trail) - 0xdc00)
 }
 
-/// The character at `pos` and the position after it.
+/// The character at `pos` and the position after it. With `unicode`, no
+/// character is read from the middle of a surrogate pair, as in V8, which
+/// matches a lone trail surrogate only when no lead precedes it.
 fn read_forward(input: &[u16], unicode: bool, pos: u32) -> Option<(u32, u32)> {
     let index = pos as usize;
     let unit = *input.get(index)?;
-    if unicode
-        && is_lead(unit)
-        && let Some(&trail) = input.get(index + 1)
-        && is_trail(trail)
-    {
-        return Some((combine(unit, trail), pos + 2));
+    if unicode {
+        if is_lead(unit)
+            && let Some(&trail) = input.get(index + 1)
+            && is_trail(trail)
+        {
+            return Some((combine(unit, trail), pos + 2));
+        }
+        if is_trail(unit) && index > 0 && is_lead(input[index - 1]) {
+            return None;
+        }
     }
     Some((u32::from(unit), pos + 1))
 }
 
-/// The character before `pos` and the position before it.
+/// The character before `pos` and the position before it; with `unicode`,
+/// none from the middle of a surrogate pair.
 fn read_backward(input: &[u16], unicode: bool, pos: u32) -> Option<(u32, u32)> {
     let index = pos as usize;
     if index == 0 {
         return None;
     }
     let unit = input[index - 1];
-    if unicode && is_trail(unit) && index >= 2 && is_lead(input[index - 2]) {
-        return Some((combine(input[index - 2], unit), pos - 2));
+    if unicode {
+        if is_trail(unit) && index >= 2 && is_lead(input[index - 2]) {
+            return Some((combine(input[index - 2], unit), pos - 2));
+        }
+        if is_lead(unit) && input.get(index).is_some_and(|&next| is_trail(next)) {
+            return None;
+        }
     }
     Some((u32::from(unit), pos - 1))
+}
+
+/// Whether `pos` is between the two halves of a surrogate pair.
+pub(super) fn inside_pair(input: &[u16], pos: usize) -> bool {
+    pos > 0 && input.get(pos).is_some_and(|&unit| is_trail(unit)) && is_lead(input[pos - 1])
 }
 
 /// The position after the character at `pos`, as `AdvanceStringIndex`.
@@ -605,7 +622,9 @@ pub(super) fn run(
         if sticky || program.anchored || start >= length {
             break None;
         }
-        start = advance(input, program.unicode, start);
+        // V8 tries every code unit, `u` or not: from the middle of a pair
+        // nothing is read, but an assertion or an empty match may hold.
+        start += 1;
     };
     let steps = vm.steps;
     (vm.meter)(steps * WORK_PER_INSTRUCTION)?;

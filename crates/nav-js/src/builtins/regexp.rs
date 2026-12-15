@@ -26,7 +26,7 @@ use std::sync::Arc;
 use super::string::from_units;
 use super::{Args, Builtin, Global, Invoke, Member, to_integer, type_error};
 use crate::heap::{self, Definition, Found, Internal, ObjectRef, PropertyKey};
-use crate::regexp::{self, Flags, NONE, Regex};
+use crate::regexp::{self, Flags, NONE, Regex, Source};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
 
@@ -95,62 +95,80 @@ pub(super) const UNPROVIDED_STATICS: &[&str] = &[
     "rightContext",
 ];
 
+/// `RegExp.escape` of a string with a lone surrogate: each lone surrogate
+/// as `\udxxx`, the rest as [`escape`] writes it.
+fn escape_units(units: &[u16]) -> String {
+    let mut out = String::with_capacity(units.len());
+    for piece in char::decode_utf16(units.iter().copied()) {
+        match piece {
+            Ok(c) => escape_char(&mut out, c),
+            Err(lone) => out.push_str(&format!("\\u{:04x}", lone.unpaired_surrogate())),
+        }
+    }
+    out
+}
+
 /// `RegExp.escape`: `text` as a pattern that matches it.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let code = u32::from(c);
-        if out.is_empty() && c.is_ascii_alphanumeric() {
-            out.push_str(&format!("\\x{code:02x}"));
-            continue;
-        }
-        match c {
-            '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
-            | '/' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            ','
-            | '-'
-            | '='
-            | '<'
-            | '>'
-            | '#'
-            | '&'
-            | '!'
-            | '%'
-            | ':'
-            | ';'
-            | '@'
-            | '~'
-            | '\''
-            | '`'
-            | '"'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}' => {
-                if code <= 0xff {
-                    out.push_str(&format!("\\x{code:02x}"));
-                } else {
-                    out.push_str(&format!("\\u{code:04x}"));
-                }
-            }
-            c => out.push(c),
-        }
+        escape_char(&mut out, c);
     }
     out
+}
+
+/// Appends the escape of `c` to `out`, whose emptiness tells the first.
+fn escape_char(out: &mut String, c: char) {
+    let code = u32::from(c);
+    if out.is_empty() && c.is_ascii_alphanumeric() {
+        out.push_str(&format!("\\x{code:02x}"));
+        return;
+    }
+    match c {
+        '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        | '/' => {
+            out.push('\\');
+            out.push(c);
+        }
+        '\t' => out.push_str("\\t"),
+        '\n' => out.push_str("\\n"),
+        '\u{b}' => out.push_str("\\v"),
+        '\u{c}' => out.push_str("\\f"),
+        '\r' => out.push_str("\\r"),
+        ','
+        | '-'
+        | '='
+        | '<'
+        | '>'
+        | '#'
+        | '&'
+        | '!'
+        | '%'
+        | ':'
+        | ';'
+        | '@'
+        | '~'
+        | '\''
+        | '`'
+        | '"'
+        | ' '
+        | '\u{a0}'
+        | '\u{1680}'
+        | '\u{2000}'..='\u{200a}'
+        | '\u{2028}'
+        | '\u{2029}'
+        | '\u{202f}'
+        | '\u{205f}'
+        | '\u{3000}'
+        | '\u{feff}' => {
+            if code <= 0xff {
+                out.push_str(&format!("\\x{code:02x}"));
+            } else {
+                out.push_str(&format!("\\u{code:04x}"));
+            }
+        }
+        c => out.push(c),
+    }
 }
 
 /// The key of a named property.
@@ -163,24 +181,45 @@ fn unsupported(message: &str) -> Error {
     Error::new(ErrorKind::Unsupported, message)
 }
 
-/// The source and flags of a `RegExp` object.
-fn state(object: &ObjectRef) -> Option<(Arc<str>, Flags)> {
+/// The source and flags of a `RegExp` object: its source is a string in
+/// either form, one with a lone surrogate when its pattern has one.
+fn state(object: &ObjectRef) -> Option<(JsValue, Flags)> {
     if heap::internal_kind(object) != Some(Internal::RegExp) {
         return None;
     }
     match heap::internal_slots(object).as_slice() {
-        [JsValue::String(source), JsValue::String(flags)] => {
-            Some((Arc::clone(source), Flags::parse(flags)?))
-        }
+        [
+            source @ (JsValue::String(_) | JsValue::IllFormed(_)),
+            JsValue::String(flags),
+        ] => Some((source.clone(), Flags::parse(flags)?)),
         _ => None,
     }
 }
 
 /// The object, source and flags of a `RegExp` value.
-fn as_regexp(value: &JsValue) -> Option<(ObjectRef, Arc<str>, Flags)> {
+fn as_regexp(value: &JsValue) -> Option<(ObjectRef, JsValue, Flags)> {
     let object = value.as_object()?;
     let (source, flags) = state(object)?;
     Some((object.clone(), source, flags))
+}
+
+/// A string value as the text of a pattern.
+fn pattern_of(source: &JsValue) -> Result<Source, Error> {
+    match source {
+        JsValue::String(text) => Ok(Source::Text(Arc::clone(text))),
+        JsValue::IllFormed(units) => Ok(Source::Units(Arc::clone(units))),
+        _ => Err(Error::new(ErrorKind::Internal, "a pattern is no string")),
+    }
+}
+
+/// The code units of a string value, in either form.
+fn string_units(string: &JsValue) -> Vec<u16> {
+    string.units().unwrap_or_default().into_owned()
+}
+
+/// `ToString(value)` as code units, without running the script.
+fn to_units(value: &JsValue) -> Result<Vec<u16>, Error> {
+    Ok(string_units(&value::to_string_value(value)?))
 }
 
 /// `RegExp.prototype`.
@@ -287,11 +326,6 @@ fn to_length(value: &JsValue) -> Result<usize, Error> {
     })
 }
 
-/// The UTF-16 code units of `text`.
-fn units(text: &str) -> Vec<u16> {
-    text.encode_utf16().collect()
-}
-
 /// A string and its UTF-16 code units.
 type Converted = (Arc<str>, Rc<[u16]>);
 
@@ -302,9 +336,12 @@ thread_local! {
     static LAST_INPUT: RefCell<Option<Converted>> = const { RefCell::new(None) };
 }
 
-/// The UTF-16 code units of a string to search, converted once for a
-/// series of searches.
-fn input_units(text: &Arc<str>) -> Rc<[u16]> {
+/// The UTF-16 code units of a string to search, in either form, converted
+/// once for a series of searches.
+fn input_units(text: &JsValue) -> Rc<[u16]> {
+    let JsValue::String(text) = text else {
+        return Rc::from(string_units(text));
+    };
     LAST_INPUT.with(|last| {
         let mut last = last.borrow_mut();
         if let Some((cached, units)) = last.as_ref()
@@ -312,21 +349,19 @@ fn input_units(text: &Arc<str>) -> Rc<[u16]> {
         {
             return Rc::clone(units);
         }
-        let converted: Rc<[u16]> = Rc::from(units(text));
+        let converted: Rc<[u16]> = text.encode_utf16().collect();
         *last = Some((Arc::clone(text), Rc::clone(&converted)));
         converted
     })
 }
 
-/// A new `RegExp` object of `source`, already escaped, and `flags`.
-fn create(source: Arc<str>, flags: Flags) -> Result<JsValue, Error> {
+/// A new `RegExp` object of `source`, a string already escaped, and
+/// `flags`.
+fn create(source: JsValue, flags: Flags) -> Result<JsValue, Error> {
     let object = heap::new_internal_object(Internal::RegExp, &prototype()?)?;
     heap::set_internal_slots(
         &object,
-        vec![
-            JsValue::String(source),
-            JsValue::String(Arc::from(flags.text())),
-        ],
+        vec![source, JsValue::String(Arc::from(flags.text()))],
     );
     heap::define_own(
         &object,
@@ -343,28 +378,39 @@ fn create(source: Arc<str>, flags: Flags) -> Result<JsValue, Error> {
 
 /// The compiled form of `source` with `flags`: compiling costs a step per
 /// unit of the pattern.
-fn compiled(cx: &mut Args<'_>, source: &Arc<str>, flags: Flags) -> Result<Rc<Regex>, Error> {
-    let (regex, fresh) = regexp::cached(source, flags)?;
+fn compiled(cx: &mut Args<'_>, source: &JsValue, flags: Flags) -> Result<Rc<Regex>, Error> {
+    let source = pattern_of(source)?;
+    let (regex, fresh) = regexp::cached(&source, flags)?;
     if fresh {
         cx.charge(source.len().saturating_mul(super::WORK_PER_STEP))?;
     }
     Ok(regex)
 }
 
+/// The `source` of a pattern in either form, escaped as V8 does.
+fn escaped(pattern: &JsValue) -> Result<JsValue, Error> {
+    match pattern_of(pattern)? {
+        Source::Text(text) => Ok(JsValue::String(Arc::from(regexp::escape_source(&text)))),
+        Source::Units(units) => Ok(value::from_units(&regexp::escape_source_units(&units))),
+    }
+}
+
 /// A new `RegExp` object for a literal `/pattern/flags`, which the parser
 /// checked with [`Regex::new`]: each evaluation of a literal makes one.
 pub(super) fn literal(pattern: &str, flags: Flags) -> Result<JsValue, Error> {
-    let pattern: Arc<str> = Arc::from(pattern);
-    regexp::cached(&pattern, flags)?;
-    create(Arc::from(regexp::escape_source(&pattern)), flags)
+    regexp::cached(&Source::Text(Arc::from(pattern)), flags)?;
+    create(
+        JsValue::String(Arc::from(regexp::escape_source(pattern))),
+        flags,
+    )
 }
 
 /// `RegExpInitialize` on a new object: the pattern and flags as strings,
 /// compiled once to report its errors.
 fn initialize(cx: &mut Args<'_>, pattern: &JsValue, flags: &JsValue) -> Result<JsValue, Error> {
     let pattern = match pattern {
-        JsValue::Undefined => Arc::from(""),
-        other => value::to_js_string(other)?,
+        JsValue::Undefined => JsValue::string(""),
+        other => value::to_string_value(other)?,
     };
     let flags_text = match flags {
         JsValue::Undefined => Arc::from(""),
@@ -377,7 +423,7 @@ fn initialize(cx: &mut Args<'_>, pattern: &JsValue, flags: &JsValue) -> Result<J
         ));
     };
     compiled(cx, &pattern, flags)?;
-    create(Arc::from(regexp::escape_source(&pattern)), flags)
+    create(escaped(&pattern)?, flags)
 }
 
 /// The `RegExp` function, called with `new` or without.
@@ -397,7 +443,7 @@ fn constructor(cx: &mut Args<'_>, with_new: bool) -> Result<JsValue, Error> {
             JsValue::Undefined => JsValue::String(Arc::from(original.text())),
             other => other,
         };
-        (JsValue::String(source), flags)
+        (source, flags)
     } else if pattern_is_regexp {
         let source = cx.get(&pattern, &key("source"))?;
         let flags = match flags {
@@ -435,7 +481,7 @@ fn regexp_create(cx: &mut Args<'_>, pattern: &JsValue) -> Result<JsValue, Error>
 /// The `source` getter.
 fn source_of(this: &JsValue) -> Result<JsValue, Error> {
     if let Some((_, source, _)) = as_regexp(this) {
-        return Ok(JsValue::String(source));
+        return Ok(source);
     }
     if is_prototype(this) {
         return Ok(JsValue::string("(?:)"));
@@ -449,6 +495,9 @@ fn getter_error(name: &str, this: &JsValue) -> Error {
         type_error(format!(
             "RegExp.prototype.{name} getter called on non-RegExp object"
         ))
+    } else if matches!(this, JsValue::IllFormed(_)) {
+        // The message would show the string.
+        value::ill_formed_unsupported()
     } else {
         type_error(format!(
             "RegExp.prototype.{name} getter called on non-object {}",
@@ -545,6 +594,8 @@ pub(crate) fn to_display(value: &JsValue) -> Result<Arc<str>, Error> {
             .iter()
             .all(|name| heap::has_own(object, &key(name)).is_ok_and(|own| !own))
     {
+        // A source with a lone surrogate is refused: the text is UTF-8.
+        let source = value::to_js_string(&source)?;
         return Ok(Arc::from(format!("/{source}/{}", flags.text())));
     }
     let source = value::to_js_string(&pure_get(value, "source")?)?;
@@ -559,9 +610,11 @@ pub(crate) fn inspect_base(object: &ObjectRef) -> Result<String, Error> {
     match heap::constructor_name(object)? {
         None => {
             // Node.js shows a copy, which has a prototype.
-            let (source, flags) = state(object).unwrap_or((Arc::from("(?:)"), Flags::default()));
+            let (source, flags) =
+                state(object).unwrap_or((JsValue::string("(?:)"), Flags::default()));
             Ok(format!(
-                "[RegExp: null prototype] /{source}/{}",
+                "[RegExp: null prototype] /{}/{}",
+                value::to_js_string(&source)?,
                 flags.text()
             ))
         }
@@ -622,18 +675,17 @@ fn builtin_exec(cx: &mut Args<'_>, rx: &JsValue, input: &[u16]) -> Result<Option
         }
         return Ok(None);
     }
-    // V8 starts a `u` match inside a surrogate pair at the pair.
-    if flags.unicode
-        && last_index > 0
-        && last_index < length
-        && (0xdc00..0xe000).contains(&input[last_index])
-        && (0xd800..0xdc00).contains(&input[last_index - 1])
-    {
-        last_index -= 1;
-    }
+    // V8 starts a `u` match inside a surrogate pair at the pair first, and
+    // when none starts there, sticky, inside the pair: a search from the
+    // pair covers the positions after it.
+    let inside = flags.unicode && regexp::inside_pair(input, last_index);
     let found = {
         let mut meter = |work: usize| cx.charge(work);
-        regex.exec(input, last_index, flags.sticky, &mut meter)?
+        let start = if inside { last_index - 1 } else { last_index };
+        match regex.exec(input, start, flags.sticky, &mut meter)? {
+            None if inside && flags.sticky => regex.exec(input, last_index, true, &mut meter)?,
+            found => found,
+        }
     };
     match found {
         None => {
@@ -656,7 +708,7 @@ fn builtin_exec(cx: &mut Args<'_>, rx: &JsValue, input: &[u16]) -> Result<Option
 fn regexp_exec(
     cx: &mut Args<'_>,
     rx: &JsValue,
-    text: &Arc<str>,
+    text: &JsValue,
     input: &[u16],
 ) -> Result<Option<Exec>, Error> {
     if let Some(object) = rx.as_object()
@@ -671,7 +723,7 @@ fn regexp_exec(
             heap::Callable::Builtin(Builtin::RegExpExec)
         );
         if !builtin {
-            let result = cx.call(&exec, rx.clone(), vec![JsValue::String(Arc::clone(text))])?;
+            let result = cx.call(&exec, rx.clone(), vec![text.clone()])?;
             return match result {
                 JsValue::Null => Ok(None),
                 JsValue::Object(_) | JsValue::Function(_) => Ok(Some(Exec::Object(result))),
@@ -739,7 +791,7 @@ fn groups_object(regex: &Regex, slots: &[u32], input: &[u16]) -> Result<JsValue,
 /// The array `exec` returns.
 fn match_array(
     regex: &Regex,
-    text: &Arc<str>,
+    text: &JsValue,
     input: &[u16],
     slots: &[u32],
 ) -> Result<JsValue, Error> {
@@ -755,7 +807,7 @@ fn match_array(
     let define =
         |name: &str, value: JsValue| heap::define_own(&array, &key(name), Definition::data(value));
     define("index", JsValue::Number(f64::from(slots[0])))?;
-    define("input", JsValue::String(Arc::clone(text)))?;
+    define("input", text.clone())?;
     define("groups", groups_object(regex, slots, input)?)?;
     if regex.flags.has_indices {
         let mut pairs = Vec::with_capacity(groups);
@@ -825,9 +877,7 @@ impl Exec {
             Exec::Object(result) => {
                 let length = cx.length_of(&result)?;
                 let count = length.saturating_sub(1);
-                let matched = units(&value::to_js_string(
-                    &cx.get(&result, &super::index_key(0))?,
-                )?);
+                let matched = to_units(&cx.get(&result, &super::index_key(0))?)?;
                 let position = to_integer(&cx.get(&result, &key("index"))?)?;
                 let position = position.max(0.0).min(input.len() as f64) as usize;
                 let mut captures = Vec::with_capacity(count);
@@ -835,7 +885,7 @@ impl Exec {
                     let capture = cx.get(&result, &super::index_key(index))?;
                     captures.push(match capture {
                         JsValue::Undefined => None,
-                        other => Some(units(&value::to_js_string(&other)?)),
+                        other => Some(to_units(&other)?),
                     });
                 }
                 let groups = match cx.get(&result, &key("groups"))? {
@@ -856,9 +906,7 @@ impl Exec {
     fn matched(&self, cx: &mut Args<'_>, input: &[u16]) -> Result<Vec<u16>, Error> {
         match self {
             Exec::Slots(_, slots) => Ok(slice(input, slots, 0).unwrap_or(&[]).to_vec()),
-            Exec::Object(result) => Ok(units(&value::to_js_string(
-                &cx.get(result, &super::index_key(0))?,
-            )?)),
+            Exec::Object(result) => to_units(&cx.get(result, &super::index_key(0))?),
         }
     }
 }
@@ -926,16 +974,14 @@ fn substitute(
                     index += 2;
                 }
                 (Some(close), groups) => {
-                    let name =
-                        String::from_utf16(&template[index + 2..index + close]).map_err(|_| {
-                            unsupported("a string with half of a surrogate pair is not supported")
-                        })?;
+                    // A name with a lone surrogate is the name of no group.
+                    let name = String::from_utf16(&template[index + 2..index + close]).ok();
                     match groups {
                         Groups::Slots(regex, slots) => {
                             let found = named_groups(regex, slots)
                                 .into_iter()
                                 .rev()
-                                .find(|(other, _)| **other == *name);
+                                .find(|(other, _)| Some(&**other) == name.as_deref());
                             if let Some((_, group)) = found
                                 && let Some(capture) = slice(input, slots, group)
                             {
@@ -948,10 +994,15 @@ fn substitute(
                                     "Cannot convert undefined or null to object",
                                 ));
                             }
+                            let Some(name) = name else {
+                                return Err(unsupported(
+                                    "a property key with a lone surrogate is not supported yet",
+                                ));
+                            };
                             let capture =
                                 cx.get(object, &PropertyKey::from_name(Arc::from(name)))?;
                             if !matches!(capture, JsValue::Undefined) {
-                                out.extend(value::to_js_string(&capture)?.encode_utf16());
+                                out.extend_from_slice(&to_units(&capture)?);
                             }
                         }
                         Groups::None => {}
@@ -983,13 +1034,13 @@ fn symbol_replace(
     string: &JsValue,
     replace_value: &JsValue,
 ) -> Result<JsValue, Error> {
-    let text = value::to_js_string(string)?;
+    let text = value::to_string_value(string)?;
     let input = input_units(&text);
     let functional = matches!(replace_value, JsValue::Function(_));
     let template = if functional {
         Vec::new()
     } else {
-        units(&value::to_js_string(replace_value)?)
+        to_units(replace_value)?
     };
     let flags = read_flags(cx, rx)?;
     let global = flags.contains('g');
@@ -1029,14 +1080,14 @@ fn symbol_replace(
                 });
             }
             args.push(JsValue::Number(record.position as f64));
-            args.push(JsValue::String(Arc::clone(&text)));
+            args.push(text.clone());
             match &record.groups {
                 Groups::None => {}
                 Groups::Slots(regex, slots) => args.push(groups_object(regex, slots, &input)?),
                 Groups::Object(object) => args.push(object.clone()),
             }
             let value = cx.call(replace_value, JsValue::Undefined, args)?;
-            replacement.extend(value::to_js_string(&value)?.encode_utf16());
+            replacement.extend_from_slice(&to_units(&value)?);
         } else {
             substitute(cx, &mut replacement, &template, &record, &input, &input)?;
         }
@@ -1056,7 +1107,7 @@ fn symbol_replace(
 
 /// `RegExp.prototype[Symbol.match]`.
 fn symbol_match(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsValue, Error> {
-    let text = value::to_js_string(string)?;
+    let text = value::to_string_value(string)?;
     let input = input_units(&text);
     let flags = read_flags(cx, rx)?;
     if !flags.contains('g') {
@@ -1136,7 +1187,7 @@ fn check_species(constructor: &JsValue) -> Result<(), Error> {
 /// `RegExp.prototype[Symbol.matchAll]`: a RegExp String Iterator over a
 /// copy of `rx`, made with its flags and starting at its `lastIndex`.
 fn symbol_match_all(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsValue, Error> {
-    let text = value::to_js_string(string)?;
+    let text = value::to_string_value(string)?;
     let species = cx.get(rx, &key("constructor"))?;
     check_species(&species)?;
     let flags = value::to_js_string(&cx.get(rx, &key("flags"))?)?;
@@ -1163,7 +1214,7 @@ fn symbol_match_all(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result
 pub(super) fn match_all_step(
     invoke: &mut dyn Invoke,
     matcher: &JsValue,
-    text: &Arc<str>,
+    text: &JsValue,
     unicode: bool,
 ) -> Result<Option<JsValue>, Error> {
     let mut cx = Args {
@@ -1214,9 +1265,9 @@ fn string_match_all(cx: &mut Args<'_>) -> Result<JsValue, Error> {
             return symbol_match_all(cx, &regexp, &this);
         }
     }
-    let text = value::to_js_string(&this)?;
+    let text = value::to_string_value(&this)?;
     let rx = initialize(cx, &regexp, &JsValue::string("g"))?;
-    symbol_match_all(cx, &rx, &JsValue::String(text))
+    symbol_match_all(cx, &rx, &text)
 }
 
 /// `SameValue`: `NaN` is itself, `-0` is not `0`.
@@ -1231,7 +1282,7 @@ fn same_value(a: &JsValue, b: &JsValue) -> bool {
 
 /// `RegExp.prototype[Symbol.search]`.
 fn symbol_search(cx: &mut Args<'_>, rx: &JsValue, string: &JsValue) -> Result<JsValue, Error> {
-    let text = value::to_js_string(string)?;
+    let text = value::to_string_value(string)?;
     let input = input_units(&text);
     let previous = get_last_index(cx, rx)?;
     if !same_value(&previous, &JsValue::Number(0.0)) {
@@ -1256,7 +1307,7 @@ fn symbol_split(
     string: &JsValue,
     limit: &JsValue,
 ) -> Result<JsValue, Error> {
-    let text = value::to_js_string(string)?;
+    let text = value::to_string_value(string)?;
     let input = input_units(&text);
     // `SpeciesConstructor(rx, %RegExp%)`: without symbols, only `Array`
     // among the constructors the engine has defines a species of its own.
@@ -1295,7 +1346,7 @@ fn symbol_split(
     // `new RegExp(rx, newFlags)`: the splitter is never seen by the script.
     let source = match as_regexp(rx) {
         Some((_, source, _)) => source,
-        None => value::to_js_string(&cx.get(rx, &key("source"))?)?,
+        None => value::to_string_value(&cx.get(rx, &key("source"))?)?,
     };
     let Some(splitter_flags) = Flags::parse(&new_flags) else {
         return Err(Error::new(
@@ -1316,7 +1367,7 @@ fn symbol_split(
     };
     if size == 0 {
         if find(cx, 0, true)?.is_none() {
-            parts.push(JsValue::String(text));
+            parts.push(text);
         }
         return Ok(JsValue::Object(heap::new_array(parts)?));
     }
@@ -1418,6 +1469,17 @@ pub(super) fn string_method(builtin: Builtin, cx: &mut Args<'_>) -> Result<Optio
     }
 }
 
+/// `/source/flags`, of strings in either form.
+fn slashed(source: &JsValue, flags: &JsValue) -> Result<JsValue, Error> {
+    if let (JsValue::String(source), JsValue::String(flags)) = (source, flags) {
+        return Ok(JsValue::String(Arc::from(format!("/{source}/{flags}"))));
+    }
+    let slash = JsValue::string("/");
+    let text = value::concat_values(&slash, source)?;
+    let text = value::concat_values(&text, &slash)?;
+    value::concat_values(&text, flags)
+}
+
 /// Calls a built-in of this module.
 pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error> {
     let this = cx.this.clone();
@@ -1427,7 +1489,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             if as_regexp(&this).is_none() {
                 return Err(incompatible("exec", &this)?);
             }
-            let text = value::to_js_string(&cx.arg(0))?;
+            let text = value::to_string_value(&cx.arg(0))?;
             let input = input_units(&text);
             match builtin_exec(&mut cx, &this, &input)? {
                 None => Ok(JsValue::Null),
@@ -1438,7 +1500,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             if this.as_object().is_none() {
                 return Err(incompatible("test", &this)?);
             }
-            let text = value::to_js_string(&cx.arg(0))?;
+            let text = value::to_string_value(&cx.arg(0))?;
             let input = input_units(&text);
             Ok(JsValue::Boolean(
                 regexp_exec(&mut cx, &this, &text, &input)?.is_some(),
@@ -1452,15 +1514,19 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 && plain(object, &flag_property_names())?
                 && !heap::has_own(object, &key("source"))?
             {
+                if let Some((source @ JsValue::IllFormed(_), flags)) = state(object) {
+                    return slashed(&source, &JsValue::String(Arc::from(flags.text())));
+                }
                 return Ok(JsValue::String(to_display(&this)?));
             }
-            let source = value::to_js_string(&cx.get(&this, &key("source"))?)?;
-            let flags = value::to_js_string(&cx.get(&this, &key("flags"))?)?;
-            Ok(JsValue::String(Arc::from(format!("/{source}/{flags}"))))
+            let source = value::to_string_value(&cx.get(&this, &key("source"))?)?;
+            let flags = value::to_string_value(&cx.get(&this, &key("flags"))?)?;
+            slashed(&source, &flags)
         }
         Builtin::RegExpCompile => Err(unsupported("RegExp.prototype.compile is not supported")),
         Builtin::RegExpEscape => match cx.arg(0) {
             JsValue::String(text) => Ok(JsValue::String(Arc::from(escape(&text)))),
+            JsValue::IllFormed(units) => Ok(JsValue::String(Arc::from(escape_units(&units)))),
             _ => Err(type_error("input argument must be a string")),
         },
         Builtin::StringMatchAll => string_match_all(&mut cx),
@@ -1473,8 +1539,8 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let (rx, string) = if protocol {
                 (argument, this)
             } else {
-                let text = value::to_js_string(&this)?;
-                (regexp_create(&mut cx, &argument)?, JsValue::String(text))
+                let text = value::to_string_value(&this)?;
+                (regexp_create(&mut cx, &argument)?, text)
             };
             if builtin == Builtin::StringMatch {
                 symbol_match(&mut cx, &rx, &string)

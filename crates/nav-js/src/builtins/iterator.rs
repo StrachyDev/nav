@@ -225,7 +225,7 @@ pub(crate) fn keyed_iterator(object: &ObjectRef, kind: Kind) -> Result<ObjectRef
 /// The RegExp String Iterator of `matchAll`: `matcher` searched in `text`.
 pub(super) fn regexp_string_iterator(
     matcher: JsValue,
-    text: Arc<str>,
+    text: JsValue,
     global: bool,
     unicode: bool,
 ) -> Result<ObjectRef, Error> {
@@ -237,7 +237,7 @@ pub(super) fn regexp_string_iterator(
             JsValue::Number(0.0),
             JsValue::Undefined,
             JsValue::Number(flags),
-            JsValue::String(text),
+            text,
         ],
     )
 }
@@ -475,9 +475,10 @@ pub(crate) fn step(
             }
         }
         (IterSource::RegExpString, _) => {
-            let JsValue::String(text) = heap::internal_slot(iterator, TEXT) else {
+            let text = heap::internal_slot(iterator, TEXT);
+            if !text.is_string() {
                 return Err(internal("a RegExp String Iterator lost its string"));
-            };
+            }
             let flags = kind as u8;
             let global = flags & 1 != 0;
             let unicode = flags & 2 != 0;

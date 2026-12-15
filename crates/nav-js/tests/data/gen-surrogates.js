@@ -113,6 +113,56 @@ const cases = [
   // Regular expressions: matches holding half of a pair.
   R`new RegExp('.').exec('@ud83d@ude00')[0]`, R`'@ud83d@ude00'.replace(new RegExp('\@udc00|\@ude00'), 'x')`, R`'@ud83d@ude00'.split(new RegExp(''))`,
   R`'@ud83d@ude00'.match(new RegExp('.', 'g'))`, R`[...'@ud83d@ude00'.matchAll(new RegExp('.', 'g'))].map((m) => m[0])`,
+  // Joining arrays of such strings.
+  R`["@ud801"].join()`, R`["@ud83d", "@ude00"].join("")`, R`["@ud83d", "@ude00"].join("") === "@u{1f600}"`, R`String(["@ud801", 1])`, R`"" + ["a", "@udc00"]`,
+  R`["a", "b"].join("@ud801")`, R`[["@ud801"], "x"].join("-")`, R`"@ud83d@ude00".split("").reverse().join("")`, R`[1, "@ud801"] + ""`, R`+["@ud801"]`,
+  R`[..."@ud83d@ude00@ud801"].join("|")`, R`Array.from("a@ud801").join()`, R`["@ud83d"].join("@ude00")`, R`[null, "@ud801", undefined].join("@udc00")`,
+  R`const a = ["@ud83d"]; a.push("@ude00"); a.toString()`, R`({toString() { return ["@ud801"].join(); }}) + ""`,
+  // Regular expressions made from strings with lone surrogates: without
+  // `u`, code units; with `u`, a lone surrogate is a code point of its own.
+  R`new RegExp("@ud801").test("@ud801")`, R`new RegExp("@ud801").test("@ud801@udc00")`, R`new RegExp("@ud801", "u").test("@ud801@udc00")`,
+  R`new RegExp("@ud801", "u").test("@ud801")`, R`new RegExp("@udc00", "u").test("@ud801@udc00")`, R`new RegExp("@udc00").exec("@ud801@udc00").index`,
+  R`new RegExp("[@ud800-@udbff]").exec("a@ud83d@ude00")[0]`, R`new RegExp("[@ud800-@udbff]").exec("a@ud83d@ude00").index`, R`new RegExp("[@ud800-@udbff]", "u").exec("a@ud83d@ude00")`,
+  R`new RegExp("[@ud800-@udbff]", "u").exec("@ud83d@ude00@ud800")[0]`, R`new RegExp("[@ud800-@udbff]", "u").exec("@ud83d@ude00@ud800").index`,
+  R`new RegExp("[@u2c00-@ud801]").test("@ud801")`, R`new RegExp("[@u2c00-@ud801]").test("@ud83d@ude00")`, R`new RegExp("[@u2c00-@ud801]").test("@ud801@udc00")`,
+  R`new RegExp("[^@ud800-@udfff]").exec("@ud83d@ude00b")[0]`, R`"a@ud83d@ude00b".match(new RegExp("[@ud800-@udfff]", "g"))`,
+  R`"a@ud83d@ude00b".match(new RegExp("[@ud800-@udfff]", "gu"))`, R`"a@ud83d@ude00b@udc00".match(new RegExp("[@ud800-@udfff]", "gu"))`,
+  R`new RegExp("@ud83d").source`, R`new RegExp("a/@ud801\n").source`, R`new RegExp("@ud83d").toString()`,
+  R`new RegExp("@ud801") instanceof RegExp`, R`RegExp("@ud801").source.length`, R`new RegExp(new RegExp("@ud801"), "g").source`, R`new RegExp("@ud801", "g").flags`,
+  R`new RegExp(new RegExp("@ud801", "i")).test("@ud801")`, R`RegExp.prototype.toString.call({source: "@ud801", flags: "g"})`,
+  R`const re = new RegExp("@udc00", "g"); re.exec("@ud83d@ude00x@udc00"); re.lastIndex`, R`const re = new RegExp("@udc00", "g"); [re.test("@udc00@udc00"), re.lastIndex, re.test("@udc00@udc00"), re.lastIndex]`,
+  R`const re = new RegExp("@udc00", "uy"); re.lastIndex = 1; [re.test("@ud83d@udc00"), re.lastIndex]`, R`const re = new RegExp("@udc00", "y"); re.lastIndex = 1; [re.test("@ud83d@udc00"), re.lastIndex]`,
+  R`const re = new RegExp(".", "gu"); re.lastIndex = 1; [re.exec("@ud83d@ude00")[0].length, re.lastIndex]`,
+  R`"a@ud83d@ude00b".replace(new RegExp("[@ud800-@udfff]", "g"), "?")`, R`"a@ud83d@ude00b".replace(new RegExp("[@ud800-@udfff]", "gu"), "?")`,
+  R`"@ud83d@ude00".split(new RegExp("@ude00"))`, R`"x@ud801y".search(new RegExp("@ud801"))`, R`"@ud801@ud801".match(new RegExp("@ud801", "g")).length`,
+  R`[..."a@ud801b@ud801".matchAll(new RegExp("@ud801", "g"))].map((m) => m.index)`, R`[..."@ud801".matchAll(new RegExp("", "g"))].length`,
+  R`[..."@ud83d@ude00".matchAll(new RegExp("", "gu"))].map((m) => m.index)`, R`[..."@ud83d@ude00".matchAll(new RegExp("", "g"))].map((m) => m.index)`,
+  R`new RegExp("@ud801", "i").test("@ud801")`, R`new RegExp("(@ud801)").exec("x@ud801")[1]`, R`new RegExp("(@ud801)\\1").test("@ud801@ud801")`,
+  R`new RegExp("@ud801+").exec("@ud801@ud801@ud801")[0].length`, R`"@ud801x".match(new RegExp(".", "g"))`, R`new RegExp(".", "u").exec("@ud801")[0]`,
+  R`new RegExp("^.$", "u").test("@ud801")`, R`new RegExp("^.$", "u").test("@ud83d@ude00")`, R`new RegExp("^.$").test("@ud83d@ude00")`, R`new RegExp("[@ud801]", "u").test("@ud801@udc00")`,
+  R`new RegExp("(?<g>@ud801)").exec("@ud801").groups.g`, R`"@ud801x".replace(new RegExp("(?<g>@ud801)"), "[$<g>]")`, R`"ab".replace(new RegExp("(?<x>a)"), "$<@ud801>")`,
+  R`new RegExp("@ud801", "d").exec("x@ud801").indices[0]`, R`new RegExp("@ud801@udc00").test("@u{10400}")`, R`new RegExp("@ud801" + "@udc00").source === "@u{10400}"`,
+  R`new RegExp("[" + "@ud83d" + "@ude00" + "]").exec("@ude00")[0]`, R`new RegExp("[" + "@ud83d" + "@ude00" + "]", "u").exec("@ude00@ud83d@ude00").index`,
+  R`RegExp.escape("@ud801a")`, R`RegExp.escape("a@udc00b")`, R`RegExp.escape("@ud83d@ude00")`,
+  R`"@ud801@ud802".replace(new RegExp("@ud801"), (m, i, s) => [m.length, i, s.length].join())`, R`"@ud801".replace(new RegExp("(@ud801)"), "$1$1")`,
+  R`"x@ud801".replace(new RegExp("x"), "$'")`, R`"@ud801@udc00".replace(new RegExp("@ud801", "g"), "")`, R`"@udc00@ud801".replace(new RegExp("@udc00@ud801", "g"), "@ud801@udc00")`,
+  // With `u`, V8 tries every code unit for the start of a match: nothing is
+  // read from the middle of a pair, but an assertion or an empty match may
+  // hold there; a `lastIndex` inside a pair starts at the pair, then sticky
+  // inside it.
+  R`/\B/u.exec("b@ud83d@ude00").index`, R`/(?=[\@udc00-\@udfff])/u.exec("@ud83d@ude00")`, R`/(?<=\@ud83d)/u.exec("@ud83d@ude00")`, R`/(?<=\@ud83d)/.exec("@ud83d@ude00").index`,
+  R`"b@ud83d@ude00".split(/\B/u)`, R`"b@ud83d@ude00".split(/\B/)`, R`[..."b@ud83d@ude00".matchAll(/\B/gu)].map((m) => m.index)`, R`"b@ud83d@ude00".replace(/\B/gu, "|")`,
+  R`"b@ud83d@ude00".search(/\B/u)`, R`[..."@ud83d@ude00a".matchAll(/a*/gu)].map((m) => m.index)`, R`[..."b@ud83d@ude00".matchAll(/(?<=b)\B|$/gu)].map((m) => m.index)`,
+  R`const r = /\B/uy; r.lastIndex = 2; const m = r.exec("b@ud83d@ude00"); [m.index, r.lastIndex]`, R`/\B/ui.exec("b@ud83d@ude00").index`, R`/(?:)\B/u.exec("a@ud83d@ude00").index`,
+  R`/(?=\@ude00)|\B/u.exec("@ud83d@ude00b").index`, R`/\B(?!\@ude00)/u.exec("b@ud83d@ude00").index`, R`/(?<!\@ud83d)\B/u.exec("b@ud83d@ude00").index`, R`/(?<=.)\B/u.exec("b@ud83d@ude00").index`,
+  R`const r = /\B/gu; r.lastIndex = 2; const m = r.exec("b@ud83d@ude00"); [m.index, r.lastIndex]`, R`const r = /./uy; r.lastIndex = 2; [r.exec("b@ud83d@ude00")[0].length, r.lastIndex]`,
+  R`const r = /\@ude00/uy; r.lastIndex = 2; [r.exec("b@ud83d@ude00"), r.lastIndex]`, R`const r = /(?:)/gu; r.lastIndex = 2; [r.exec("b@ud83d@ude00").index, r.lastIndex]`,
+  R`/[^a]/u.exec("@udc00")[0]`, R`/(?<=@udc00)x/u.exec("@ud800@udc00x")`, R`/(?<=@udc00)x/u.exec("a@udc00x").index`, R`/[\@ud800-\@udfff]$/u.test("a@ud83d@ude00")`,
+  // Literals written with escapes, on strings with lone surrogates.
+  R`/\@ud801/.test("@ud801")`, R`/\@ud801/u.test("@ud801")`, R`/\@ud801/u.test("@ud801@udc00")`, R`/[\@ud800-\@udbff]/.exec("@ud83d@ude00")[0]`,
+  R`/[\@ud83d\@ude00]/.exec("@ud83d@ude00")[0]`, R`/[\@ud83d\@ude00]/u.exec("@ud83d@ude00")[0]`, R`/^[^\@udc00-\@udfff]+$/.test("a@ud801")`,
+  R`"@ud83d@ude00@ud801".replace(/[\@ud800-\@udbff](?![\@udc00-\@udfff])|(?<![\@ud800-\@udbff])[\@udc00-\@udfff]/g, "\@ufffd")`,
+  R`"@ud83d@ude00".split(/(?:)/)`, R`"@ud83d@ude00".split(/(?:)/u)`, R`/\@udc00/.exec("@ud800@udc00").index`, R`/\@udc00/u.exec("@ud800@udc00")`,
 ].map((source) => source.replace(/@u/g, "\\u"));
 const render = v => Array.isArray(v) ? "[" + v.map(renderValue).join(", ") + "]"
   : "{" + Object.entries(v).map(([k, x]) => (/^[A-Za-z0-9_$]+$/.test(k) ? k : JSON.stringify(k)) + ": " + renderValue(x)).join(", ") + "}";

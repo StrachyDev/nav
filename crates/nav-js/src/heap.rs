@@ -4000,10 +4000,79 @@ pub(crate) fn own_accessor_of(object: &ObjectRef, key: &Key) -> Option<(bool, bo
 /// the elements joined with commas. A nested array already being joined
 /// converts to an empty string, as in JavaScript engines.
 pub(crate) fn object_to_string(object: &ObjectRef) -> Result<Arc<str>, Error> {
-    let mut text = String::new();
+    match object_to_string_value(object)? {
+        JsValue::String(text) => Ok(text),
+        _ => Err(value::ill_formed_unsupported()),
+    }
+}
+
+/// [`object_to_string`] as a string value in either form: an array may
+/// hold strings with lone surrogates.
+pub(crate) fn object_to_string_value(object: &ObjectRef) -> Result<JsValue, Error> {
+    let mut text = Joined::new();
     let mut active = Vec::new();
-    append_object(object, &mut text, &mut active, ",")?;
-    Ok(Arc::from(text))
+    append_object(object, &mut text, &mut active, &JsValue::string(","))?;
+    Ok(text.finish())
+}
+
+/// A string being built by joining parts: UTF-8 while every part is
+/// well-formed, UTF-16 code units from the first part with a lone
+/// surrogate on.
+pub(crate) enum Joined {
+    Text(String),
+    /// The units, and an upper bound of their length in the sense of
+    /// [`MAX_STRING_LENGTH`] (halves that pair across parts take less).
+    Units(Vec<u16>, usize),
+}
+
+impl Joined {
+    pub(crate) fn new() -> Self {
+        Self::Text(String::new())
+    }
+
+    pub(crate) fn push_str(&mut self, part: &str) {
+        match self {
+            Self::Text(text) => text.push_str(part),
+            Self::Units(units, bytes) => {
+                units.extend(part.encode_utf16());
+                *bytes += part.len();
+            }
+        }
+    }
+
+    /// Appends a string in either form, or another value as
+    /// [`value::to_js_string`] converts it.
+    pub(crate) fn push_value(&mut self, part: &JsValue) -> Result<(), Error> {
+        match part {
+            JsValue::String(text) => self.push_str(text),
+            JsValue::IllFormed(part) => {
+                if let Self::Text(text) = self {
+                    *self = Self::Units(text.encode_utf16().collect(), text.len());
+                }
+                if let Self::Units(units, bytes) = self {
+                    units.extend_from_slice(part);
+                    *bytes += value::wtf8_length(part);
+                }
+            }
+            other => self.push_str(&value::to_js_string(other)?),
+        }
+        Ok(())
+    }
+
+    /// The length so far, in the sense of [`MAX_STRING_LENGTH`].
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Units(_, bytes) => *bytes,
+        }
+    }
+
+    pub(crate) fn finish(self) -> JsValue {
+        match self {
+            Self::Text(text) => JsValue::String(Arc::from(text)),
+            Self::Units(units, _) => value::from_units(&units),
+        }
+    }
 }
 
 /// Whether converting `value` to a primitive would run the script's code:
@@ -4159,29 +4228,31 @@ pub(crate) fn function_to_primitive(function: &ObjectRef) -> Result<Arc<str>, Er
 
 /// `Array.prototype.join`: the elements joined with `separator`; nested
 /// arrays join with commas.
-pub(crate) fn array_join(object: &ObjectRef, separator: &str) -> Result<Arc<str>, Error> {
-    let mut text = String::new();
+pub(crate) fn array_join(object: &ObjectRef, separator: &JsValue) -> Result<JsValue, Error> {
+    let mut text = Joined::new();
     let mut active = Vec::new();
     append_object(object, &mut text, &mut active, separator)?;
-    Ok(Arc::from(text))
+    Ok(text.finish())
 }
 
+/// Appends what `object` converts to; `separator` is a string in either
+/// form.
 fn append_object(
     object: &ObjectRef,
-    text: &mut String,
+    text: &mut Joined,
     active: &mut Vec<usize>,
-    separator: &str,
+    separator: &JsValue,
 ) -> Result<(), Error> {
     match refuse_user_conversion(object)? {
         Conversion::Error => {
             text.push_str(&error_to_string(object)?);
-            return check_length(text);
+            return check_joined(text);
         }
         Conversion::RegExp => {
             text.push_str(&builtins::regexp_to_display(&JsValue::Object(
                 object.clone(),
             ))?);
-            return check_length(text);
+            return check_joined(text);
         }
         Conversion::Class => {}
     }
@@ -4190,25 +4261,25 @@ fn append_object(
     {
         text.push_str("[object ");
         text.push_str(&tag);
-        text.push(']');
-        return check_length(text);
+        text.push_str("]");
+        return check_joined(text);
     }
     match object.class() {
         Class::Object | Class::Error | Class::Function | Class::Cell => {
             text.push_str("[object Object]");
-            return check_length(text);
+            return check_joined(text);
         }
         Class::Internal(kind) => {
             text.push_str("[object ");
             text.push_str(kind.tag());
-            text.push(']');
-            return check_length(text);
+            text.push_str("]");
+            return check_joined(text);
         }
         Class::Namespace(global) => {
             text.push_str("[object ");
             text.push_str(global.tag());
-            text.push(']');
-            return check_length(text);
+            text.push_str("]");
+            return check_joined(text);
         }
         Class::Array => {}
     }
@@ -4225,21 +4296,21 @@ fn append_object(
     let elements: Vec<JsValue> = object.0.borrow().elements.clone();
     for (position, element) in elements.iter().enumerate() {
         if position > 0 {
-            text.push_str(separator);
+            text.push_value(separator)?;
         }
         match element {
             JsValue::Undefined | JsValue::Null => {}
-            JsValue::Object(inner) => append_object(inner, text, active, ",")?,
-            other => text.push_str(&value::to_js_string(other)?),
+            JsValue::Object(inner) => append_object(inner, text, active, &JsValue::string(","))?,
+            other => text.push_value(other)?,
         }
-        check_length(text)?;
+        check_joined(text)?;
     }
     active.pop();
     Ok(())
 }
 
-fn check_length(text: &str) -> Result<(), Error> {
-    if text.len() > MAX_STRING_LENGTH {
+fn check_joined(text: &Joined) -> Result<(), Error> {
+    if text.bytes() > MAX_STRING_LENGTH {
         Err(string_too_long())
     } else {
         Ok(())

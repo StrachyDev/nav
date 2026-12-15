@@ -182,32 +182,32 @@ pub(crate) fn loose_equals(
 pub(crate) fn join(
     invoke: &mut dyn Invoke,
     array: &heap::ObjectRef,
-    separator: &str,
-) -> Result<Arc<str>, Error> {
+    separator: &JsValue,
+) -> Result<JsValue, Error> {
     if !heap::needs_script(&JsValue::Object(array.clone())) {
         return heap::array_join(array, separator);
     }
     if !heap::enter_join(array) {
-        return Ok(Arc::from(""));
+        return Ok(JsValue::string(""));
     }
     let result = (|| {
-        let mut text = String::new();
+        let mut text = heap::Joined::new();
         let mut index = 0;
         while index < heap::array_length(array) {
             if index > 0 {
-                text.push_str(separator);
+                text.push_value(separator)?;
             }
             let element = heap::get(
                 &JsValue::Object(array.clone()),
                 &PropertyKey::Index(u32::try_from(index).unwrap_or(u32::MAX)),
             )?;
             if !matches!(element, JsValue::Undefined | JsValue::Null) {
-                text.push_str(&to_string(invoke, &element)?);
+                text.push_value(&to_string_value(invoke, &element)?)?;
             }
-            invoke.charge(text.len() / 64 + 1)?;
+            invoke.charge(text.bytes() / 64 + 1)?;
             index += 1;
         }
-        Ok(Arc::from(text))
+        Ok(text.finish())
     })();
     heap::leave_join(array);
     result

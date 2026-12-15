@@ -291,7 +291,7 @@ pub(crate) fn type_name(value: &JsValue) -> &'static str {
 #[inline]
 pub(crate) fn to_primitive(value: &JsValue) -> Result<JsValue, Error> {
     match value {
-        JsValue::Object(object) => Ok(JsValue::String(heap::object_to_string(object)?)),
+        JsValue::Object(object) => heap::object_to_string_value(object),
         JsValue::Function(function) => Ok(JsValue::String(heap::function_to_primitive(function)?)),
         other => Ok(other.clone()),
     }
@@ -307,7 +307,10 @@ pub(crate) fn to_number(value: &JsValue) -> Result<f64, Error> {
         JsValue::String(text) => string_to_number(text),
         // A lone surrogate is neither white space nor part of a number.
         JsValue::IllFormed(_) => f64::NAN,
-        JsValue::Object(object) => string_to_number(&heap::object_to_string(object)?),
+        JsValue::Object(object) => match heap::object_to_string_value(object)? {
+            JsValue::String(text) => string_to_number(&text),
+            _ => f64::NAN,
+        },
         JsValue::Function(function) => string_to_number(&heap::function_to_primitive(function)?),
         JsValue::Symbol(_) => return Err(symbol_to_number()),
     })
@@ -351,6 +354,7 @@ pub(crate) fn to_js_string(value: &JsValue) -> Result<Arc<str>, Error> {
 pub(crate) fn to_string_value(value: &JsValue) -> Result<JsValue, Error> {
     match value {
         JsValue::String(_) | JsValue::IllFormed(_) => Ok(value.clone()),
+        JsValue::Object(object) => heap::object_to_string_value(object),
         other => Ok(JsValue::String(to_js_string(other)?)),
     }
 }
