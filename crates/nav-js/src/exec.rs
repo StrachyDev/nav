@@ -251,7 +251,7 @@ pub(crate) fn run_realm(
 pub(crate) fn run_host(
     specs: &[Spec],
     limits: Limits,
-    task: crate::host::HostTask,
+    task: crate::host::LocalTask,
 ) -> Result<Value, Error> {
     let mut machine = Machine {
         specs,

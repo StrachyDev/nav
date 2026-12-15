@@ -142,21 +142,28 @@ impl Scripts {
         let mut page =
             nav_dom_js::Page::new(source.text(), nav_js::Limits::default(), false).ok()?;
         let mut output = Vec::new();
-        // What the response said: its policies, which Nav does not
-        // enforce, so that the page refuses what they would change.
+        // What the response said: the document's URL, which says whether
+        // the page is a secure context, and its policies, which Nav does
+        // not enforce, so that the page refuses what they would change.
         let response = nav_dom_js::Response {
+            url: Some(source.url().as_str().to_owned()),
             security_policies: source.security_policies().to_vec(),
         };
         if let Err(error) = page.set_response(response) {
             output.push(error_line(&error));
         }
         // What the browser is, from the fetcher that loads the page: the
-        // `User-Agent` it sends, whether it reaches the network; `nav-net`
-        // keeps no cookies, so none set would be kept.
+        // `User-Agent` it sends, and the name and version that header
+        // gives, whether it reaches the network; `nav-net` keeps no
+        // cookies, so none set would be kept.
         let navigator = nav_dom_js::Navigator {
             user_agent: nav_net::USER_AGENT.to_owned(),
             online: fetcher.is_online(),
             cookies: false,
+            brand: Some(nav_dom_js::Brand {
+                name: nav_net::BRAND.to_owned(),
+                version: nav_net::VERSION.to_owned(),
+            }),
         };
         if let Err(error) = page.set_navigator(navigator) {
             output.push(error_line(&error));

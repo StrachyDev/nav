@@ -148,7 +148,7 @@ pub(crate) fn run_realm(
 pub(crate) fn run_host(
     scripts: &[Script],
     limits: Limits,
-    task: crate::host::HostTask,
+    task: crate::host::LocalTask,
 ) -> Result<Value, Error> {
     let mut machine = Machine {
         scripts,

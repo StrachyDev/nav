@@ -22,7 +22,9 @@
 //!
 //! Timers run on a virtual clock that [`Realm::advance`] moves: each due
 //! timer is a task, followed by the microtasks it queued, in the order the
-//! HTML standard gives (by due time, then by creation). `Date.now()` is the
+//! HTML standard gives (by due time, then by creation); the tasks the host
+//! queues ([`crate::HostContext::queue_task`]) are due when queued, and
+//! take their turn among the timers by the same order. `Date.now()` is the
 //! system's time when the realm started plus that clock. Local time is
 //! computed in the realm's time zone, UTC unless [`Realm::set_time_zone`]
 //! gives another.
@@ -37,7 +39,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use crate::ast::{DeclarationKind, RealmDeclaration, Script};
 use crate::builtins::Invoke;
 use crate::heap::{self, MemoryStats, ObjectRef, PropertyKey};
-use crate::host::HostTask;
+use crate::host::{HostTask, LocalTask};
 use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind, Limits, Value, ir};
 
@@ -85,9 +87,40 @@ struct Clock {
     origin: Option<f64>,
     /// The last id given; ids start at 1.
     last_id: i32,
+    /// Creation order of timers and tasks, which breaks ties between equal
+    /// due times.
     sequence: u64,
     timers: Vec<Timer>,
+    /// The tasks the host queued, due when queued.
+    tasks: Vec<Queued>,
     running: Option<Running>,
+}
+
+/// A task the host queued.
+struct Queued {
+    due: f64,
+    sequence: u64,
+    task: LocalTask,
+}
+
+/// What runs next: a timer, or a task of the host.
+enum Work {
+    Timer(Timer),
+    Host(LocalTask),
+}
+
+/// Queues `task` of the host, due now, after what is due already.
+pub(crate) fn queue_task(task: LocalTask) {
+    CLOCK.with(|clock| {
+        let mut clock = clock.borrow_mut();
+        clock.sequence += 1;
+        let (due, sequence) = (clock.now, clock.sequence);
+        clock.tasks.push(Queued {
+            due,
+            sequence,
+            task,
+        });
+    });
 }
 
 /// The timer initialization steps of the HTML standard: the timeout is at
@@ -174,18 +207,43 @@ pub(crate) fn clear_timer(id: i32) {
     drop(removed);
 }
 
-/// The next timer due by `until`, taken from the list, with the clock
-/// moved to its time.
-fn next_timer(until: f64) -> Option<Timer> {
+/// The next timer or task due by `until`, by due time then creation,
+/// taken from its list, with the clock moved to its time. A task of the
+/// host runs outside any timer: the timers it makes start a nesting.
+fn next_work(until: f64) -> Option<Work> {
     CLOCK.with(|clock| {
         let mut clock = clock.borrow_mut();
-        let place = clock
+        let timer = clock
             .timers
             .iter()
             .enumerate()
             .filter(|(_, timer)| timer.due <= until)
             .min_by(|(_, a), (_, b)| a.due.total_cmp(&b.due).then(a.sequence.cmp(&b.sequence)))
-            .map(|(place, _)| place)?;
+            .map(|(place, timer)| (place, timer.due, timer.sequence));
+        let task = clock
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| task.due <= until)
+            .min_by(|(_, a), (_, b)| a.due.total_cmp(&b.due).then(a.sequence.cmp(&b.sequence)))
+            .map(|(place, task)| (place, task.due, task.sequence));
+        let host_first = match (timer, task) {
+            (None, None) => return None,
+            (Some(_), None) => false,
+            (None, Some(_)) => true,
+            (Some((_, timer_due, timer_sequence)), Some((_, task_due, task_sequence))) => task_due
+                .total_cmp(&timer_due)
+                .then(task_sequence.cmp(&timer_sequence))
+                .is_lt(),
+        };
+        if host_first {
+            let (place, _, _) = task?;
+            let queued = clock.tasks.remove(place);
+            clock.now = clock.now.max(queued.due);
+            clock.running = None;
+            return Some(Work::Host(queued.task));
+        }
+        let (place, _, _) = timer?;
         let timer = clock.timers.swap_remove(place);
         clock.now = clock.now.max(timer.due);
         clock.running = Some(Running {
@@ -193,7 +251,7 @@ fn next_timer(until: f64) -> Option<Timer> {
             nesting: timer.nesting,
             cleared: false,
         });
-        Some(timer)
+        Some(Work::Timer(timer))
     })
 }
 
@@ -633,17 +691,33 @@ impl Engine {
     fn advance(&mut self, ms: f64, limits: Limits) -> Vec<(Result<Value, Error>, Vec<String>)> {
         let until = CLOCK.with(|clock| clock.borrow().now) + ms.max(0.0);
         let mut tasks = Vec::new();
-        while let Some(timer) = next_timer(until) {
-            let result = heap::settle(match self {
-                Self::Typed { specs, .. } => {
-                    crate::exec::run_task(specs, limits, &timer.callback, timer.args.clone())
+        while let Some(work) = next_work(until) {
+            let result = match work {
+                Work::Timer(timer) => {
+                    let result = heap::settle(match self {
+                        Self::Typed { specs, .. } => crate::exec::run_task(
+                            specs,
+                            limits,
+                            &timer.callback,
+                            timer.args.clone(),
+                        ),
+                        Self::Reference { scripts } => crate::reference::run_task(
+                            scripts,
+                            limits,
+                            &timer.callback,
+                            timer.args.clone(),
+                        ),
+                    });
+                    crate::builtins::forget_rejections();
+                    finish_timer(timer);
+                    result
                 }
-                Self::Reference { scripts } => {
-                    crate::reference::run_task(scripts, limits, &timer.callback, timer.args.clone())
+                Work::Host(task) => {
+                    let result = heap::settle(self.host_task(task, limits));
+                    crate::builtins::forget_rejections();
+                    result
                 }
-            });
-            crate::builtins::forget_rejections();
-            finish_timer(timer);
+            };
             tasks.push((result, heap::take_output()));
         }
         CLOCK.with(|clock| {
@@ -654,7 +728,7 @@ impl Engine {
     }
 
     /// Runs `task` of the host, then the microtasks it queued.
-    fn host_task(&mut self, task: HostTask, limits: Limits) -> Result<Value, Error> {
+    fn host_task(&mut self, task: LocalTask, limits: Limits) -> Result<Value, Error> {
         match self {
             Self::Typed { specs, .. } => crate::exec::run_host(specs, limits, task),
             Self::Reference { scripts } => crate::reference::run_host(scripts, limits, task),

@@ -22,5 +22,5 @@ mod fetch;
 
 pub use address::{AddressError, file_url, parse_address, search_url};
 pub use decode::{decode_html, decode_text};
-pub use fetch::{FetchError, Fetcher, Resource, USER_AGENT};
+pub use fetch::{BRAND, FetchError, Fetcher, Resource, USER_AGENT, VERSION};
 pub use url::Url;

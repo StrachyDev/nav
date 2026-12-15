@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use nav_dom_js::{Navigator, Page, Response, Viewport, Visibility};
+use nav_dom_js::{Brand, Navigator, Page, Response, Viewport, Visibility};
 use nav_js::{ErrorKind, Limits, Value};
 
 /// Tests of this file run one at a time: one of them counts live objects.
@@ -1159,6 +1159,15 @@ type Setup = fn(&mut Page);
 /// value `nav-engine` passes and its tests check.
 const USER_AGENT: &str = "Mozilla/5.0 (compatible; Nav/0.1.0)";
 
+/// The brand the tests give: the shape of `nav-net`'s, whose own value
+/// `nav-engine` passes and its tests check.
+fn brand() -> Brand {
+    Brand {
+        name: "Nav".to_owned(),
+        version: "0.1.0".to_owned(),
+    }
+}
+
 /// Gives `page` what an embedder gives: visible, online, no cookies kept.
 fn as_shown(page: &mut Page) {
     page.set_visibility(Visibility::Visible)
@@ -1167,6 +1176,7 @@ fn as_shown(page: &mut Page) {
         user_agent: USER_AGENT.to_owned(),
         online: true,
         cookies: false,
+        brand: Some(brand()),
     })
     .expect("describes the browser");
 }
@@ -1206,6 +1216,7 @@ fn the_navigator_and_the_visibility_read_what_the_embedder_gives() {
             user_agent: "Mozilla/5.0 (X; Test/2)".to_owned(),
             online: false,
             cookies: true,
+            brand: None,
         })
         .expect("describes the browser");
         let (result, _) = page.run_script(
@@ -1247,6 +1258,7 @@ fn what_the_navigator_and_the_visibility_do_not_know_is_refused() {
             user_agent: "Nav/0.1.0".to_owned(),
             online: true,
             cookies: false,
+            brand: None,
         })
         .expect("describes the browser");
     };
@@ -1322,6 +1334,7 @@ fn trusted_types_are_as_in_a_browser() {
 /// Types, as YouTube's does.
 fn requiring_trusted_types(page: &mut Page) {
     page.set_response(Response {
+        url: None,
         security_policies: vec![
             "base-uri 'self'".to_owned(),
             "require-trusted-types-for 'script'".to_owned(),
@@ -1355,6 +1368,7 @@ fn what_trusted_types_cannot_answer_is_refused() {
     let required: Setup = requiring_trusted_types;
     let names: Setup = |page| {
         page.set_response(Response {
+            url: None,
             security_policies: vec!["trusted-types a b, script-src 'none'".to_owned()],
         })
         .expect("gives the response");
@@ -1362,6 +1376,7 @@ fn what_trusted_types_cannot_answer_is_refused() {
     // Directive names are ASCII case-insensitive.
     let capitalized: Setup = |page| {
         page.set_response(Response {
+            url: None,
             security_policies: vec!["Require-Trusted-Types-For 'script'".to_owned()],
         })
         .expect("gives the response");
@@ -1507,6 +1522,205 @@ fn custom_events_and_their_details_do_not_pile_up() {
             "3000",
             "reference: {reference}"
         );
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
+/// Gives `page` what an embedder gives, at the URL of the page the table
+/// was made in: a secure context, on the loopback.
+fn in_secure_context(page: &mut Page) {
+    as_shown(page);
+    page.set_response(Response {
+        url: Some("http://localhost:8765/oracle/blank.html".to_owned()),
+        security_policies: Vec::new(),
+    })
+    .expect("gives the response");
+}
+
+/// `navigator.userAgentData` and `NavigatorUAData`, their shape, the keys
+/// they give and when the promise settles; `tests/data/gen-ua-data.js`
+/// generates the table. Its rows read `platform`, `bitness` and `wow64`,
+/// which Nav gives only on Windows, in a 64-bit build.
+#[test]
+#[cfg_attr(
+    not(all(windows, target_pointer_width = "64")),
+    ignore = "`platform`, `bitness` and `wow64` are refused off Windows and in a 32-bit build"
+)]
+fn the_user_agent_data_has_the_shape_of_a_browsers() {
+    let _turn = turn();
+    check_table_with(include_str!("data/ua-data.tsv"), 12, in_secure_context);
+}
+
+/// What the page reads is what the embedder gave: the brand's name, its
+/// significant and full versions; the system Nav runs on, Windows.
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "`platform` and `model` are refused off Windows"
+)]
+fn the_user_agent_data_reads_what_the_embedder_gives() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        in_secure_context(&mut page);
+        page.set_navigator(Navigator {
+            user_agent: USER_AGENT.to_owned(),
+            online: true,
+            cookies: false,
+            brand: Some(Brand {
+                name: "Test".to_owned(),
+                version: "12.3.4".to_owned(),
+            }),
+        })
+        .expect("describes the browser");
+        let (result, _) = page.run_script(
+            "navigator.userAgentData.getHighEntropyValues(['uaFullVersion', 'fullVersionList', 'model']).then((v) => console.log(JSON.stringify(v))); JSON.stringify(navigator.userAgentData)",
+        );
+        let expected_platform = "Windows";
+        assert_eq!(
+            result.expect("reads").to_string(),
+            format!(
+                "\"{{\\\"brands\\\":[{{\\\"brand\\\":\\\"Test\\\",\\\"version\\\":\\\"12\\\"}}],\\\"mobile\\\":false,\\\"platform\\\":\\\"{expected_platform}\\\"}}\""
+            ),
+            "reference: {reference}"
+        );
+        let output: Vec<String> = page
+            .advance(0.0)
+            .into_iter()
+            .flat_map(|(result, lines)| {
+                result.expect("settles");
+                lines
+            })
+            .collect();
+        assert_eq!(
+            output,
+            [format!(
+                "{{\"brands\":[{{\"brand\":\"Test\",\"version\":\"12\"}}],\"fullVersionList\":[{{\"brand\":\"Test\",\"version\":\"12.3.4\"}}],\"mobile\":false,\"model\":\"\",\"platform\":\"{expected_platform}\",\"uaFullVersion\":\"12.3.4\"}}"
+            )],
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+    }
+}
+
+/// A page that is not a secure context has no `userAgentData`, as
+/// Chromium 156 shows `http://example.com/`: the page takes the member
+/// away when it learns its URL, before its scripts run.
+#[test]
+fn pages_that_are_not_secure_contexts_have_no_user_agent_data() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        as_shown(&mut page);
+        page.set_response(Response {
+            url: Some("http://example.com/".to_owned()),
+            security_policies: Vec::new(),
+        })
+        .expect("gives the response");
+        let (result, _) = page.run_script(
+            "[isSecureContext, 'userAgentData' in navigator, 'userAgentData' in Navigator.prototype, typeof navigator.userAgentData, typeof NavigatorUAData].join('|')",
+        );
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "\"false|false|false|undefined|function\"",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+    }
+}
+
+/// What Nav cannot answer honestly, or cannot do as Chromium does, is
+/// refused: changes to `brands`, a frozen array; the hints of the system's
+/// version, of the device's form and, for an x86 build, of the processor;
+/// what needs the page's URL or the browser's brand without them.
+#[test]
+fn what_the_user_agent_data_cannot_answer_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let secure: Setup = in_secure_context;
+    let no_url: Setup = as_shown;
+    let file: Setup = |page| {
+        as_shown(page);
+        page.set_response(Response {
+            url: Some("file:///C:/page.html".to_owned()),
+            security_policies: Vec::new(),
+        })
+        .expect("gives the response");
+    };
+    let no_brand: Setup = |page| {
+        in_secure_context(page);
+        page.set_navigator(Navigator {
+            user_agent: USER_AGENT.to_owned(),
+            online: true,
+            cookies: false,
+            brand: None,
+        })
+        .expect("describes the browser");
+    };
+    let mut cases: Vec<(Setup, &str)> = vec![
+        (secure, "navigator.userAgentData.brands.push({})"),
+        (secure, "navigator.userAgentData.brands.pop()"),
+        (secure, "navigator.userAgentData.brands.sort()"),
+        (secure, "navigator.userAgentData.brands[0] = 1"),
+        (
+            secure,
+            "'use strict'; navigator.userAgentData.brands[0] = 1",
+        ),
+        (secure, "navigator.userAgentData.brands.extra = 1"),
+        (secure, "delete navigator.userAgentData.brands[0]"),
+        (secure, "Object.assign(navigator.userAgentData.brands, [1])"),
+        (
+            secure,
+            "Object.getOwnPropertyDescriptor(navigator.userAgentData.brands, 0)",
+        ),
+        (secure, "Object.isFrozen(navigator.userAgentData.brands)"),
+        (no_brand, "navigator.userAgentData.brands"),
+        (
+            secure,
+            "navigator.userAgentData.getHighEntropyValues(['platformVersion'])",
+        ),
+        (
+            secure,
+            "navigator.userAgentData.getHighEntropyValues(['model', 'formFactors'])",
+        ),
+        (no_url, "navigator.userAgentData"),
+        (no_url, "isSecureContext"),
+        (file, "navigator.userAgentData"),
+        (file, "isSecureContext"),
+        (no_brand, "navigator.userAgentData.toJSON()"),
+        (no_brand, "navigator.userAgentData.getHighEntropyValues([])"),
+        (no_brand, "JSON.stringify(navigator.userAgentData)"),
+        (
+            secure,
+            "navigator.userAgentData.getHighEntropyValues(['architecture'])",
+        ),
+    ];
+    if cfg!(not(windows)) {
+        cases.push((secure, "navigator.userAgentData.platform"));
+        cases.push((
+            secure,
+            "navigator.userAgentData.getHighEntropyValues(['model'])",
+        ));
+    }
+    expect_refusals(html, &cases);
+}
+
+/// Promises the page has yet to settle go with the page.
+#[test]
+fn unsettled_user_agent_data_goes_with_the_page() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        in_secure_context(&mut page);
+        page.run_script(
+            "for (let i = 0; i < 100; i++) navigator.userAgentData.getHighEntropyValues(['model']).then((v) => { v.self = v; });",
+        )
+        .0
+        .expect("asks");
         page.close().expect("the page closes");
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }

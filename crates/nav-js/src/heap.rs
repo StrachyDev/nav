@@ -309,6 +309,10 @@ struct JsObject {
     /// Whether an array was ever extended past its end, leaving holes that
     /// read as `undefined` but that some methods skip.
     holey: bool,
+    /// Whether it is a frozen array the host made, as Web IDL's frozen
+    /// arrays: it reads as any array, and every change to it is refused,
+    /// the engine having no frozen objects otherwise.
+    frozen: bool,
     /// The prototype: `undefined` for the built-in prototype of the class
     /// (`Object.prototype`, `Array.prototype`...), `null`, or an object.
     proto: JsValue,
@@ -623,6 +627,7 @@ pub(crate) fn new_object(entries: Vec<(Arc<str>, JsValue)>) -> Result<ObjectRef,
         properties,
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })
@@ -638,9 +643,31 @@ pub(crate) fn new_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements,
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })
+}
+
+/// A new frozen array holding `elements`, for the host: see
+/// [`refuse_frozen`].
+pub(crate) fn new_frozen_array(elements: Vec<JsValue>) -> Result<ObjectRef, Error> {
+    let array = new_array(elements)?;
+    array.0.borrow_mut().frozen = true;
+    Ok(array)
+}
+
+/// Refuses to change `object` when it is a frozen array: V8 would throw,
+/// or ignore the change outside strict mode, which the engine does not
+/// tell apart for frozen objects.
+pub(crate) fn refuse_frozen(object: &ObjectRef) -> Result<(), Error> {
+    if object.0.borrow().frozen {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "changing a frozen array is not supported yet",
+        ));
+    }
+    Ok(())
 }
 
 fn array_too_long() -> Error {
@@ -800,6 +827,7 @@ pub(crate) fn global(global: Global) -> Result<JsValue, Error> {
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto,
         index: None,
     })?;
@@ -856,6 +884,7 @@ pub(crate) fn array_replace(object: &ObjectRef, values: Vec<JsValue>) {
 }
 
 pub(crate) fn array_push(object: &ObjectRef, values: Vec<JsValue>) -> Result<usize, Error> {
+    refuse_frozen(object)?;
     let mut inner = object.0.borrow_mut();
     if inner.elements.len() + values.len() > MAX_ARRAY_LENGTH {
         return Err(array_too_long());
@@ -879,6 +908,7 @@ pub(crate) fn array_shift(object: &ObjectRef) -> JsValue {
 }
 
 pub(crate) fn array_unshift(object: &ObjectRef, values: Vec<JsValue>) -> Result<usize, Error> {
+    refuse_frozen(object)?;
     let mut inner = object.0.borrow_mut();
     if inner.elements.len() + values.len() > MAX_ARRAY_LENGTH {
         return Err(array_too_long());
@@ -895,6 +925,7 @@ pub(crate) fn array_splice(
     count: usize,
     items: Vec<JsValue>,
 ) -> Result<Vec<JsValue>, Error> {
+    refuse_frozen(object)?;
     let mut inner = object.0.borrow_mut();
     if inner.elements.len() - count + items.len() > MAX_ARRAY_LENGTH {
         return Err(array_too_long());
@@ -910,6 +941,7 @@ pub(crate) fn new_holey_array(length: usize) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements: vec![JsValue::Undefined; length],
         holey: length > 0,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })
@@ -1212,6 +1244,7 @@ pub(crate) fn delete_property(
         }
         JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => Ok(true),
         JsValue::Object(object) | JsValue::Function(object) => {
+            refuse_frozen(object)?;
             let class = object.class();
             let name = key.name();
             let fixed = object
@@ -1287,6 +1320,7 @@ pub(crate) fn new_error_object(proto: &ObjectRef) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto: JsValue::Object(proto.clone()),
         index: None,
     })
@@ -1326,6 +1360,7 @@ pub(crate) fn new_internal_object(kind: Internal, proto: &ObjectRef) -> Result<O
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto: JsValue::Object(proto.clone()),
         index: None,
     })
@@ -1845,6 +1880,7 @@ pub(crate) fn define(object: &JsValue, key: PropertyKey, value: JsValue) -> Resu
 /// `delete object[key]`, for the reviver of `JSON.parse`: an array keeps a
 /// hole.
 pub(crate) fn delete(object: &ObjectRef, key: &PropertyKey) -> Result<(), Error> {
+    refuse_frozen(object)?;
     let removed = {
         let mut inner = object.0.borrow_mut();
         match (inner.class, key) {
@@ -1883,6 +1919,7 @@ pub(crate) fn new_function(callable: Callable, captures: Vec<JsValue>) -> Result
         properties: Vec::new(),
         elements: captures,
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })
@@ -1949,6 +1986,7 @@ pub(crate) fn new_cell(value: Option<JsValue>) -> Result<ObjectRef, Error> {
         properties: Vec::new(),
         elements: value.into_iter().collect(),
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })
@@ -2662,6 +2700,7 @@ pub(crate) fn prototype_object(function: &ObjectRef) -> Result<ObjectRef, Error>
         }],
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })?;
@@ -2859,6 +2898,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
 /// from their class, and the functions of scripts may get another
 /// prototype; a cycle is refused.
 pub(crate) fn set_prototype(object: &ObjectRef, proto: &JsValue) -> Result<(), Error> {
+    refuse_frozen(object)?;
     let function = object.class() == Class::Function;
     if function && !matches!(object.callable(), Some(Callable::Script { .. })) {
         return Err(Error::new(
@@ -2975,6 +3015,10 @@ pub(crate) fn own_descriptor(
             format!("the descriptor of {what} is not supported yet"),
         ))
     };
+    // Its properties would read as writable and configurable.
+    if object.0.borrow().frozen {
+        return refuse("a property of a frozen array");
+    }
     let (class, callable) = (object.class(), object.callable());
     let name = key.name();
     let stored = object
@@ -3183,6 +3227,7 @@ fn object_assign(
             format!("changing `{}` is not supported yet", global.name()),
         ));
     }
+    refuse_frozen(object)?;
     refuse_protocol(class, &name)?;
     if let Key::Symbol(symbol) = &name {
         builtin_symbol_own(class, object.0.borrow().callable.as_ref(), symbol)?;
@@ -3303,6 +3348,8 @@ fn object_assign(
             }
             _ => break,
         };
+        // A frozen array up the chain would make its keys read-only.
+        refuse_frozen(&next)?;
         if let Key::Symbol(symbol) = &name {
             builtin_symbol_own(next.class(), next.0.borrow().callable.as_ref(), symbol)?;
             last_class = next.class();
@@ -3578,6 +3625,10 @@ pub(crate) fn set_data(
     let previous = {
         let mut inner = object.0.borrow_mut();
         let inner = &mut *inner;
+        // A frozen array takes the long way, which refuses the write.
+        if inner.frozen {
+            return Err(value);
+        }
         match (inner.class, key) {
             // These classes look at their own list first; namespaces, cells
             // and objects of built-in kinds have their own rules.
@@ -3625,6 +3676,7 @@ pub(crate) fn new_arguments(
         properties: Vec::new(),
         elements: Vec::new(),
         holey: false,
+        frozen: false,
         proto: JsValue::Undefined,
         index: None,
     })?;
@@ -3747,6 +3799,7 @@ pub(crate) fn define_own(
     key: &PropertyKey,
     definition: Definition,
 ) -> Result<(), Error> {
+    refuse_frozen(object)?;
     if let (Class::Array, PropertyKey::Index(_)) = (object.class(), key) {
         return match definition {
             Definition::Data { value, .. } => {

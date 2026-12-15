@@ -62,12 +62,29 @@ pub struct Navigator {
     pub online: bool,
     /// Whether a cookie set would be kept, as `cookieEnabled` gives it.
     pub cookies: bool,
+    /// The browser's name and full version, which
+    /// `navigator.userAgentData` gives as its brand; refused without.
+    pub brand: Option<Brand>,
+}
+
+/// The name of a browser and its full version (`0.1.0`), as the
+/// User-Agent Client Hints give them: the brand's significant version is
+/// the full version up to its first dot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brand {
+    pub name: String,
+    pub version: String,
 }
 
 /// What the embedder knows of the response the document came in. A page
 /// given none has no response: no header restricts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
+    /// The document's URL, after redirects, as a URL parser serializes it
+    /// (scheme and host in lowercase, the default port left out): what
+    /// says whether the page is a secure context. Without it, what depends
+    /// on it is refused.
+    pub url: Option<String>,
     /// The values of its `Content-Security-Policy` headers and of its
     /// `Content-Security-Policy-Report-Only` headers, as the server sent
     /// them. Nav enforces none of them; what they would change in what
@@ -249,10 +266,9 @@ impl Page {
     /// Tells the page what the response its document came in said, before
     /// its scripts run.
     pub fn set_response(&mut self, response: Response) -> Result<(), Error> {
-        let (result, _) = self.realm.run_host(move |_| {
-            dom::set_response(&response);
-            Ok(())
-        });
+        let (result, _) = self
+            .realm
+            .run_host(move |cx| dom::set_response(cx, &response));
         result.map(|_| ())
     }
 

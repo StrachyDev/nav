@@ -20,6 +20,8 @@ use nav_js::{
 use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
 mod trusted;
+mod ua_data;
+mod url;
 
 // The interfaces, numbered by their place in `Dom::classes`.
 const EVENT_TARGET: u32 = 0;
@@ -49,9 +51,10 @@ const TRUSTED_HTML: u32 = 23;
 const TRUSTED_SCRIPT: u32 = 24;
 const TRUSTED_SCRIPT_URL: u32 = 25;
 const CUSTOM_EVENT: u32 = 26;
+const NAVIGATOR_UA_DATA: u32 = 27;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 27;
+const FIRST_GENERATED: u32 = 28;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -84,7 +87,7 @@ thread_local! {
             "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
             "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
             "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
-            "CustomEvent",
+            "CustomEvent", "NavigatorUAData",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -149,6 +152,7 @@ fn class(
             .map(|interface| interface.statics.split_whitespace().collect())
             .unwrap_or_default(),
         unforgeable: Vec::new(),
+        promising: Vec::new(),
     }
 }
 
@@ -269,7 +273,6 @@ const WINDOW_UNPROVIDED: &[&str] = &[
     "customElements",
     "visualViewport",
     "origin",
-    "isSecureContext",
     "opener",
     "frameElement",
     "length",
@@ -321,6 +324,7 @@ const NAVIGATOR_ACCESSORS: &[&str] = &[
     "onLine",
     "webdriver",
     "pdfViewerEnabled",
+    "userAgentData",
 ];
 
 /// The navigator, one object for the page's life.
@@ -792,6 +796,8 @@ pub(crate) struct Dom {
     navigator: RefCell<Option<crate::Navigator>>,
     /// The policies of `trustedTypes` and the values they made.
     trusted: RefCell<trusted::Trusted>,
+    /// The document's URL, if the embedder gave it.
+    url: RefCell<Option<String>>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -981,13 +987,26 @@ pub(crate) fn set_navigator(navigator: crate::Navigator) {
     }
 }
 
-/// Tells the page what the response its document came in said.
-pub(crate) fn set_response(response: &crate::Response) {
-    if let Some(dom) = DOM.with(|dom| dom.borrow().clone()) {
-        for policy in &response.security_policies {
-            dom.restrict(trusted::Restrictions::of(policy));
-        }
+/// Tells the page what the response its document came in said: its URL,
+/// and its policies. In a page that is not a secure context, the members
+/// Chromium has only in secure contexts go, as if never there.
+pub(crate) fn set_response(
+    cx: &mut HostContext<'_>,
+    response: &crate::Response,
+) -> Result<(), Error> {
+    let Some(dom) = DOM.with(|dom| dom.borrow().clone()) else {
+        return Ok(());
+    };
+    for policy in &response.security_policies {
+        dom.restrict(trusted::Restrictions::of(policy));
     }
+    *dom.url.borrow_mut() = response.url.clone();
+    if dom.secure_context() == Some(false) {
+        let navigator = cx.get(&HostValue::Object(THE_WINDOW), "Navigator")?;
+        let prototype = cx.get(&navigator, "prototype")?;
+        cx.delete(&prototype, "userAgentData")?;
+    }
+    Ok(())
 }
 
 /// Notes the end of `event`, after its listeners and their microtasks.
@@ -1777,6 +1796,12 @@ impl Dom {
             .is_some_and(|list| list.iter().any(|listener| *listener.kind == *kind))
     }
 
+    /// Whether the page is a secure context, from the URL the embedder
+    /// gave; `None` without one, or for a URL whose answer is not checked.
+    fn secure_context(&self) -> Option<bool> {
+        self.url.borrow().as_deref().and_then(url::is_secure)
+    }
+
     /// A member of the document that reads the visibility the embedder
     /// gave, fixed for the page's life: refused without one.
     fn visibility_member(&self, name: &str) -> Result<HostValue, Error> {
@@ -2037,6 +2062,7 @@ impl Dom {
             visibility: Cell::new(None),
             navigator: RefCell::new(None),
             trusted: RefCell::new(trusted::Trusted::default()),
+            url: RefCell::new(None),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2562,6 +2588,7 @@ impl Host for Dom {
                             ("performance", false),
                             ("navigator", false),
                             ("trustedTypes", false),
+                            ("isSecureContext", false),
                             ("innerWidth", false),
                             ("innerHeight", false),
                             ("scrollX", false),
@@ -2637,6 +2664,7 @@ impl Host for Dom {
                 vec![("detail", false)],
             )
         });
+        classes.push(ua_data::ua_data_class());
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2727,7 +2755,13 @@ impl Host for Dom {
             return self.timing_member(cx, member.name);
         }
         if member.class == NAVIGATOR {
+            if member.name == "userAgentData" {
+                return self.user_agent_data(cx);
+            }
             return self.navigator_member(member.name);
+        }
+        if member.class == NAVIGATOR_UA_DATA {
+            return self.ua_data_member(cx, member, &args);
         }
         if trusted::is_class(member.class) {
             return self.trusted_member(cx, member, this, &args);
@@ -2765,6 +2799,12 @@ impl Host for Dom {
                 })),
                 ("navigator", Access::Get) => Ok(HostValue::Object(THE_NAVIGATOR)),
                 ("trustedTypes", Access::Get) => Ok(HostValue::Object(trusted::THE_FACTORY)),
+                ("isSecureContext", Access::Get) => match self.secure_context() {
+                    Some(secure) => Ok(HostValue::Boolean(secure)),
+                    None => Err(unsupported(
+                        "`isSecureContext` of the window is not supported yet: the embedder gave no URL, or one whose answer is not checked",
+                    )),
+                },
                 (name, Access::Get) if WINDOW_REPLACEABLE.contains(&name) => {
                     self.viewport_member(name)
                 }

@@ -147,6 +147,19 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             | Builtin::ArrayToString
     );
     let object = this_array(&cx, builtin, holes_matter)?;
+    if matches!(
+        builtin,
+        Builtin::ArrayPush
+            | Builtin::ArrayPop
+            | Builtin::ArrayShift
+            | Builtin::ArrayUnshift
+            | Builtin::ArraySplice
+            | Builtin::ArrayReverse
+            | Builtin::ArrayFill
+            | Builtin::ArraySort
+    ) {
+        heap::refuse_frozen(&object)?;
+    }
     let this = cx.this.clone();
     let length = heap::array_length(&object);
     Ok(match builtin {

@@ -3859,6 +3859,154 @@ un `detail` partagé, `initCustomEvent` pendant la distribution, un
 script) ; 3 refus ; 3 000 événements dont le `detail` tient l'événement,
 libérés, dans les deux interprètes.
 
+### M6al — `navigator.userAgentData` (étape 6, reprise pour YouTube)
+
+Un script de YouTube s'arrêtait sur `userAgentData` de `Navigator` (un
+script de la page cherche `Firefox` dans `brands` ; le module de base lit
+`brands`, puis demande `getHighEntropyValues(['platform',
+'platformVersion', 'architecture', 'model', 'uaFullVersion'])`). Relevé
+dans Chromium 156, sur une page vide servie en HTTP depuis `localhost`
+(un contexte sûr), chaque cas dans un cadre `srcdoc`, et sur
+`http://example.com/` pour un contexte qui ne l'est pas.
+
+**Ce que fait Chromium.**
+
+- `userAgentData` n'existe que dans un contexte sûr : sur
+  `http://example.com/`, `isSecureContext` est faux, `'userAgentData' in
+  navigator` et `in Navigator.prototype` sont faux, alors que l'interface
+  `NavigatorUAData` existe.
+- Dans un contexte sûr, c'est un accesseur de `Navigator.prototype` qui
+  rend **un objet neuf à chaque lecture** (`u === navigator.userAgentData`
+  est faux), `[object NavigatorUAData]`, sans propriété propre ; son
+  interface, sans parent, ne s'appelle ni ne se construit. Son prototype a
+  `brands`, `mobile`, `platform` (accesseurs `get` seul), et
+  `getHighEntropyValues` (longueur 1) et `toJSON` (longueur 0).
+- `brands` rend **un tableau gelé neuf** à chaque lecture, d'objets
+  ordinaires `{brand, version}` qui ne le sont pas (les modifier tient) ;
+  chez Chromium : `Not:A-Brand` 8 (une marque inventée, pour que les sites
+  ne s'y fient pas) et `Chromium` 156. `mobile` est faux, `platform`
+  `"Windows"`.
+- `toJSON()` rend un objet neuf `{brands, mobile, platform}`, ni lui ni
+  ses tableaux n'étant gelés ; `JSON.stringify(navigatorUAData)` passe par
+  lui.
+- `getHighEntropyValues(hints)` rend une promesse. `hints` est une
+  `sequence<DOMString>` : rien lève `1 argument required, but only 0
+  present.`, une valeur qui n'est pas un objet `The provided value cannot
+  be converted to a sequence.`, un objet sans itérateur `The object must
+  have a callable @@iterator property.`, un symbole `Cannot convert a
+  Symbol value to a string`, tous préfixés de `Failed to execute
+  'getHighEntropyValues' on 'NavigatorUAData': ` et rendus comme une
+  promesse rejetée, non levés ; de même `Illegal invocation` sur un autre
+  receveur (où les accesseurs lèvent). La promesse tient un objet neuf qui
+  a toujours `brands`, `mobile` et `platform`, plus les indices demandés
+  parmi `architecture`, `bitness`, `formFactors`, `fullVersionList`,
+  `model`, `platformVersion`, `uaFullVersion` et `wow64` (les autres noms
+  sont ignorés), ses clés dans l'ordre alphabétique (un dictionnaire de Web
+  IDL). Chromium la résout dans une tâche que l'appel met en file : avant
+  un `setTimeout(…, 0)` posé après l'appel, après un posé avant, et après
+  les tâches déjà dues quand l'appel vient d'une tâche.
+
+**Ce que Nav fournit.** Dans un contexte sûr, l'interface
+`NavigatorUAData` et `navigator.userAgentData`, un objet neuf par lecture
+(une classe transitoire), avec ce que Nav est :
+
+- `brands` : un tableau gelé neuf d'une seule marque, celle du navigateur,
+  avec sa version significative (la version complète jusqu'au premier
+  point) — `Nav` `0` aujourd'hui. Pas de marque inventée : rien ne la
+  demande, et ce serait une valeur fausse. `toJSON()` et les résultats de
+  `getHighEntropyValues` donnent la même liste, en tableaux ordinaires
+  neufs.
+- `mobile` : faux, Nav étant un navigateur de bureau sans interface mobile.
+- `platform` : `"Windows"` sous Windows, refusé ailleurs, comme
+  `navigator.platform` (M6ah) : les valeurs de Chromium hors de Windows ne
+  sont pas relevées.
+- Les indices que Nav peut dire honnêtement : `uaFullVersion` et
+  `fullVersionList` (la version complète, `0.1.0`), `bitness` `"64"` et
+  `wow64` faux pour une construction 64 bits sous Windows (un processus 64
+  bits tourne sur un processeur 64 bits et n'est jamais un processus
+  32 bits de WOW64), `model` vide sous Windows (Chromium n'y nomme aucun
+  modèle). La promesse est résolue par une tâche mise en file par l'appel,
+  à l'instant de l'appel, à son rang parmi les minuteries.
+
+Le nom et la version viennent de l'embarqueur, `Brand { name, version }`
+ajouté à `nav_dom_js::Navigator` ; `nav-engine` y met `BRAND` (`"Nav"`) et
+`VERSION` (la version de `nav-net`), constantes de `nav-net` désormais
+publiques, celles que l'en-tête `User-Agent` nomme (un test de `nav-net`
+le vérifie). Le contexte sûr vient de l'URL du document, que la page reçoit
+désormais avec sa réponse (`Response::url`, donnée par `nav-engine`) :
+`https:` et `wss:`, et `http:` ou `ws:` sur la boucle locale (`localhost`
+et ses sous-domaines, `127.0.0.0/8`, `[::1]`). Dans une page qui n'est pas
+un contexte sûr, la page retire `userAgentData` de `Navigator.prototype`
+avant ses scripts, comme si le membre n'y avait jamais été.
+`window.isSecureContext` vient avec, de la même URL.
+
+**Ce que `nav-js` gagne.** Ce que l'hôte ne savait pas faire, nécessaire
+ici et pour la suite (M6am à M6ao), dans `host.rs`, `realm.rs` et
+`heap.rs` (et la signature des tâches de l'hôte dans `exec.rs` et
+`reference.rs`) :
+
+- `HostContext::new_object`, `new_array`, `new_promise`, `resolve`,
+  `reject`, `iterate` (les itérables du moteur, que les scripts ne peuvent
+  pas encore étendre), `delete` ;
+- `HostContext::queue_task` : une tâche de l'hôte, due à l'instant où elle
+  est mise en file, rangée avec les minuteries par instant puis par ordre
+  de création ; elle tourne hors de toute minuterie (celles qu'elle pose
+  commencent un nouvel emboîtement) ;
+- `HostClass::promising` : les méthodes qui rendent une promesse rendent
+  ce qu'elles lèveraient, contrôle du receveur compris, en promesse
+  rejetée, le message d'`Illegal invocation` nommant alors la méthode et
+  l'interface, comme Web IDL et Chromium ;
+- les tableaux gelés (`HostContext::new_frozen_array`, les `FrozenArray` de
+  Web IDL) : `nav-js` n'a pas d'objets gelés (`Object.freeze` y est
+  refusé) ; un tableau marqué gelé se lit comme tout tableau, et **toute
+  modification en est refusée** — méthodes qui le changent (`push`, `pop`,
+  `shift`, `unshift`, `splice`, `reverse`, `fill`, `sort`), écriture d'un
+  indice, de `length` ou d'une propriété nommée (chemin court de l'IR typé
+  compris), `delete`, `Object.assign`, changement de prototype,
+  `defineProperty`, et la lecture d'un descripteur, qui le dirait
+  modifiable ; un tableau gelé dans la chaîne des prototypes refuse
+  l'écriture qui le traverserait. Chromium ignorerait l'écriture hors du
+  mode strict et lèverait en mode strict : Nav ne distingue pas ces cas et
+  refuse.
+
+**Refusé.** `userAgentData` sans URL de l'embarqueur, ou avec une URL dont
+la réponse n'est pas relevée (`file:`, `about:`, `data:`), et
+`isSecureContext` de même ; sans marque de l'embarqueur, `brands`,
+`toJSON` et `getHighEntropyValues` ; `platform` hors de Windows. Les
+indices sans valeur honnête : `platformVersion` (la version du système,
+pour Windows celle de l'`UniversalApiContract`, demanderait une requête au
+système que Nav ne fait pas), `formFactors` (Nav ne sait pas la forme de
+l'appareil), `architecture` (une construction x86 peut tourner émulée sur
+un processeur ARM, que Chromium nommerait ; la valeur de Chromium sur ARM
+n'est pas relevée), et hors de Windows `bitness`, `wow64` et `model`. Un
+indice refusé refuse l'appel entier. Toute modification d'un tableau gelé.
+
+**Écarts gardés.** `userAgentData` est le seul membre réservé aux
+contextes sûrs que la page retire : les autres membres de Chromium refusés
+(`serviceWorker`, `clipboard`…) répondent encore vrai à `in` dans une page
+qui n'est pas un contexte sûr. Le module de base de YouTube demande
+`platformVersion` et `architecture` : l'appel, quand il viendra, sera
+refusé.
+
+Vérification : 12 cas calculés par Chromium dans `tests/data/ua-data.tsv`
+(`tests/data/gen-ua-data.js` : l'interface et la liste triée des noms
+propres de son prototype, l'objet et son identité, les descripteurs,
+`brands` et ses entrées, `toJSON`, les clés de 7 listes d'indices, 13
+arguments et leurs rejets, les receveurs, l'ordre de la résolution parmi
+les minuteries, dans une tâche, les écritures en mode strict), dans une
+page à `http://localhost:8765/`, la marque de Nav donnée (seule la forme y
+est, et les valeurs que Nav partage avec Chromium par définition) ; les
+valeurs données par l'embarqueur (autre marque, `0.1.0`, `Windows`) ; une
+page à `http://example.com/` sans `userAgentData` ; 21 refus ; 100
+promesses non résolues libérées avec la page, dans les deux interprètes.
+`nav-js` : un tableau gelé se lit et refuse 20 modifications, en mode
+strict ou non ; les tâches de l'hôte parmi les minuteries ; les méthodes
+qui rendent une promesse ; l'itération et les valeurs tenues par les
+enveloppes, sans fuite. `nav-net` : `USER_AGENT` nomme `BRAND`/`VERSION`.
+`nav-engine` : une page servie sur la boucle locale est un contexte sûr et
+lit la marque de `nav-net`, une page `about:blank` refuse
+`isSecureContext`.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3933,6 +4081,7 @@ libérés, dans les deux interprètes.
 | 2026-12-15 | — | M6ah | `visibilityState`, `hidden`, `webkitVisibilityState`, `webkitHidden` donnés par l'embarqueur (`Visibility`, `PageLoader::with_visibility`, `nav-cli`, `nav-viewer`), fixes pour la vie de la page ; `navigator` et l'interface `Navigator` : chaînes fixées par HTML, `webdriver`, `pdfViewerEnabled`, `doNotTrack`, `javaEnabled()`, `platform` sous Windows, `userAgent` et `appVersion` (l'en-tête `User-Agent` que `nav-net` envoie, désormais public), `onLine` d'après le `Fetcher`, `cookieEnabled` faux ; changement de visibilité, `vendor`, langues, matériel et les autres membres de Chromium refusés | 12 cas identiques à Chromium (6 de visibilité, 6 de `navigator`), 34 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `visibilityState` ni `navigator` (à leur place : `userAgentData` de `Navigator` et le global `CustomEvent`) |
 | 2026-12-15 | — | M6aj | `trustedTypes` : `TrustedTypePolicyFactory`, politiques, `TrustedHTML`/`TrustedScript`/`TrustedScriptURL` transitoires, `isHTML` et ses sœurs, `emptyHTML`, `defaultPolicy`, puits `innerHTML` et `setAttribute` qui prennent la chaîne propre ; en-têtes `Content-Security-Policy` gardés par `nav-net` et donnés à la page (`Page::set_response`), `<meta>` de la tête lus ; sous `require-trusted-types-for` (celle de YouTube), un puits sans sa valeur sûre refusé ; sous `trusted-types`, `createPolicy` refusé ; `getAttributeType`, `getPropertyType`, `getTypeMapping` refusés | 21 cas identiques à Chromium (17 sans politique, 4 sous `require-trusted-types-for`), 21 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `trustedTypes` (celui-ci s'arrête désormais sur `postMessage` de `Window`) |
 | 2026-12-15 | — | M6ak | `CustomEvent` : constructeur, `detail`, `initCustomEvent`, `createEvent('CustomEvent')`, distribution ; `detail` tenu par l'enveloppe (`HostContext::hold`, `held`, `receiver` de `nav-js`) | 11 cas identiques à Chromium, 3 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `CustomEvent` (celui-ci s'arrête désormais sur le global `DocumentFragment`) |
+| 2026-12-15 | — | M6al | `navigator.userAgentData` dans un contexte sûr : `NavigatorUAData`, `brands` (tableau gelé), `mobile`, `platform` sous Windows, `toJSON`, `getHighEntropyValues` (`uaFullVersion`, `fullVersionList`, `bitness`, `wow64`, `model`) résolu par une tâche ; `isSecureContext` ; URL du document donnée à la page (`Response::url`), `userAgentData` retiré hors contexte sûr ; marque de l'embarqueur (`Brand`, `BRAND` et `VERSION` de `nav-net`) ; `nav-js` : objets, tableaux, promesses, itération, tâches de l'hôte, méthodes qui rendent une promesse, tableaux gelés dont toute modification est refusée ; `platformVersion`, `formFactors`, `architecture` refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : 10 scripts en échec (11 avant), plus aucun sur `userAgentData` |
 
 ## 8. Questions ouvertes
 

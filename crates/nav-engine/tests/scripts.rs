@@ -248,3 +248,37 @@ fn scripts_see_the_security_policies_of_the_response() {
         );
     }
 }
+
+/// The page knows its URL, which makes a page of the loopback a secure
+/// context, and `navigator.userAgentData` names the browser as the
+/// `User-Agent` header does.
+#[test]
+fn scripts_see_their_url_and_the_brand() {
+    let body = "<script>console.log(isSecureContext, JSON.stringify(navigator.userAgentData.toJSON().brands)); navigator.userAgentData.getHighEntropyValues(['uaFullVersion']).then((v) => console.log(v.uaFullVersion));</script>";
+    let page = PageLoader::new()
+        .with_scripts(true)
+        .load(&serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )))
+        .expect("loads");
+    let major = nav_net::VERSION.split('.').next().expect("a version");
+    assert_eq!(
+        page.script_output(),
+        [
+            format!(
+                "true [{{\"brand\":\"{}\",\"version\":\"{major}\"}}]",
+                nav_net::BRAND
+            ),
+            nav_net::VERSION.to_owned()
+        ]
+    );
+    // A page without an authority does not know whether it is secure.
+    let page = load("<script>isSecureContext</script>");
+    assert_eq!(
+        page.script_output(),
+        [
+            "nav-js: Unsupported: `isSecureContext` of the window is not supported yet: the embedder gave no URL, or one whose answer is not checked"
+        ]
+    );
+}

@@ -119,6 +119,10 @@ pub struct HostClass {
     /// its prototype: `[LegacyUnforgeable]`, as `isTrusted` of events and
     /// `location` of documents.
     pub unforgeable: Vec<&'static str>,
+    /// Methods, among `methods`, that return a promise, as Web IDL makes
+    /// them: what they would throw, the check of their receiver included,
+    /// they return as a rejected promise instead.
+    pub promising: Vec<&'static str>,
 }
 
 /// What a script asks of a member of a host class.
@@ -221,6 +225,16 @@ pub struct HostContext<'a> {
 /// The internal slot of a wrapper that holds what the host put there with
 /// [`HostContext::hold`], after its class and its identity.
 const HELD: usize = 2;
+
+/// The promise `handle` holds.
+fn promise_of(handle: Handle) -> Result<ObjectRef, Error> {
+    match handle_value(handle)? {
+        JsValue::Object(object) if heap::internal_kind(&object) == Some(Internal::Promise) => {
+            Ok(object)
+        }
+        _ => Err(Error::new(ErrorKind::Internal, "not a promise")),
+    }
+}
 
 /// The wrapper `value` is, as an object.
 fn host_wrapper(value: &HostValue) -> Result<ObjectRef, Error> {
@@ -380,6 +394,98 @@ impl HostContext<'_> {
         let object = host_wrapper(wrapper)?;
         let value = heap::internal_slot(&object, HELD);
         self.host_value(value)
+    }
+
+    /// A new plain object of the script, inheriting from
+    /// `Object.prototype`, with `entries` as its own data properties,
+    /// writable, enumerable and configurable, in their order.
+    pub fn new_object(&mut self, entries: Vec<(&str, HostValue)>) -> Result<HostValue, Error> {
+        let mut properties = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            properties.push((Arc::from(name), to_script(value)?));
+        }
+        let object = heap::new_object(properties)?;
+        self.host_value(JsValue::Object(object))
+    }
+
+    /// A new array of the script holding `values`.
+    pub fn new_array(&mut self, values: Vec<HostValue>) -> Result<HostValue, Error> {
+        let mut elements = Vec::with_capacity(values.len());
+        for value in values {
+            elements.push(to_script(value)?);
+        }
+        let array = heap::new_array(elements)?;
+        self.host_value(JsValue::Object(array))
+    }
+
+    /// A new frozen array of the script holding `values`, as a Web IDL
+    /// `FrozenArray`: it reads as any array, and the engine, which has no
+    /// frozen objects otherwise, refuses every change to it.
+    pub fn new_frozen_array(&mut self, values: Vec<HostValue>) -> Result<HostValue, Error> {
+        let mut elements = Vec::with_capacity(values.len());
+        for value in values {
+            elements.push(to_script(value)?);
+        }
+        let array = heap::new_frozen_array(elements)?;
+        self.host_value(JsValue::Object(array))
+    }
+
+    /// A new pending promise of the script, whose handle is valid during
+    /// the current call, or longer once kept.
+    pub fn new_promise(&mut self) -> Result<Handle, Error> {
+        let promise = crate::builtins::promise::new_promise()?;
+        let handle = new_handle(JsValue::Object(promise));
+        self.temporary.push(handle);
+        Ok(handle)
+    }
+
+    /// Resolves `promise`, made by [`HostContext::new_promise`], with
+    /// `value`, as its resolve function would: once, a thenable followed.
+    pub fn resolve(&mut self, promise: Handle, value: HostValue) -> Result<(), Error> {
+        let promise = promise_of(promise)?;
+        let value = to_script(value)?;
+        crate::builtins::promise::resolve(self.invoke, &promise, value)
+    }
+
+    /// Rejects `promise`, made by [`HostContext::new_promise`], with
+    /// `reason`, as its reject function would.
+    pub fn reject(&mut self, promise: Handle, reason: HostValue) -> Result<(), Error> {
+        let promise = promise_of(promise)?;
+        crate::builtins::promise::reject(&promise, to_script(reason)?)
+    }
+
+    /// The values iterating `value` gives, as `for...of` would, in order;
+    /// `None` when it has no iterator. The engine's iterables are the only
+    /// ones: scripts cannot define others yet.
+    pub fn iterate(&mut self, value: &HostValue) -> Result<Option<Vec<HostValue>>, Error> {
+        let value = to_script(value.clone())?;
+        let Some(iterable) = crate::builtins::iterator::classify(&value)? else {
+            return Ok(None);
+        };
+        let iterator = crate::builtins::iterator::open(iterable)?;
+        let values = crate::builtins::iterator::drain(self.invoke, &iterator, None)?;
+        let mut out = Vec::with_capacity(values.len());
+        for value in values {
+            out.push(self.host_value(value)?);
+        }
+        Ok(Some(out))
+    }
+
+    /// Queues `task` as a task of the realm, due now: it runs after the
+    /// tasks already due by now, timers included, when the embedder moves
+    /// the clock on, followed by the microtasks it queued.
+    pub fn queue_task(
+        &mut self,
+        task: impl FnOnce(&mut HostContext<'_>) -> Result<(), Error> + 'static,
+    ) {
+        crate::realm::queue_task(Box::new(task));
+    }
+
+    /// Deletes own property `name` of `value`, as `delete` outside strict
+    /// mode does: whether it is gone.
+    pub fn delete(&mut self, value: &HostValue, name: &str) -> Result<bool, Error> {
+        let value = to_script(value.clone())?;
+        heap::delete_property(&value, &PropertyKey::from_name(Arc::from(name)), false)
     }
 
     /// Converts `value` with the script's `ToString`, which may call its
@@ -1252,18 +1358,44 @@ pub(crate) fn call(
     if let Some(interface) = interface {
         return Err(interface_error(member.name, interface, false));
     }
+    let (class, promising) = STATE.with(|state| {
+        let state = state.borrow();
+        let class = state.classes.get(member.class as usize);
+        (
+            class.map_or("", |class| class.name),
+            member.access == Access::Call
+                && class.is_some_and(|class| class.promising.contains(&member.name)),
+        )
+    });
     if unprovided {
-        let class = STATE.with(|state| {
-            state
-                .borrow()
-                .classes
-                .get(member.class as usize)
-                .map_or("", |class| class.name)
-        });
         return Err(unsupported(format!(
             "`{}` of `{class}` is not supported yet",
             member.name
         )));
+    }
+    if promising {
+        // What a method that returns a promise would throw, it returns
+        // as a rejected promise, the receiver's check included, whose
+        // message then names it.
+        let result = match unwrap(this).filter(|_| allowed) {
+            Some(object) => run_member(invoke, &host, member, object, this, args),
+            None => Err(script_error(
+                "TypeError",
+                &format!(
+                    "Failed to execute '{}' on '{class}': Illegal invocation",
+                    member.name
+                ),
+            )),
+        };
+        return match result {
+            Err(error) if error.kind() == ErrorKind::Uncaught => {
+                let reason = heap::caught(&error)?;
+                let promise = crate::builtins::promise::new_promise()?;
+                crate::builtins::promise::reject(&promise, reason)?;
+                Ok(JsValue::Object(promise))
+            }
+            other => other,
+        };
     }
     let Some(object) = unwrap(this).filter(|_| allowed) else {
         return Err(script_error("TypeError", "Illegal invocation"));
@@ -1297,6 +1429,19 @@ pub(crate) fn call(
         )?;
         return Ok(JsValue::Undefined);
     }
+    run_member(invoke, &host, member, object, this, args)
+}
+
+/// Runs `member` of `host` on `object`, whose wrapper is `this`, once its
+/// receiver is checked.
+fn run_member(
+    invoke: &mut dyn Invoke,
+    host: &Rc<dyn Host>,
+    member: Member,
+    object: HostObject,
+    this: &JsValue,
+    args: Vec<JsValue>,
+) -> Result<JsValue, Error> {
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),
@@ -1309,7 +1454,15 @@ pub(crate) fn call(
     };
     let mut values = Vec::with_capacity(args.len());
     for arg in args {
-        values.push(cx.host_value(arg)?);
+        match cx.host_value(arg) {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                for handle in std::mem::take(&mut cx.temporary) {
+                    release(handle);
+                }
+                return Err(error);
+            }
+        }
     }
     let result = host.invoke(&mut cx, member, object, values);
     let temporary = std::mem::take(&mut cx.temporary);
@@ -1326,8 +1479,11 @@ pub(crate) fn call(
 /// Work for the host, run on the realm's thread.
 pub(crate) type HostTask = Box<dyn FnOnce(&mut HostContext<'_>) -> Result<(), Error> + Send>;
 
+/// Work the host queued from the realm's thread, as a task of the realm.
+pub(crate) type LocalTask = Box<dyn FnOnce(&mut HostContext<'_>) -> Result<(), Error>>;
+
 /// Runs `task` of the host with a context for scripts run by `invoke`.
-pub(crate) fn run(invoke: &mut dyn Invoke, task: HostTask) -> Result<(), Error> {
+pub(crate) fn run(invoke: &mut dyn Invoke, task: LocalTask) -> Result<(), Error> {
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),

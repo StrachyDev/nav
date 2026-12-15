@@ -24,6 +24,12 @@ pub const USER_AGENT: &str = concat!(
     ")"
 );
 
+/// The browser's name, which [`USER_AGENT`] gives before its version.
+pub const BRAND: &str = "Nav";
+
+/// The browser's full version, which [`USER_AGENT`] gives after its name.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// What the engine can display, in order of preference.
 const ACCEPT: &str =
     "text/html,application/xhtml+xml,text/css,image/png,image/jpeg,image/gif,image/webp,*/*;q=0.5";

@@ -243,6 +243,13 @@ fn requests_say_the_user_agent_and_no_language() {
     };
     assert_eq!(value("user-agent").as_deref(), Some(nav_net::USER_AGENT));
     assert!(nav_net::USER_AGENT.starts_with("Mozilla/5.0 ("));
+    // The brand and version pages read as `navigator.userAgentData` are
+    // those the header names.
+    assert!(
+        nav_net::USER_AGENT.contains(&format!("; {}/{})", nav_net::BRAND, nav_net::VERSION)),
+        "{}",
+        nav_net::USER_AGENT
+    );
     assert_eq!(value("accept-language"), None);
     assert_eq!(value("dnt"), None);
     assert_eq!(value("cookie"), None);
