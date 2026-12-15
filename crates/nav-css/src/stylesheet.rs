@@ -1055,6 +1055,8 @@ fn parse_position(input: &mut Parser<'_>) -> Result<Position, ParseError<()>> {
         "relative" => Ok(Position::Relative),
         "absolute" => Ok(Position::Absolute),
         "fixed" => Ok(Position::Fixed),
+        // Sticky is common on modern sites; approximate as relative for now.
+        "sticky" => Ok(Position::Relative),
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -1090,10 +1092,17 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::Contents)
     } else if value.eq_ignore_ascii_case("inline-block") {
         Ok(Display::InlineBlock)
+    } else if value.eq_ignore_ascii_case("inline-flex") {
+        Ok(Display::InlineFlex)
+    } else if value.eq_ignore_ascii_case("inline-grid") {
+        Ok(Display::InlineGrid)
     } else if value.eq_ignore_ascii_case("flex") {
         Ok(Display::Flex)
     } else if value.eq_ignore_ascii_case("grid") {
         Ok(Display::Grid)
+    } else if value.eq_ignore_ascii_case("flow-root") || value.eq_ignore_ascii_case("list-item") {
+        // Common block-like displays: render as block for now.
+        Ok(Display::Block)
     } else if value.eq_ignore_ascii_case("box") || value.eq_ignore_ascii_case("-webkit-box") {
         // Legacy flexbox container. Treat it as a block so descendants are
         // blockified; `-webkit-line-clamp` relies on this.

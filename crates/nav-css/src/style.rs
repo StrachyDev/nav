@@ -125,6 +125,10 @@ pub enum Display {
     Flex,
     /// The element generates a block-level grid container.
     Grid,
+    /// The element generates an inline-level flex container.
+    InlineFlex,
+    /// The element generates an inline-level grid container.
+    InlineGrid,
 }
 
 /// One side of a `minmax()` track.

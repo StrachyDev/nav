@@ -132,6 +132,16 @@ impl LayoutBox {
         matches!(self.kind, BoxKind::InlineBlock)
     }
 
+    /// Returns whether this box is an inline-level container laid out atomically.
+    pub fn is_inline_level_container(&self) -> bool {
+        matches!(
+            self.style.display,
+            nav_css::Display::InlineBlock
+                | nav_css::Display::InlineFlex
+                | nav_css::Display::InlineGrid
+        )
+    }
+
     pub fn is_text(&self) -> bool {
         matches!(self.kind, BoxKind::Text(_))
     }
@@ -1403,6 +1413,8 @@ impl LayoutTree {
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
             Display::Grid => BoxKind::Grid,
+            Display::InlineFlex => BoxKind::Flex,
+            Display::InlineGrid => BoxKind::Grid,
             // `display: contents` elements are normally flattened into their
             // parent by `collect_children`. The only box that can still reach
             // this match is the root element, which has no parent box to be
@@ -1417,7 +1429,15 @@ impl LayoutTree {
             }
         };
         // Out-of-flow boxes are blockified, as in CSS.
-        if style.position.is_out_of_flow() && matches!(kind, BoxKind::Inline | BoxKind::InlineBlock)
+        if style.position.is_out_of_flow()
+            && matches!(
+                kind,
+                BoxKind::Inline | BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid
+            )
+            && matches!(
+                style.display,
+                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+            )
         {
             kind = BoxKind::Block;
         }
@@ -3704,6 +3724,11 @@ impl LayoutTree {
                 self.layout_inline_box(box_id, inline, out);
             }
             BoxKind::InlineBlock => {
+                self.layout_inline_block(box_id, inline, out);
+            }
+            BoxKind::Flex | BoxKind::Grid
+                if self.boxes[box_id.index()].is_inline_level_container() =>
+            {
                 self.layout_inline_block(box_id, inline, out);
             }
             BoxKind::Image(_) => {
