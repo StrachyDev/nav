@@ -422,6 +422,38 @@ fn loads_images_generated_by_pseudo_element_content() {
     assert_eq!(image_box.content().height, 5.0);
 }
 
+#[test]
+fn loads_background_images_from_stylesheets() {
+    let directory = test_dir("page-background-images");
+    let image_path = directory.join("bg.png");
+    let image =
+        image::RgbaImage::from_raw(7, 5, [0u8, 128, 255, 255].repeat(35)).expect("build image");
+    image.save(&image_path).expect("write image");
+    let page_path = directory.join("with-background.html");
+    fs::write(
+        &page_path,
+        "<!doctype html><html><head><style>\
+         div { width: 70px; height: 50px; background: url(bg.png) center/cover no-repeat; }\
+         </style></head><body><div></div></body></html>",
+    )
+    .expect("write page");
+
+    let page = Page::load(&page_path).expect("load page");
+    assert_eq!(page.generated_images().len(), 1);
+    assert!(page.generated_images().contains_key("bg.png"));
+
+    let layout = page.layout(200.0);
+    let background_box = layout
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.background_image_data().is_some())
+        .expect("background image box");
+    let data = background_box
+        .background_image_data()
+        .expect("decoded image");
+    assert_eq!((data.width, data.height), (7, 5));
+}
+
 fn find_control(document: &Document, name: &str) -> Option<NodeId> {
     let root = document.root();
     let mut stack = vec![root];

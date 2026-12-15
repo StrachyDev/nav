@@ -9,7 +9,7 @@ use std::sync::Arc;
 use nav_dom::Element;
 
 use crate::selector::{Selector, SelectorKey};
-use crate::style::{Content, ContentAtom, CustomDeclaration, Declaration};
+use crate::style::{BackgroundImage, Content, ContentAtom, CustomDeclaration, Declaration};
 use crate::stylesheet::{MediaCondition, Origin, StyleRule, StyleSheet, user_agent_stylesheet};
 
 /// A compiled CSS program used by the cascade and by later edits.
@@ -88,6 +88,21 @@ impl StyleProgram {
                         urls.push(url);
                     }
                 }
+            }
+        }
+        urls
+    }
+
+    /// Returns the distinct URLs used by `background-image: url(...)`, in
+    /// source order, for the same reason as [`Self::content_image_urls`].
+    pub fn background_image_urls(&self) -> Vec<&str> {
+        let mut urls: Vec<&str> = Vec::new();
+        for declaration in &self.declarations {
+            if let Declaration::BackgroundImage(Some(BackgroundImage::Url(url))) =
+                &declaration.declaration
+                && !urls.contains(&url.as_str())
+            {
+                urls.push(url);
             }
         }
         urls

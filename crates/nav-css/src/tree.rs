@@ -11,9 +11,9 @@ use nav_dom::{Document, Element, Node, NodeData, NodeId};
 use crate::program::StyleProgram;
 use crate::selector::{INLINE_SPECIFICITY, PseudoElement};
 use crate::style::{
-    BorderColors, BorderRadius, BorderStyles, ComputedStyle, Content, ContentAtom, CounterStyle,
-    Declaration, Dimension, Display, Edges, LetterSpacingSpec, LineHeight, LineHeightSpec,
-    MarginValue, Margins, MaxHeight, MinHeight, Padding,
+    BackgroundImage, BorderColors, BorderRadius, BorderStyles, ComputedStyle, Content, ContentAtom,
+    CounterStyle, Declaration, Dimension, Display, Edges, LetterSpacingSpec, LineHeight,
+    LineHeightSpec, MarginValue, Margins, MaxHeight, MinHeight, Padding,
 };
 use crate::stylesheet::{Origin, ParsedDeclaration, StyleSheet, parse_style_attribute};
 
@@ -762,7 +762,22 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
     hash_dimension(style.left, hasher);
     hash_color(style.color, hasher);
     hash_color(style.background_color, hasher);
-    style.background_image.is_some().hash(hasher);
+    match &style.background_image {
+        None => 0u8.hash(hasher),
+        Some(BackgroundImage::Gradient(_)) => 1u8.hash(hasher),
+        Some(BackgroundImage::Url(url)) => {
+            2u8.hash(hasher);
+            url.hash(hasher);
+        }
+    }
+    std::mem::discriminant(&style.background_size).hash(hasher);
+    if let crate::style::BackgroundSize::Explicit(width, height) = style.background_size {
+        hash_dimension(width, hasher);
+        hash_dimension(height, hasher);
+    }
+    hash_dimension(style.background_position.x, hasher);
+    hash_dimension(style.background_position.y, hasher);
+    std::mem::discriminant(&style.background_repeat).hash(hasher);
     style.font_size.to_bits().hash(hasher);
     std::mem::discriminant(&style.font_weight).hash(hasher);
     std::mem::discriminant(&style.font_style).hash(hasher);

@@ -83,6 +83,68 @@ pub struct LinearGradient {
     pub stops: Vec<GradientStop>,
 }
 
+/// A `background-image` layer: a gradient or a decoded image URL.
+///
+/// The URL is kept exactly as written in the stylesheet; page loading
+/// resolves and fetches it, keyed by that string, like `content: url()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BackgroundImage {
+    /// A `linear-gradient(...)` layer.
+    Gradient(Box<LinearGradient>),
+    /// A `url(...)` layer.
+    Url(String),
+}
+
+/// How a background image is sized within its positioning area.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BackgroundSize {
+    /// The image's natural size (`auto auto`).
+    #[default]
+    Auto,
+    /// Scale to cover the whole area, cropping the overflow.
+    Cover,
+    /// Scale to fit entirely inside the area, leaving empty space.
+    Contain,
+    /// Explicit width and height; `Dimension::Auto` keeps the aspect ratio
+    /// from the other dimension (or the natural size when both are auto).
+    Explicit(Dimension, Dimension),
+}
+
+/// Whether (and how) a background image tiles its positioning area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundRepeat {
+    /// Tile in both directions.
+    #[default]
+    Repeat,
+    /// Paint a single copy at the background position.
+    NoRepeat,
+    /// Tile horizontally only.
+    RepeatX,
+    /// Tile vertically only.
+    RepeatY,
+}
+
+/// The `background-position` of a background layer.
+///
+/// Each axis is a [`Dimension`]: `Percent(p)` aligns at `p`% of the free
+/// space (`0%` is the start, `100%` the end — the form keywords such as
+/// `left`/`center`/`right` resolve to), while pixel lengths (including
+/// `calc()`) are absolute offsets from the start edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundPosition {
+    pub x: Dimension,
+    pub y: Dimension,
+}
+
+impl Default for BackgroundPosition {
+    fn default() -> Self {
+        Self {
+            x: Dimension::Percent(0.0),
+            y: Dimension::Percent(0.0),
+        }
+    }
+}
+
 /// How a box is positioned in the layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
@@ -1021,8 +1083,14 @@ pub struct ComputedStyle {
     pub left: Dimension,
     pub color: Color,
     pub background_color: Color,
-    /// A `linear-gradient()` painted over the background color.
-    pub background_image: Option<Box<LinearGradient>>,
+    /// A background image layer (gradient or URL) painted over the color.
+    pub background_image: Option<BackgroundImage>,
+    /// How the background image is sized; ignored for gradients.
+    pub background_size: BackgroundSize,
+    /// Where the background image is anchored; ignored for gradients.
+    pub background_position: BackgroundPosition,
+    /// Whether the background image tiles; ignored for gradients.
+    pub background_repeat: BackgroundRepeat,
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub font_style: FontStyle,
@@ -1113,6 +1181,9 @@ impl ComputedStyle {
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
             background_image: None,
+            background_size: BackgroundSize::Auto,
+            background_position: BackgroundPosition::default(),
+            background_repeat: BackgroundRepeat::Repeat,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             font_style: FontStyle::Normal,
@@ -1196,6 +1267,9 @@ impl ComputedStyle {
             color: parent.color,
             background_color: Color::TRANSPARENT,
             background_image: None,
+            background_size: BackgroundSize::Auto,
+            background_position: BackgroundPosition::default(),
+            background_repeat: BackgroundRepeat::Repeat,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
@@ -1331,6 +1405,9 @@ impl ComputedStyle {
             Declaration::Color(value) => self.color = *value,
             Declaration::BackgroundColor(value) => self.background_color = *value,
             Declaration::BackgroundImage(value) => self.background_image = value.clone(),
+            Declaration::BackgroundSize(value) => self.background_size = *value,
+            Declaration::BackgroundPosition(value) => self.background_position = *value,
+            Declaration::BackgroundRepeat(value) => self.background_repeat = *value,
             Declaration::FontSize(value) => {
                 self.font_size = value.resolve(parent_font_size, root_font_size);
             }
@@ -1526,7 +1603,10 @@ pub(crate) enum Declaration {
     Left(Dimension),
     Color(Color),
     BackgroundColor(Color),
-    BackgroundImage(Option<Box<LinearGradient>>),
+    BackgroundImage(Option<BackgroundImage>),
+    BackgroundSize(BackgroundSize),
+    BackgroundPosition(BackgroundPosition),
+    BackgroundRepeat(BackgroundRepeat),
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
     FontStyle(FontStyle),

@@ -671,7 +671,8 @@ enum SheetSlot {
 /// Most images fetched for one page, to bound the work done for huge pages.
 const MAX_IMAGES: usize = 300;
 
-/// Fetches images referenced by `content: url()` in the compiled stylesheets.
+/// Fetches images referenced by `url()` in the compiled stylesheets
+/// (`content: url()` and `background-image: url()`).
 ///
 /// URLs are keyed exactly as written in CSS so layout can match them against
 /// the computed style, while network requests use the document's base URL.
@@ -683,10 +684,17 @@ fn load_generated_images(
 ) -> HashMap<String, Arc<ImageData>> {
     let local_allowed = document_url.scheme() == "file";
     let mut requests = Vec::new();
-    let mut keys = Vec::new();
-    for url in program.content_image_urls() {
+    let mut keys: Vec<String> = Vec::new();
+    for url in program
+        .content_image_urls()
+        .into_iter()
+        .chain(program.background_image_urls())
+    {
         if keys.len() >= MAX_IMAGES {
             break;
+        }
+        if keys.iter().any(|key| key == url) {
+            continue;
         }
         if let Ok(resolved) = base_url.join(url.trim())
             && (local_allowed || resolved.scheme() != "file")

@@ -137,6 +137,76 @@ fn renders_linear_gradient_backgrounds() {
 }
 
 #[test]
+fn renders_background_image_with_cover_sizing() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:40px;height:20px;background-image:url(hero.png);\
+             background-size:cover;background-position:center;background-repeat:no-repeat",
+        )],
+    );
+
+    // 20x20 source: left half red, right half blue. Cover scales it ×2 to
+    // 40x40 and centers it, cropping 10px top and bottom.
+    let mut pixels = vec![0u8; 20 * 20 * 4];
+    for y in 0..20 {
+        for x in 0..20 {
+            let index = (y * 20 + x) * 4;
+            let (red, blue) = if x < 10 { (255, 0) } else { (0, 255) };
+            pixels[index] = red;
+            pixels[index + 2] = blue;
+            pixels[index + 3] = 255;
+        }
+    }
+    let image = Arc::new(ImageData {
+        width: 20,
+        height: 20,
+        pixels: Arc::from(pixels),
+    });
+    let generated = HashMap::from([("hero.png".to_owned(), image)]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_viewport_and_generated_images(
+        &document,
+        &styles,
+        40.0,
+        20.0,
+        &HashMap::new(),
+        &generated,
+        Arc::new(TextEngine::bitmap()),
+    );
+    let list = build_display_list(&layout);
+
+    let rects: Vec<_> = list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Image { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rects.len(), 1, "one background tile: {rects:?}");
+    assert_eq!((rects[0].width, rects[0].height), (40.0, 40.0));
+    assert_eq!(rects[0].y, -10.0, "centered cover crop");
+
+    let canvas = render_to_canvas(&list, 40, 20, Color::WHITE);
+    let pixels = canvas.pixels();
+    let pixel = |x: usize, y: usize| {
+        let index = (y * 40 + x) * 4;
+        (pixels[index], pixels[index + 2])
+    };
+    assert_eq!(pixel(1, 10), (255, 0), "left edge is the red half");
+    assert_eq!(pixel(38, 10), (0, 255), "right edge is the blue half");
+}
+
+#[test]
 fn renders_text_pixels() {
     let mut document = Document::new();
     let root = document.root();

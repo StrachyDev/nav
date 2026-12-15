@@ -14,14 +14,14 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 
 use crate::selector::Selector;
 use crate::style::{
-    AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
-    CalcLength, Clear, Color, Content, ContentAtom, CounterChange, CounterStyle, CustomDeclaration,
-    Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
-    FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
-    JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins,
-    MathOp, MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType,
-    Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
-    WhiteSpace, apply_math,
+    AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
+    BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing, CalcLength, Clear, Color,
+    Content, ContentAtom, CounterChange, CounterStyle, CustomDeclaration, Declaration, Dimension,
+    Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight,
+    GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
+    LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
+    MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign,
+    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -890,6 +890,16 @@ fn parse_declaration(
         vec![Declaration::BackgroundColor(parse_color(input)?)]
     } else if name.eq_ignore_ascii_case("background-image") {
         vec![Declaration::BackgroundImage(parse_background_image(input)?)]
+    } else if name.eq_ignore_ascii_case("background-size") {
+        vec![Declaration::BackgroundSize(parse_background_size(input)?)]
+    } else if name.eq_ignore_ascii_case("background-position") {
+        vec![Declaration::BackgroundPosition(parse_background_position(
+            input,
+        )?)]
+    } else if name.eq_ignore_ascii_case("background-repeat") {
+        vec![Declaration::BackgroundRepeat(parse_background_repeat(
+            input,
+        )?)]
     } else if name.eq_ignore_ascii_case("background") {
         parse_background_shorthand(input)?
     } else if name.eq_ignore_ascii_case("font-size") {
@@ -1202,35 +1212,266 @@ fn parse_color_alpha(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
     }
 }
 
-/// Parses `background-image`, limited to `none` and one `linear-gradient()`.
+/// Parses a CSS `url(...)` token (quoted or unquoted) into its address.
+fn parse_css_url(input: &mut Parser<'_>) -> Result<String, ParseError<()>> {
+    match input.next()? {
+        Token::UnquotedUrl(value) => Ok(value.to_string()),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            input.parse_nested_block(|input| match input.next()? {
+                Token::UnquotedUrl(value) | Token::QuotedString(value) => Ok(value.to_string()),
+                _ => Err(ParseError::unexpected_token()),
+            })
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Discards the rest of a value, for the layers after the first one of a
+/// multi-layer background (only the first layer is painted).
+fn drain_rest_of_value(input: &mut Parser<'_>) {
+    while input.next().is_ok() {}
+}
+
+/// Parses `background-image`, limited to `none`, one `linear-gradient()`,
+/// or one `url(...)`.
 fn parse_background_image(
     input: &mut Parser<'_>,
-) -> Result<Option<Box<LinearGradient>>, ParseError<()>> {
+) -> Result<Option<BackgroundImage>, ParseError<()>> {
     if input
         .try_parse(|input| input.expect_ident_matching("none"))
         .is_ok()
     {
+        drain_rest_of_value(input);
         return Ok(None);
     }
-    Ok(Some(Box::new(parse_linear_gradient(input)?)))
+    if let Ok(url) = input.try_parse(parse_css_url) {
+        drain_rest_of_value(input);
+        return Ok(Some(BackgroundImage::Url(url)));
+    }
+    let gradient = parse_linear_gradient(input)?;
+    drain_rest_of_value(input);
+    Ok(Some(BackgroundImage::Gradient(Box::new(gradient))))
 }
 
-/// Parses the `background` shorthand subset: one gradient or one solid color.
+/// Parses `background-size`: `cover`, `contain`, `auto`, or one/two lengths.
+fn parse_background_size(input: &mut Parser<'_>) -> Result<BackgroundSize, ParseError<()>> {
+    if let Ok(keyword) = input
+        .try_parse(|input| Ok::<String, ParseError<()>>(input.expect_ident()?.to_ascii_lowercase()))
+    {
+        match keyword.as_str() {
+            "cover" => return Ok(BackgroundSize::Cover),
+            "contain" => return Ok(BackgroundSize::Contain),
+            _ => {}
+        }
+    }
+    let width = parse_dimension(input)?;
+    let height = input.try_parse(parse_dimension).unwrap_or(Dimension::Auto);
+    if width == Dimension::Auto && height == Dimension::Auto {
+        Ok(BackgroundSize::Auto)
+    } else {
+        Ok(BackgroundSize::Explicit(width, height))
+    }
+}
+
+/// Parses one `background-repeat` keyword such as `no-repeat`.
+fn parse_repeat_keyword(input: &mut Parser<'_>) -> Result<BackgroundRepeat, ParseError<()>> {
+    let keyword = input.expect_ident()?.to_ascii_lowercase();
+    match keyword.as_str() {
+        "repeat" | "space" | "round" => Ok(BackgroundRepeat::Repeat),
+        "no-repeat" => Ok(BackgroundRepeat::NoRepeat),
+        "repeat-x" => Ok(BackgroundRepeat::RepeatX),
+        "repeat-y" => Ok(BackgroundRepeat::RepeatY),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses `background-repeat`, including the two-keyword form (`repeat
+/// no-repeat` tiles horizontally only).
+fn parse_background_repeat(input: &mut Parser<'_>) -> Result<BackgroundRepeat, ParseError<()>> {
+    let first = parse_repeat_keyword(input)?;
+    if !matches!(first, BackgroundRepeat::Repeat | BackgroundRepeat::NoRepeat) {
+        return Ok(first);
+    }
+    let Ok(second) = input.try_parse(parse_repeat_keyword) else {
+        return Ok(first);
+    };
+    Ok(match (first, second) {
+        (BackgroundRepeat::Repeat, BackgroundRepeat::NoRepeat) => BackgroundRepeat::RepeatX,
+        (BackgroundRepeat::NoRepeat, BackgroundRepeat::Repeat) => BackgroundRepeat::RepeatY,
+        (BackgroundRepeat::NoRepeat, BackgroundRepeat::NoRepeat) => BackgroundRepeat::NoRepeat,
+        _ => BackgroundRepeat::Repeat,
+    })
+}
+
+/// Which axis a parsed `background-position` component belongs to.
+#[derive(Clone, Copy)]
+enum PositionAxis {
+    XOnly,
+    YOnly,
+    Any,
+}
+
+/// Parses one `background-position` component: an edge/center keyword or a
+/// length/percentage. Keywords resolve to percentages of the free space.
+fn parse_position_component(
+    input: &mut Parser<'_>,
+) -> Result<(PositionAxis, Dimension), ParseError<()>> {
+    if let Ok(keyword) = input
+        .try_parse(|input| Ok::<String, ParseError<()>>(input.expect_ident()?.to_ascii_lowercase()))
+    {
+        return match keyword.as_str() {
+            "left" => Ok((PositionAxis::XOnly, Dimension::Percent(0.0))),
+            "right" => Ok((PositionAxis::XOnly, Dimension::Percent(100.0))),
+            "top" => Ok((PositionAxis::YOnly, Dimension::Percent(0.0))),
+            "bottom" => Ok((PositionAxis::YOnly, Dimension::Percent(100.0))),
+            "center" => Ok((PositionAxis::Any, Dimension::Percent(50.0))),
+            _ => Err(ParseError::unexpected_token()),
+        };
+    }
+    let dimension = parse_dimension(input)?;
+    if dimension == Dimension::Auto {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok((PositionAxis::Any, dimension))
+}
+
+/// Assigns one or two position components to the x and y axes. An axis with
+/// no component defaults to `center`, as in CSS.
+fn position_from_components(components: &[(PositionAxis, Dimension)]) -> BackgroundPosition {
+    let center = Dimension::Percent(50.0);
+    let mut x = None;
+    let mut y = None;
+    for &(axis, value) in components {
+        match axis {
+            PositionAxis::XOnly => x = Some(value),
+            PositionAxis::YOnly => y = Some(value),
+            PositionAxis::Any => {}
+        }
+    }
+    for &(axis, value) in components {
+        if matches!(axis, PositionAxis::Any) {
+            if x.is_none() {
+                x = Some(value);
+            } else if y.is_none() {
+                y = Some(value);
+            }
+        }
+    }
+    BackgroundPosition {
+        x: x.unwrap_or(center),
+        y: y.unwrap_or(center),
+    }
+}
+
+/// Parses `background-position` (one or two components).
+fn parse_background_position(input: &mut Parser<'_>) -> Result<BackgroundPosition, ParseError<()>> {
+    let mut components = Vec::new();
+    while components.len() < 2
+        && let Ok(component) = input.try_parse(parse_position_component)
+    {
+        components.push(component);
+    }
+    if components.is_empty() {
+        return Err(ParseError::unexpected_token());
+    }
+    drain_rest_of_value(input);
+    Ok(position_from_components(&components))
+}
+
+/// Parses the `background` shorthand subset: an optional color, one image
+/// (`url()` or `linear-gradient()`), an optional position with an optional
+/// `/size`, and an optional repeat keyword, in any order. Only the first
+/// layer of a comma-separated list is kept.
 fn parse_background_shorthand(input: &mut Parser<'_>) -> Result<Vec<Declaration>, ParseError<()>> {
-    let gradient: Result<LinearGradient, ParseError<()>> = input.try_parse(|input| {
-        let gradient = parse_linear_gradient(input)?;
-        input.expect_exhausted()?;
-        Ok(gradient)
-    });
-    if let Ok(gradient) = gradient {
-        return Ok(vec![
-            Declaration::BackgroundColor(Color::TRANSPARENT),
-            Declaration::BackgroundImage(Some(Box::new(gradient))),
-        ]);
+    let mut color = Color::TRANSPARENT;
+    let mut image: Option<BackgroundImage> = None;
+    let mut size = BackgroundSize::Auto;
+    let mut repeat = BackgroundRepeat::Repeat;
+    let mut components: Vec<(PositionAxis, Dimension)> = Vec::new();
+    let mut saw_anything = false;
+
+    while !input.is_exhausted() {
+        if input.try_parse(|input| input.expect_comma()).is_ok() {
+            break;
+        }
+        if input
+            .try_parse(|input| match input.next()? {
+                Token::Delim('/') => Ok::<(), ParseError<()>>(()),
+                _ => Err(ParseError::unexpected_token()),
+            })
+            .is_ok()
+        {
+            size = parse_background_size(input)?;
+            saw_anything = true;
+            continue;
+        }
+        if let Ok(url) = input.try_parse(parse_css_url) {
+            image = Some(BackgroundImage::Url(url));
+            saw_anything = true;
+            continue;
+        }
+        if let Ok(gradient) = input.try_parse(parse_linear_gradient) {
+            image = Some(BackgroundImage::Gradient(Box::new(gradient)));
+            saw_anything = true;
+            continue;
+        }
+        if input
+            .try_parse(|input| input.expect_ident_matching("none"))
+            .is_ok()
+        {
+            image = None;
+            saw_anything = true;
+            continue;
+        }
+        if let Ok(repeat_keyword) = input.try_parse(parse_repeat_keyword) {
+            repeat = repeat_keyword;
+            saw_anything = true;
+            continue;
+        }
+        // Box origin/clip and attachment keywords do not change painting.
+        if input
+            .try_parse(|input| {
+                let keyword = input.expect_ident()?.to_ascii_lowercase();
+                match keyword.as_str() {
+                    "border-box" | "padding-box" | "content-box" | "scroll" | "fixed" | "local" => {
+                        Ok::<(), ParseError<()>>(())
+                    }
+                    _ => Err(ParseError::unexpected_token()),
+                }
+            })
+            .is_ok()
+        {
+            saw_anything = true;
+            continue;
+        }
+        if let Ok(parsed) = input.try_parse(parse_color) {
+            color = parsed;
+            saw_anything = true;
+            continue;
+        }
+        if components.len() < 2
+            && let Ok(component) = input.try_parse(parse_position_component)
+        {
+            components.push(component);
+            saw_anything = true;
+            continue;
+        }
+        break;
+    }
+    drain_rest_of_value(input);
+    if !saw_anything {
+        return Err(ParseError::unexpected_token());
     }
     Ok(vec![
-        Declaration::BackgroundImage(None),
-        Declaration::BackgroundColor(parse_color(input)?),
+        Declaration::BackgroundColor(color),
+        Declaration::BackgroundImage(image),
+        Declaration::BackgroundSize(size),
+        Declaration::BackgroundPosition(if components.is_empty() {
+            BackgroundPosition::default()
+        } else {
+            position_from_components(&components)
+        }),
+        Declaration::BackgroundRepeat(repeat),
     ])
 }
 

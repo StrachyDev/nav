@@ -4696,3 +4696,49 @@ fn generated_image_content_creates_a_replaced_box() {
     assert_eq!(generated_box.content().width, 40.0);
     assert_eq!(generated_box.content().height, 20.0);
 }
+
+#[test]
+fn background_image_url_resolves_onto_the_element_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let styled = element(&mut document, body, "div", &[("id", "styled")]);
+    let missing = element(&mut document, body, "div", &[("id", "missing")]);
+    let image = Arc::new(ImageData {
+        width: 40,
+        height: 20,
+        pixels: Arc::from(vec![255u8; 40 * 20 * 4]),
+    });
+    let generated = HashMap::from([("hero.png".to_owned(), image.clone())]);
+    let sheets = [StyleSheet::parse(
+        "#styled { width: 40px; height: 20px; background-image: url(hero.png); } \
+         #missing { width: 10px; height: 10px; background-image: url(absent.png); }",
+    )];
+    let styles = StyleTree::compute(&document, &sheets);
+    let layout = LayoutTree::build_with_viewport_and_generated_images(
+        &document,
+        &styles,
+        400.0,
+        600.0,
+        &HashMap::new(),
+        &generated,
+        Arc::new(TextEngine::bitmap()),
+    );
+
+    let styled_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(styled))
+        .expect("styled box");
+    assert_eq!(styled_box.background_image_data(), Some(image.as_ref()));
+    assert_eq!(styled_box.content().width, 40.0);
+    assert_eq!(styled_box.content().height, 20.0);
+
+    let missing_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(missing))
+        .expect("missing box");
+    assert_eq!(missing_box.background_image_data(), None);
+}

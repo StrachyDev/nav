@@ -618,10 +618,10 @@ fn parses_linear_gradient_backgrounds() {
 
     let tree = StyleTree::compute(&document, &sheets);
 
-    let gradient = style(&tree, right)
-        .background_image
-        .as_deref()
-        .expect("right gradient");
+    let gradient = match &style(&tree, right).background_image {
+        Some(nav_css::BackgroundImage::Gradient(gradient)) => gradient.as_ref(),
+        other => panic!("right gradient: {other:?}"),
+    };
     assert_eq!(gradient.direction, GradientDirection::Angle(90.0));
     assert_eq!(gradient.stops.len(), 2);
     assert_eq!(gradient.stops[0].color, Color::RED);
@@ -629,10 +629,10 @@ fn parses_linear_gradient_backgrounds() {
     assert_eq!(gradient.stops[1].color, Color::BLUE);
     assert_eq!(gradient.stops[1].position, 1.0);
 
-    let gradient = style(&tree, corner)
-        .background_image
-        .as_deref()
-        .expect("corner gradient");
+    let gradient = match &style(&tree, corner).background_image {
+        Some(nav_css::BackgroundImage::Gradient(gradient)) => gradient.as_ref(),
+        other => panic!("corner gradient: {other:?}"),
+    };
     assert_eq!(
         gradient.direction,
         GradientDirection::Corner {
@@ -643,25 +643,95 @@ fn parses_linear_gradient_backgrounds() {
     assert_eq!(gradient.stops[0].position, 0.1);
     assert_eq!(gradient.stops[1].position, 0.9);
 
-    let gradient = style(&tree, stops)
-        .background_image
-        .as_deref()
-        .expect("stops gradient");
+    let gradient = match &style(&tree, stops).background_image {
+        Some(nav_css::BackgroundImage::Gradient(gradient)) => gradient.as_ref(),
+        other => panic!("stops gradient: {other:?}"),
+    };
     assert_eq!(gradient.direction, GradientDirection::Angle(45.0));
     assert_eq!(gradient.stops.len(), 3);
     assert_eq!(gradient.stops[1].color, Color::GREEN);
     assert_eq!(gradient.stops[1].position, 0.25);
 
-    let gradient = style(&tree, angle)
-        .background_image
-        .as_deref()
-        .expect("turn gradient");
+    let gradient = match &style(&tree, angle).background_image {
+        Some(nav_css::BackgroundImage::Gradient(gradient)) => gradient.as_ref(),
+        other => panic!("angle gradient: {other:?}"),
+    };
     assert_eq!(gradient.direction, GradientDirection::Angle(90.0));
 
     assert!(style(&tree, shorthand).background_image.is_some());
     assert!(style(&tree, cleared).background_image.is_none());
     // A gradient with a single stop is invalid.
     assert!(style(&tree, invalid).background_image.is_none());
+}
+
+#[test]
+fn parses_background_images_and_layers() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let quoted = element(&mut document, body, "div", &[("id", "quoted")]);
+    let shorthand = element(&mut document, body, "div", &[("id", "shorthand")]);
+    let longhands = element(&mut document, body, "div", &[("id", "longhands")]);
+    let single = element(&mut document, body, "div", &[("id", "single")]);
+
+    let sheets = [StyleSheet::parse(
+        "#quoted { background-image: url(\"hero.png\"); } \
+         #shorthand { background: url(hero.png) center/cover no-repeat #123456; } \
+         #longhands { background-size: 10px auto; background-position: right bottom; \
+                      background-repeat: repeat-x; } \
+         #single { background-position: top; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(
+        style(&tree, quoted).background_image,
+        Some(nav_css::BackgroundImage::Url("hero.png".to_owned()))
+    );
+
+    let shorthand = style(&tree, shorthand);
+    assert_eq!(
+        shorthand.background_image,
+        Some(nav_css::BackgroundImage::Url("hero.png".to_owned()))
+    );
+    assert_eq!(shorthand.background_size, nav_css::BackgroundSize::Cover);
+    assert_eq!(
+        shorthand.background_position,
+        nav_css::BackgroundPosition {
+            x: Dimension::Percent(50.0),
+            y: Dimension::Percent(50.0),
+        }
+    );
+    assert_eq!(
+        shorthand.background_repeat,
+        nav_css::BackgroundRepeat::NoRepeat
+    );
+    assert_eq!(shorthand.background_color, Color::rgb(0x12, 0x34, 0x56));
+
+    let longhands = style(&tree, longhands);
+    assert_eq!(
+        longhands.background_size,
+        nav_css::BackgroundSize::Explicit(Dimension::Px(10.0), Dimension::Auto)
+    );
+    assert_eq!(
+        longhands.background_position,
+        nav_css::BackgroundPosition {
+            x: Dimension::Percent(100.0),
+            y: Dimension::Percent(100.0),
+        }
+    );
+    assert_eq!(
+        longhands.background_repeat,
+        nav_css::BackgroundRepeat::RepeatX
+    );
+
+    // A single vertical keyword centers the other axis.
+    assert_eq!(
+        style(&tree, single).background_position,
+        nav_css::BackgroundPosition {
+            x: Dimension::Percent(50.0),
+            y: Dimension::Percent(0.0),
+        }
+    );
 }
 
 #[test]

@@ -397,7 +397,7 @@ fn paint_background(
             clip,
         });
     }
-    if let Some(gradient) = layout_box.background_image() {
+    if let Some(gradient) = layout_box.background_gradient() {
         let mut gradient = gradient.clone();
         if opacity < 1.0 {
             for stop in &mut gradient.stops {
@@ -410,6 +410,168 @@ fn paint_background(
             radius: layout_box.border_radius(),
             clip,
         });
+    }
+    paint_background_image(layout_box, list, rect, clip, x_offset, opacity);
+}
+
+/// Returns a copy of `image` with its alpha scaled by `opacity`.
+fn faded_image(image: &nav_layout::ImageData, opacity: f32) -> nav_layout::ImageData {
+    if opacity >= 1.0 {
+        return image.clone();
+    }
+    let mut image = image.clone();
+    let mut pixels = image.pixels.to_vec();
+    for chunk in pixels.as_chunks_mut::<4>().0 {
+        chunk[3] = ((chunk[3] as f32) * opacity).round().clamp(0.0, 255.0) as u8;
+    }
+    image.pixels = Arc::from(pixels);
+    image
+}
+
+/// The painted size of one background tile for `background-size`.
+fn background_tile_size(
+    layout_box: &LayoutBox,
+    image: &nav_layout::ImageData,
+    area: Rect,
+) -> (f32, f32) {
+    let natural_width = image.width as f32;
+    let natural_height = image.height as f32;
+    match layout_box.style().background_size {
+        nav_css::BackgroundSize::Auto => (natural_width, natural_height),
+        nav_css::BackgroundSize::Cover => {
+            let scale = (area.width / natural_width).max(area.height / natural_height);
+            (natural_width * scale, natural_height * scale)
+        }
+        nav_css::BackgroundSize::Contain => {
+            let scale = (area.width / natural_width).min(area.height / natural_height);
+            (natural_width * scale, natural_height * scale)
+        }
+        nav_css::BackgroundSize::Explicit(width, height) => {
+            match (width.resolve(area.width), height.resolve(area.height)) {
+                (Some(width), Some(height)) => (width, height),
+                (Some(width), None) => (width, width * natural_height / natural_width),
+                (None, Some(height)) => (height * natural_width / natural_height, height),
+                (None, None) => (natural_width, natural_height),
+            }
+        }
+    }
+}
+
+/// Tile origins along one axis, starting from the positioned origin and
+/// stepping back/forward until the whole area is covered when tiling.
+fn background_axis_starts(
+    start: f32,
+    length: f32,
+    tile: f32,
+    offset: f32,
+    tiles: bool,
+) -> Vec<f32> {
+    if tile <= 0.0 {
+        return Vec::new();
+    }
+    if !tiles {
+        return vec![start + offset];
+    }
+    let mut origin = start + offset;
+    while origin > start {
+        origin -= tile;
+    }
+    while origin + tile <= start {
+        origin += tile;
+    }
+    let mut starts = Vec::new();
+    while origin < start + length && starts.len() < 256 {
+        starts.push(origin);
+        origin += tile;
+    }
+    starts
+}
+
+/// Paints a `background-image: url(...)` layer: sized and positioned inside
+/// the padding box, tiled per `background-repeat`, and clipped to the
+/// border box (the rasterizer applies the border radius for a single tile).
+#[allow(clippy::too_many_arguments)]
+fn paint_background_image(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    border_rect: Rect,
+    clip: Option<Rect>,
+    x_offset: f32,
+    opacity: f32,
+) {
+    let Some(image) = layout_box.background_image_data() else {
+        return;
+    };
+    if image.width == 0 || image.height == 0 {
+        return;
+    }
+    let mut area = translate_x(layout_box.padding_box(), x_offset);
+    if area.width <= 0.0 || area.height <= 0.0 {
+        area = border_rect;
+    }
+    let (tile_width, tile_height) = background_tile_size(layout_box, image, area);
+    if tile_width <= 0.0 || tile_height <= 0.0 {
+        return;
+    }
+    let style = layout_box.style();
+    let offset_x = style
+        .background_position
+        .x
+        .resolve(area.width - tile_width)
+        .unwrap_or(0.0);
+    let offset_y = style
+        .background_position
+        .y
+        .resolve(area.height - tile_height)
+        .unwrap_or(0.0);
+    let repeat = style.background_repeat;
+    let xs = background_axis_starts(
+        area.x,
+        area.width,
+        tile_width,
+        offset_x,
+        matches!(
+            repeat,
+            nav_css::BackgroundRepeat::Repeat | nav_css::BackgroundRepeat::RepeatX
+        ),
+    );
+    let ys = background_axis_starts(
+        area.y,
+        area.height,
+        tile_height,
+        offset_y,
+        matches!(
+            repeat,
+            nav_css::BackgroundRepeat::Repeat | nav_css::BackgroundRepeat::RepeatY
+        ),
+    );
+    let merged_clip = intersect_clip(clip, border_rect);
+    let single_tile = xs.len() == 1 && ys.len() == 1;
+    let radius = if single_tile {
+        layout_box.border_radius()
+    } else {
+        nav_css::BorderRadius::default()
+    };
+    let image = faded_image(image, opacity);
+    let mut painted = 0usize;
+    for &y in &ys {
+        for &x in &xs {
+            if painted >= 4096 {
+                return;
+            }
+            painted += 1;
+            list.push(DisplayItem::Image {
+                rect: Rect {
+                    x,
+                    y,
+                    width: tile_width,
+                    height: tile_height,
+                },
+                image: image.clone(),
+                radius,
+                clip: merged_clip,
+            });
+        }
     }
 }
 
@@ -577,27 +739,12 @@ fn paint_image(
     if rect.width <= 0.0 || rect.height <= 0.0 || image.width == 0 || image.height == 0 {
         return;
     }
-    if opacity < 1.0 {
-        let mut image = image.clone();
-        let mut pixels = image.pixels.to_vec();
-        for chunk in pixels.as_chunks_mut::<4>().0 {
-            chunk[3] = ((chunk[3] as f32) * opacity).round().clamp(0.0, 255.0) as u8;
-        }
-        image.pixels = std::sync::Arc::from(pixels);
-        list.push(DisplayItem::Image {
-            rect,
-            image,
-            radius: layout_box.border_radius(),
-            clip,
-        });
-    } else {
-        list.push(DisplayItem::Image {
-            rect,
-            image: image.clone(),
-            radius: layout_box.border_radius(),
-            clip,
-        });
-    }
+    list.push(DisplayItem::Image {
+        rect,
+        image: faded_image(image, opacity),
+        radius: layout_box.border_radius(),
+        clip,
+    });
 }
 
 fn paint_text(
