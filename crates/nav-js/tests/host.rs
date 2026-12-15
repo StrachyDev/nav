@@ -66,6 +66,7 @@ impl Host for Counters {
                     ("notify", 1),
                     ("frozen", 0),
                     ("later", 1),
+                    ("afterwards", 1),
                     ("promised", 1),
                     ("count", 1),
                 ],
@@ -161,6 +162,18 @@ impl Host for Counters {
                 if let HostValue::Script(callback) = arg(0) {
                     cx.keep(callback);
                     cx.queue_task(move |cx| {
+                        let result = cx.call(callback, HostValue::Undefined, Vec::new());
+                        cx.release(callback);
+                        result.map(|_| ())
+                    });
+                }
+                Ok(HostValue::Undefined)
+            }
+            // Calls `callback` in a task queued once the current one ends.
+            ("afterwards", Access::Call) => {
+                if let HostValue::Script(callback) = arg(0) {
+                    cx.keep(callback);
+                    cx.queue_task_later(move |cx| {
                         let result = cx.call(callback, HostValue::Undefined, Vec::new());
                         cx.release(callback);
                         result.map(|_| ())
@@ -277,8 +290,8 @@ fn members_call_the_host() {
             "=> [true, \"object\", \"function\"]",
             "=> [\"increment\", 0, 1]",
             "=> \"function increment() { [native code] }\"",
-            "=> \"increment,add,fail,notify,frozen,later,promised,count,value,label,kept\"",
-            "=> \"increment,add,fail,notify,frozen,later,promised,count,value,label,kept,addEventListener,dispatchEvent\"",
+            "=> \"increment,add,fail,notify,frozen,later,afterwards,promised,count,value,label,kept\"",
+            "=> \"increment,add,fail,notify,frozen,later,afterwards,promised,count,value,label,kept,addEventListener,dispatchEvent\"",
             "=> true",
             "=> undefined",
         ]
@@ -432,16 +445,16 @@ fn tasks_of_the_host_take_their_turn_among_timers() {
         let mut realm = realm(reference);
         realm
             .run_script(
-                "var log = []; setTimeout(() => log.push('t1'), 0); counter.later(() => { log.push('task'); Promise.resolve().then(() => log.push('micro')); setTimeout(() => log.push('in task'), 0); }); setTimeout(() => log.push('t2'), 0); setTimeout(() => log.push('t5'), 5); counter.later(() => log.push('task 2'));",
+                "var log = []; counter.afterwards(() => log.push('afterwards')); setTimeout(() => log.push('t1'), 0); counter.later(() => { log.push('task'); Promise.resolve().then(() => log.push('micro')); setTimeout(() => log.push('in task'), 0); counter.afterwards(() => log.push('after task')); }); setTimeout(() => log.push('t2'), 0); setTimeout(() => log.push('t5'), 5); counter.later(() => log.push('task 2'));",
             )
             .0
             .expect("queues");
         let tasks = realm.advance(10.0);
-        assert_eq!(tasks.len(), 6, "reference: {reference}");
+        assert_eq!(tasks.len(), 8, "reference: {reference}");
         let (result, _) = realm.run_script("log.join()");
         assert_eq!(
             result.expect("reads").to_string(),
-            "\"t1,task,micro,t2,task 2,in task,t5\"",
+            "\"t1,task,micro,t2,task 2,afterwards,in task,after task,t5\"",
             "reference: {reference}"
         );
         realm.close().expect("the realm closes");

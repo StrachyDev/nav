@@ -1799,3 +1799,87 @@ fn intersection_observers_do_not_pile_up() {
         assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
     }
 }
+
+/// `Blob` of strings and blobs, its options, `size`, `type`, `slice` and
+/// `text()`; `tests/data/gen-blob.js` generates the table, under Windows,
+/// whose line ending `endings: 'native'` gives.
+#[test]
+#[cfg_attr(not(windows), ignore = "`endings: 'native'` is refused off Windows")]
+fn blobs_are_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/blob.tsv"), 12);
+}
+
+/// The promise of `text()` settles in a task queued once the current task
+/// ends: after the tasks it queued, timers of no delay included (Chromium
+/// reads a blob in another process, which answers after them), whether
+/// the current task is a script or a timer; a timer with a delay comes
+/// after, the read taking no time on Nav's clock.
+#[test]
+fn blob_texts_settle_once_the_task_ends() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        let (result, _) = page.run_script(
+            "var log = []; setTimeout(() => log.push('t0 before'), 0); new Blob(['a']).text().then((t) => log.push('text ' + t)); setTimeout(() => { log.push('t0 after'); new Blob(['b']).text().then((t) => log.push('text ' + t)); setTimeout(() => log.push('t0 nested'), 0); }, 0); setTimeout(() => log.push('t1'), 1); Promise.resolve().then(() => log.push('micro'));",
+        );
+        result.expect("runs");
+        page.advance(10.0);
+        let (result, _) = page.run_script("log.join(' | ')");
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "\"micro | t0 before | t0 after | text a | t0 nested | text b | t1\"",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+    }
+}
+
+/// Parts that are buffers or typed arrays need them in nav-js, which has
+/// none; the members that give bytes or streams are refused.
+#[test]
+fn what_blobs_cannot_do_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let bare: Setup = |_| {};
+    expect_refusals(
+        html,
+        &[
+            (bare, "new Blob([new Uint8Array([1, 2])])"),
+            (bare, "new Blob([new ArrayBuffer(2)])"),
+            (bare, "new Blob(['x']).arrayBuffer()"),
+            (bare, "new Blob(['x']).bytes()"),
+            (bare, "new Blob(['x']).stream()"),
+            (bare, "new Blob(['x']).textStream()"),
+            (bare, "new Blob(['x'], {endings: Symbol('s')})"),
+            (bare, "new Blob(['x']).slice(Symbol('s'))"),
+            (bare, "new Blob(['x']).slice(0, 1, Symbol('s'))"),
+        ],
+    );
+}
+
+/// Blobs go when the scripts let go of them, and their pending texts with
+/// the page.
+#[test]
+fn blobs_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let limits = Limits {
+        max_objects: 9_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "let n = 0; let b = new Blob(['start']); for (let i = 0; i < 3000; i++) { b = new Blob([b.slice(1), 'x']); b.self = b; n += b.size; } b.text().then((t) => { b.t = t; }); n",
+        );
+        assert_eq!(
+            result.expect("makes blobs").to_string(),
+            "15000",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}

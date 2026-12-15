@@ -4098,6 +4098,90 @@ erreurs, un observateur et ses méthodes, les receveurs, les écritures en
 mode strict) ; 36 refus ; 3 000 observateurs libérés ; les marges
 refusées et acceptées par l'analyseur, dans les deux interprètes.
 
+### M6an — `Blob` de texte (étape 6, reprise pour YouTube)
+
+Un script de YouTube s'arrêtait sur le global `Blob` (il fait `new
+Blob([new Uint8Array(bytes)])`). Relevé dans Chromium 156 sous Windows, sur
+une page vide servie en HTTP, chaque cas dans un cadre `srcdoc`.
+
+**Ce que fait Chromium.**
+
+- `Blob`, sans parent, de longueur 0, se construit ; son prototype a `size`
+  et `type` (accesseurs `get` seul), `slice`, `text`, `arrayBuffer`,
+  `bytes`, `stream` et `textStream`, méthodes de longueur 0. Un blob n'a
+  pas de propriété propre ; chaque `new Blob` en fait un autre.
+- Les parties sont une `sequence` : `undefined` n'en donne aucune ; `null`,
+  un nombre, une chaîne, un booléen ou un symbole lèvent `Failed to
+  construct 'Blob': The provided value cannot be converted to a sequence.`,
+  un objet sans itérateur (un pseudo-tableau compris) `The object must have
+  a callable @@iterator property.` Chaque partie est un blob (ses octets),
+  un tampon ou une vue typée, ou sinon une chaîne (`ToString` : `1`,
+  `null`, `undefined`, `true`, `[object Object]`, `1,2`, `0` pour `-0`,
+  `1e+21`, `[object HTMLParagraphElement]`…, un symbole levant `Cannot
+  convert a Symbol value to a string`), écrite en UTF-8.
+- Les options se lisent après les parties, dans l'ordre `endings` puis
+  `type` : `endings` vaut `"transparent"` ou `"native"`, toute autre valeur
+  (`'bad'`, `'NATIVE'`, `null`) levant `Failed to read the 'endings'
+  property from 'BlobPropertyBag': The provided value 'bad' is not a valid
+  enum value of type EndingType.` ; `type` passe par `ToString`, puis
+  devient vide s'il contient un caractère hors de U+0020 à U+007E (`é`,
+  une tabulation, U+007F), et sinon passe en minuscules ASCII. Des options
+  qui ne sont pas un objet lèvent `The provided value is not of type
+  'BlobPropertyBag'.` Avec `"native"`, sous Windows, `\r\n`, `\r` et `\n`
+  des parties chaînes deviennent `\r\n` ; les parties blobs gardent leurs
+  octets.
+- `size` est le nombre d'octets, `type` le type gardé.
+- `slice(start, end, contentType)` : `start` et `end` sont des `[Clamp]
+  long long` (arrondis au plus proche, les moitiés vers le pair : `1.5` et
+  `2.5` donnent 2 ; `NaN` donne 0), comptés depuis la fin quand ils sont
+  négatifs, bornés à la taille ; le blob fait a pour type `contentType`
+  traité comme `type`, et **le type vide** sans lui (pas celui du blob
+  tranché).
+- `text()` rend une promesse (ce qu'elle lèverait devient un rejet,
+  `Illegal invocation` compris, nommant `text` et `Blob`) du texte décodé
+  en UTF-8 : une marque d'ordre d'octets en tête ôtée (une seule), chaque
+  suite invalide maximale remplacée par U+FFFD (une tranche qui coupe un
+  caractère en donne).
+- La promesse se règle après le script et ses microtâches ; Chromium lit
+  le blob dans un autre processus, si bien qu'elle vient après les tâches
+  déjà en file et celles que la tâche courante pose sans délai
+  (`setTimeout(f, 0)`, `postMessage`), et, pour un blob d'un mégaoctet,
+  après une minuterie d'une milliseconde : l'instant dépend du temps réel
+  que prend la lecture.
+
+**Ce que Nav fournit.** `Blob` de chaînes et de blobs, ses options, `size`,
+`type`, `slice` et `text()`, avec ces conversions et ces messages ; les
+blobs sont des objets transitoires de l'hôte, les tranches partagent les
+octets du blob tranché. Le décodage est celui du standard Encoding (celui
+de `String::from_utf8_lossy`, par sous-parties maximales). La promesse de
+`text()` est réglée par une tâche que `nav-js` met en file **quand la
+tâche courante se termine** (`HostContext::queue_task_later`, nouveau) :
+après les tâches que le script ou la tâche ont posées, à l'instant de la
+fin de la tâche, la lecture ne prenant aucun temps sur l'horloge virtuelle
+de Nav (M6r). C'est l'ordre que Chromium donne pour un petit blob ; pour
+un gros, une minuterie de quelques millisecondes peut passer avant chez
+lui et non chez Nav, l'ordre de Chromium dépendant alors du temps réel.
+
+**Refusé.** Les parties qui sont des tampons ou des vues typées :
+`ArrayBuffer`, `Uint8Array` et leurs sœurs sont des globaux refusés de
+`nav-js`, si bien qu'aucune ne peut arriver (`new Blob([new
+Uint8Array(…)])` s'arrête sur `Uint8Array`) ; `arrayBuffer()` et `bytes()`
+(des tampons) ; `stream()` et `textStream()` (des flux) ; un symbole en
+`endings`, en position ou en type de `slice` (messages non relevés) ;
+`endings: 'native'` hors de Windows (la fin de ligne de Chromium n'y est
+pas relevée).
+
+Vérification : 12 cas calculés par Chromium dans `tests/data/blob.tsv`
+(`tests/data/gen-blob.js` : l'interface et la liste triée des noms propres
+de son prototype, les descripteurs, 20 listes de parties, les textes
+qu'elles donnent, 23 options, les fins de ligne, l'ordre de lecture et ses
+erreurs, 24 tranches et 12 textes de tranches, la promesse après le script
+et ses microtâches, les receveurs et les rejets, les écritures en mode
+strict) ; l'ordre de la promesse parmi les minuteries, dans un script et
+dans une minuterie ; 9 refus ; 3 000 blobs libérés ; les conversions, sous
+Windows, dans les deux interprètes. `nav-js` : une tâche mise en file pour
+la fin de la tâche courante passe après les tâches que celle-ci pose.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -4174,6 +4258,7 @@ refusées et acceptées par l'analyseur, dans les deux interprètes.
 | 2026-12-15 | — | M6ak | `CustomEvent` : constructeur, `detail`, `initCustomEvent`, `createEvent('CustomEvent')`, distribution ; `detail` tenu par l'enveloppe (`HostContext::hold`, `held`, `receiver` de `nav-js`) | 11 cas identiques à Chromium, 3 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `CustomEvent` (celui-ci s'arrête désormais sur le global `DocumentFragment`) |
 | 2026-12-15 | — | M6al | `navigator.userAgentData` dans un contexte sûr : `NavigatorUAData`, `brands` (tableau gelé), `mobile`, `platform` sous Windows, `toJSON`, `getHighEntropyValues` (`uaFullVersion`, `fullVersionList`, `bitness`, `wow64`, `model`) résolu par une tâche ; `isSecureContext` ; URL du document donnée à la page (`Response::url`), `userAgentData` retiré hors contexte sûr ; marque de l'embarqueur (`Brand`, `BRAND` et `VERSION` de `nav-net`) ; `nav-js` : objets, tableaux, promesses, itération, tâches de l'hôte, méthodes qui rendent une promesse, tableaux gelés dont toute modification est refusée ; `platformVersion`, `formFactors`, `architecture` refusés | 12 cas identiques à Chromium, 21 refus ; YouTube : 10 scripts en échec (11 avant), plus aucun sur `userAgentData` |
 | 2026-12-15 | — | M6am | `IntersectionObserver` et `IntersectionObserverEntry` : interfaces, constructeur et ses contrôles, marges (sous-ensemble lu par Nav), seuils en simple précision, `thresholds` gelé, `root`, `delay`, `trackVisibility`, `unobserve`, `disconnect`, `takeRecords` ; `observe` d'un élément refusé (mise en page) | 12 cas identiques à Chromium, 36 refus ; YouTube : 9 scripts en échec (10 avant), plus aucun sur `IntersectionObserverEntry` |
+| 2026-12-15 | — | M6an | `Blob` de chaînes et de blobs : constructeur, `endings`, `type`, `size`, `slice` (`[Clamp]`), `text()` (UTF-8, réglé à la fin de la tâche courante, `HostContext::queue_task_later` de `nav-js`) ; tampons et vues typées, `arrayBuffer`, `bytes`, `stream`, `textStream` refusés | 12 cas identiques à Chromium, 9 refus ; YouTube : toujours 9 scripts en échec, plus aucun sur `Blob` (celui-ci s'arrête désormais sur le global `ArrayBuffer`) |
 
 ## 8. Questions ouvertes
 

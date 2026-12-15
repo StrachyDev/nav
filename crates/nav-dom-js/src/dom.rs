@@ -19,6 +19,7 @@ use nav_js::{
 
 use crate::interfaces::{Chromium, HTML_PLAIN, HTML_TAGS, INTERFACES, SVG_TAGS};
 
+mod blob;
 mod observer;
 mod trusted;
 mod ua_data;
@@ -54,9 +55,10 @@ const TRUSTED_SCRIPT_URL: u32 = 25;
 const CUSTOM_EVENT: u32 = 26;
 const NAVIGATOR_UA_DATA: u32 = 27;
 const INTERSECTION_OBSERVER: u32 = 28;
+const BLOB: u32 = 30;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 30;
+const FIRST_GENERATED: u32 = 31;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -90,6 +92,7 @@ thread_local! {
             "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
             "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
             "CustomEvent", "NavigatorUAData", "IntersectionObserver", "IntersectionObserverEntry",
+            "Blob",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -803,6 +806,9 @@ pub(crate) struct Dom {
     /// The intersection observers the scripts hold, by number.
     observers: RefCell<HashMap<u64, observer::Observer>>,
     next_observer: Cell<u64>,
+    /// The blobs the scripts hold, by number.
+    blobs: RefCell<HashMap<u64, blob::BlobData>>,
+    next_blob: Cell<u64>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -2070,6 +2076,8 @@ impl Dom {
             url: RefCell::new(None),
             observers: RefCell::new(HashMap::new()),
             next_observer: Cell::new(0),
+            blobs: RefCell::new(HashMap::new()),
+            next_blob: Cell::new(0),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2673,6 +2681,7 @@ impl Host for Dom {
         });
         classes.push(ua_data::ua_data_class());
         classes.extend(observer::classes());
+        classes.push(blob::blob_class());
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2690,6 +2699,8 @@ impl Host for Dom {
             self.trusted.borrow_mut().release(object.id);
         } else if object.class == INTERSECTION_OBSERVER {
             self.observers.borrow_mut().remove(&object.id);
+        } else if object.class == BLOB {
+            self.blobs.borrow_mut().remove(&object.id);
         }
     }
 
@@ -2721,6 +2732,7 @@ impl Host for Dom {
             "Event" => self.construct_event(cx, &args, EVENT),
             "CustomEvent" => self.construct_event(cx, &args, CUSTOM_EVENT),
             "IntersectionObserver" => self.construct_observer(cx, &args),
+            "Blob" => self.construct_blob(cx, &args),
             "Image" => self.construct_image(cx, &args),
             // `optional DOMString data = ""`.
             "Text" | "Comment" => {
@@ -2776,6 +2788,9 @@ impl Host for Dom {
         }
         if member.class == INTERSECTION_OBSERVER {
             return self.observer_member(cx, member, this.id, &args);
+        }
+        if member.class == BLOB {
+            return self.blob_member(cx, member, this.id, &args);
         }
         if trusted::is_class(member.class) {
             return self.trusted_member(cx, member, this, &args);

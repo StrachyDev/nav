@@ -261,6 +261,15 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Constructor(1),
     },
+    // From tests/data/gen-blob.js, checked by tests/data/blob.tsv.
+    Chromium {
+        name: "Blob",
+        parent: "",
+        members: "size type arrayBuffer slice stream text bytes textStream",
+        constants: &[],
+        statics: "",
+        interface: Interface::Constructor(0),
+    },
     Chromium {
         name: "IntersectionObserverEntry",
         parent: "",

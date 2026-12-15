@@ -481,6 +481,17 @@ impl HostContext<'_> {
         crate::realm::queue_task(Box::new(task));
     }
 
+    /// Queues `task` as a task of the realm once the current task (the
+    /// script, the task or the embedder's work under way) ends: after the
+    /// tasks it queues, as work a browser does in another process
+    /// completes.
+    pub fn queue_task_later(
+        &mut self,
+        task: impl FnOnce(&mut HostContext<'_>) -> Result<(), Error> + 'static,
+    ) {
+        crate::realm::queue_task_later(Box::new(task));
+    }
+
     /// Deletes own property `name` of `value`, as `delete` outside strict
     /// mode does: whether it is gone.
     pub fn delete(&mut self, value: &HostValue, name: &str) -> Result<bool, Error> {

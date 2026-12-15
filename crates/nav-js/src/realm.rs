@@ -93,6 +93,8 @@ struct Clock {
     timers: Vec<Timer>,
     /// The tasks the host queued, due when queued.
     tasks: Vec<Queued>,
+    /// The tasks the host queued to come once the current task ends.
+    later: Vec<LocalTask>,
     running: Option<Running>,
 }
 
@@ -120,6 +122,29 @@ pub(crate) fn queue_task(task: LocalTask) {
             sequence,
             task,
         });
+    });
+}
+
+/// Keeps `task` of the host until the current task ends, to queue it then.
+pub(crate) fn queue_task_later(task: LocalTask) {
+    CLOCK.with(|clock| clock.borrow_mut().later.push(task));
+}
+
+/// At the end of a task: queues the tasks kept for then, due now, in the
+/// order they came.
+fn flush_later() {
+    CLOCK.with(|clock| {
+        let mut clock = clock.borrow_mut();
+        let later = std::mem::take(&mut clock.later);
+        for task in later {
+            clock.sequence += 1;
+            let (due, sequence) = (clock.now, clock.sequence);
+            clock.tasks.push(Queued {
+                due,
+                sequence,
+                task,
+            });
+        }
     });
 }
 
@@ -718,6 +743,7 @@ impl Engine {
                     result
                 }
             };
+            flush_later();
             tasks.push((result, heap::take_output()));
         }
         CLOCK.with(|clock| {
@@ -855,12 +881,14 @@ impl Realm {
                                 // are reported by its result, the first one;
                                 // the others go with it.
                                 crate::builtins::forget_rejections();
+                                flush_later();
                                 Reply::Ran(result, heap::take_output())
                             }
                             Request::Advance(ms) => Reply::Tasks(engine.advance(ms, limits)),
                             Request::Host(task) => {
                                 let result = heap::settle(engine.host_task(task, limits));
                                 crate::builtins::forget_rejections();
+                                flush_later();
                                 Reply::Ran(result, heap::take_output())
                             }
                             Request::TimeZone(zone) => {
