@@ -612,10 +612,13 @@ impl Machine<'_> {
     /// Counts the copy a concatenation made against the step limit: a
     /// long string built by repeated `+=` costs in proportion to its size.
     fn charge_string(&mut self, value: &JsValue) -> Result<(), Error> {
-        if let JsValue::String(text) = value
-            && text.len() > builtins::WORK_PER_STEP * 16
-        {
-            Invoke::charge(self, text.len())?;
+        let length = match value {
+            JsValue::String(text) => text.len(),
+            JsValue::IllFormed(units) => units.len(),
+            _ => 0,
+        };
+        if length > builtins::WORK_PER_STEP * 16 {
+            Invoke::charge(self, length)?;
         }
         Ok(())
     }
@@ -740,7 +743,7 @@ impl Machine<'_> {
                     UnaryOp::Not => JsValue::Boolean(!value::to_boolean(&operand)),
                     UnaryOp::Typeof => JsValue::string(value::type_of(&operand)),
                     UnaryOp::Void => JsValue::Undefined,
-                    UnaryOp::ToString => JsValue::String(self.string_any(&operand)?),
+                    UnaryOp::ToString => self.string_any(&operand)?,
                 }
             }
             Expr::Binary { op, left, right } => {
@@ -908,7 +911,7 @@ impl Machine<'_> {
     /// to be an object.
     fn in_key(&mut self, key: &JsValue, object: &JsValue) -> Result<JsValue, Error> {
         if key.as_object().is_some() && object.as_object().is_some() {
-            return Ok(JsValue::String(self.string_any(key)?));
+            return self.string_any(key);
         }
         Ok(key.clone())
     }
@@ -922,11 +925,11 @@ impl Machine<'_> {
     }
 
     /// `ToString` of a value of any kind.
-    fn string_any(&mut self, value: &JsValue) -> Result<Arc<str>, Error> {
+    fn string_any(&mut self, value: &JsValue) -> Result<JsValue, Error> {
         if value.as_object().is_some() {
-            return builtins::convert::to_string(self, value);
+            return builtins::convert::to_string_value(self, value);
         }
-        value::to_js_string(value)
+        value::to_string_value(value)
     }
 
     /// `a op b` on values of any kind: objects become primitives first.

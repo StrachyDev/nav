@@ -372,6 +372,7 @@ fn to_bits(value: &JsValue) -> u64 {
         JsValue::Undefined
         | JsValue::Null
         | JsValue::String(_)
+        | JsValue::IllFormed(_)
         | JsValue::Object(_)
         | JsValue::Function(_)
         | JsValue::Symbol(_) => 0,
@@ -467,7 +468,7 @@ fn supported(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Const(value) => !matches!(
             value,
-            Value::String(_) | Value::Object(_) | Value::Function(_)
+            Value::String(_) | Value::IllFormedString(_) | Value::Object(_) | Value::Function(_)
         ),
         ExprKind::Increment { from, .. } => *from == Some(Kind::Number),
         ExprKind::Same { kind, .. } => !kind.becomes_string(),
@@ -905,7 +906,11 @@ impl Codegen<'_, '_> {
                     self.builder.ins().iconst(types::I8, i64::from(*boolean))
                 }
                 Value::Undefined | Value::Null => self.builder.ins().iconst(types::I8, 0),
-                Value::String(_) | Value::Object(_) | Value::Function(_) | Value::Symbol(_) => {
+                Value::String(_)
+                | Value::IllFormedString(_)
+                | Value::Object(_)
+                | Value::Function(_)
+                | Value::Symbol(_) => {
                     return Err(unsupported());
                 }
             },

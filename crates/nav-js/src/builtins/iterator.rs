@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use super::{Args, Builtin, Global, Invoke, Member, WORK_PER_STEP, type_error, unsupported};
 use crate::heap::{self, Internal, IterSource, ObjectRef};
-use crate::value::JsValue;
+use crate::value::{self, JsValue};
 use crate::{Error, ErrorKind};
 
 /// What an iterator walks; `undefined` once it is done.
@@ -184,12 +184,14 @@ pub(crate) fn array_iterator(array: &ObjectRef, kind: Kind) -> Result<ObjectRef,
     )
 }
 
-/// An iterator over the code points of a string.
-fn string_iterator(text: Arc<str>) -> Result<ObjectRef, Error> {
+/// An iterator over the code points of a string, in either form: its place
+/// is a byte offset in a well-formed string, a code unit offset in one with
+/// a lone surrogate, which is a code point of its own.
+fn string_iterator(string: JsValue) -> Result<ObjectRef, Error> {
     new_iterator(
         IterSource::String,
         vec![
-            JsValue::String(text),
+            string,
             JsValue::Number(0.0),
             JsValue::Undefined,
             JsValue::Number(Kind::Values.number()),
@@ -256,6 +258,10 @@ pub(crate) enum Iterable {
 pub(crate) fn classify(value: &JsValue) -> Result<Option<Iterable>, Error> {
     let object = match value {
         JsValue::String(text) => return Ok(Some(Iterable::String(Arc::clone(text)))),
+        // The rare form walks through an iterator object.
+        JsValue::IllFormed(_) => {
+            return Ok(Some(Iterable::Iterator(string_iterator(value.clone())?)));
+        }
         JsValue::Object(object) => object,
         // Neither primitives nor functions have an iterator.
         _ => return Ok(None),
@@ -330,7 +336,7 @@ pub(crate) fn classify(value: &JsValue) -> Result<Option<Iterable>, Error> {
 pub(crate) fn open(iterable: Iterable) -> Result<ObjectRef, Error> {
     match iterable {
         Iterable::Array(array) => array_iterator(&array, Kind::Values),
-        Iterable::String(text) => string_iterator(text),
+        Iterable::String(text) => string_iterator(JsValue::String(text)),
         Iterable::Keyed(object, kind) => keyed_iterator(
             &object,
             if kind == Internal::Map {
@@ -437,6 +443,21 @@ pub(crate) fn step(
                     let next = offset + ch.len_utf8();
                     heap::set_internal_slot(iterator, PLACE, JsValue::Number(next as f64));
                     Some(JsValue::String(Arc::from(ch.to_string())))
+                }
+                None => None,
+            }
+        }
+        (IterSource::String, JsValue::IllFormed(units)) => {
+            let offset = number_slot(iterator, PLACE) as usize;
+            match units.get(offset) {
+                Some(&first) => {
+                    let pair = value::is_high_surrogate(first)
+                        && units
+                            .get(offset + 1)
+                            .is_some_and(|&second| value::is_low_surrogate(second));
+                    let next = offset + if pair { 2 } else { 1 };
+                    heap::set_internal_slot(iterator, PLACE, JsValue::Number(next as f64));
+                    Some(value::from_units(&units[offset..next]))
                 }
                 None => None,
             }
@@ -587,7 +608,7 @@ pub(super) fn call(builtin: Builtin, cx: Args<'_>) -> Result<JsValue, Error> {
                         "String.prototype[Symbol.iterator] called on null or undefined",
                     ));
                 }
-                JsValue::String(text) => Arc::clone(text),
+                this @ (JsValue::String(_) | JsValue::IllFormed(_)) => this.clone(),
                 _ => {
                     return Err(unsupported(
                         "`String.prototype[Symbol.iterator]` of something other than a string is not supported yet",

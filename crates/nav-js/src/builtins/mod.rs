@@ -171,6 +171,7 @@ builtins! {
     StringEndsWith => "endsWith", 1, string;
     StringIncludes => "includes", 1, string;
     StringIndexOf => "indexOf", 1, string;
+    StringIsWellFormed => "isWellFormed", 0, string;
     StringLastIndexOf => "lastIndexOf", 1, string;
     StringPadEnd => "padEnd", 1, string;
     StringPadStart => "padStart", 1, string;
@@ -185,11 +186,14 @@ builtins! {
     StringToLowerCase => "toLowerCase", 0, string;
     StringToString => "toString", 0, string;
     StringToUpperCase => "toUpperCase", 0, string;
+    StringToWellFormed => "toWellFormed", 0, string;
     StringTrim => "trim", 0, string;
     StringTrimEnd => "trimEnd", 0, string;
     StringTrimStart => "trimStart", 0, string;
     StringValueOf => "valueOf", 0, string;
     StringMatchAll => "matchAll", 1, regexp;
+    EncodeUri => "encodeURI", 1, string;
+    EncodeUriComponent => "encodeURIComponent", 1, string;
 
     NumberConstructor => "Number", 1, number;
     NumberIsFinite => "isFinite", 1, number;
@@ -416,6 +420,8 @@ pub(crate) enum Global {
     ParseFloat,
     IsNaN,
     IsFinite,
+    EncodeUri,
+    EncodeUriComponent,
     /// The prototypes of the built-in constructors, readable for idioms
     /// such as `Object.prototype.toString.call(x)`; not names of their own.
     ObjectPrototype,
@@ -484,6 +490,8 @@ impl Global {
             "parseFloat" => Self::ParseFloat,
             "isNaN" => Self::IsNaN,
             "isFinite" => Self::IsFinite,
+            "encodeURI" => Self::EncodeUri,
+            "encodeURIComponent" => Self::EncodeUriComponent,
             "Error" => Self::Error,
             "TypeError" => Self::TypeError,
             "RangeError" => Self::RangeError,
@@ -522,6 +530,8 @@ impl Global {
             Self::ParseFloat => "parseFloat",
             Self::IsNaN => "isNaN",
             Self::IsFinite => "isFinite",
+            Self::EncodeUri => "encodeURI",
+            Self::EncodeUriComponent => "encodeURIComponent",
             Self::ObjectPrototype => "Object.prototype",
             Self::ArrayPrototype => "Array.prototype",
             Self::StringPrototype => "String.prototype",
@@ -682,6 +692,8 @@ impl Global {
             Self::ParseFloat => Builtin::ParseFloat,
             Self::IsNaN => Builtin::IsNaN,
             Self::IsFinite => Builtin::IsFinite,
+            Self::EncodeUri => Builtin::EncodeUri,
+            Self::EncodeUriComponent => Builtin::EncodeUriComponent,
             Self::Error => Builtin::ErrorConstructor,
             Self::TypeError => Builtin::TypeErrorConstructor,
             Self::RangeError => Builtin::RangeErrorConstructor,
@@ -1067,6 +1079,7 @@ pub(crate) const WORK_PER_STEP: usize = 64;
 fn size(value: &JsValue) -> usize {
     match value {
         JsValue::String(text) => text.len(),
+        JsValue::IllFormed(units) => units.len(),
         JsValue::Object(object) if heap::is_array(value) => heap::array_length(object),
         _ => 0,
     }

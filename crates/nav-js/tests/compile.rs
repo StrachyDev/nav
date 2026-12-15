@@ -240,7 +240,6 @@ fn outside_the_subset_is_unsupported() {
         "let t = (x) => x; t`a`;",
         "new WeakMap();",
         "new.target;",
-        "\"\\uD800\";",
         "let x = 5n;",
         "let x = 1_000;",
         "let x = 017;",

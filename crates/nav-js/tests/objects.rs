@@ -300,7 +300,6 @@ fn errors_match_javascript() {
         "\"a\".localeCompare;",
         "(1).toPrecision;",
         "let a = [1]; a.length = 0;",
-        "\"\\uD83D\\uDE00\"[0];",
     ] {
         let (kind, message) = error(source);
         assert_eq!(kind, ErrorKind::Unsupported, "{source}: {message}");

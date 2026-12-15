@@ -140,19 +140,12 @@ fn refusals() {
         "new RegExp('[\\\\P{L}]', 'u')",
         "new RegExp('\\\\p', 'u')",
         "new RegExp('a', 'v')",
-        // `matchAll` with a constructor that has `Symbol.species`, and
-        // the matches holding half of a surrogate pair.
+        // `matchAll` with a constructor that has `Symbol.species`.
         "let re = new RegExp('a', 'g'); re.constructor = Map; 'a'.matchAll(re)",
         "class R extends RegExp {} let re = new RegExp('a', 'g'); re.constructor = R; 'a'.matchAll(re)",
-        "[...'😀'.matchAll(new RegExp('.', 'g'))]",
         "RegExp.$1",
         "RegExp.lastMatch",
         "new RegExp('a').compile('b')",
-        // A result with half of a surrogate pair, which strings cannot hold.
-        "new RegExp('.').exec('😀')",
-        "'😀'.replace(new RegExp('\\\\udc00|\\\\ude00'), 'x')",
-        "'😀'.split(new RegExp(''))",
-        "'😀'.match(new RegExp('.', 'g'))",
         // Group names outside ASCII, like the identifiers of the engine.
         "new RegExp('(?<é>x)')",
         "new RegExp('(?<a\\\\u00e9>x)')",

@@ -1019,8 +1019,8 @@ pub(crate) fn for_in_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
         | JsValue::Symbol(_) => {
             return Ok(Vec::new());
         }
-        JsValue::String(text) => {
-            return Ok((0..text.encode_utf16().count())
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            return Ok((0..value.string_length())
                 .map(|index| Arc::from(index.to_string()))
                 .collect());
         }
@@ -1198,10 +1198,10 @@ pub(crate) fn delete_property(
         JsValue::Undefined | JsValue::Null => Err(type_error(
             "Cannot convert undefined or null to object".to_owned(),
         )),
-        JsValue::String(text) => {
+        JsValue::String(_) | JsValue::IllFormed(_) => {
             let fixed = match key {
                 PropertyKey::Name(name) => &**name == "length",
-                PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
+                PropertyKey::Index(index) => (*index as usize) < receiver.string_length(),
                 PropertyKey::Symbol(_) => false,
             };
             if fixed {
@@ -2336,6 +2336,12 @@ pub(crate) fn property_key(value: &JsValue) -> Result<PropertyKey, Error> {
             }
         }
         JsValue::String(text) => PropertyKey::from_name(Arc::clone(text)),
+        JsValue::IllFormed(_) => {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "a property key with a lone surrogate is not supported yet",
+            ));
+        }
         JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.clone()),
         other => PropertyKey::from_name(value::to_js_string(other)?),
     })
@@ -2466,7 +2472,9 @@ pub(crate) fn lookup(receiver: &JsValue, key: &PropertyKey) -> Result<Found, Err
             "Cannot read properties of {} (reading '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(text) => string_property(text, key).map(Found::Value),
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            string_property(receiver, key).map(Found::Value)
+        }
         JsValue::Number(_) => inherited_property(
             key,
             builtins::number_method,
@@ -2771,7 +2779,8 @@ fn inherited_property(
     }
 }
 
-fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
+/// A property of a string, in either form.
+fn string_property(string: &JsValue, key: &PropertyKey) -> Result<JsValue, Error> {
     match key {
         PropertyKey::Symbol(symbol) => {
             match builtins::namespace_symbol(Global::StringPrototype, symbol)? {
@@ -2780,26 +2789,29 @@ fn string_property(text: &str, key: &PropertyKey) -> Result<JsValue, Error> {
             }
         }
         PropertyKey::Name(name) if &**name == "length" => {
-            Ok(JsValue::Number(text.encode_utf16().count() as f64))
+            Ok(JsValue::Number(string.string_length() as f64))
         }
-        PropertyKey::Index(index) => {
-            let Some(unit) = text.encode_utf16().nth(*index as usize) else {
-                return Ok(JsValue::Undefined);
-            };
-            match char::from_u32(u32::from(unit)) {
-                Some(ch) => Ok(JsValue::String(Arc::from(ch.to_string()))),
-                None => Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "indexing half of a surrogate pair is not supported",
-                )),
-            }
-        }
+        PropertyKey::Index(index) => Ok(string_unit(string, *index as usize)),
         PropertyKey::Name(_) => inherited_property(
             key,
             builtins::string_method,
             &[STRING_INHERITED, OBJECT_INHERITED],
             Builtin::StringConstructor,
         ),
+    }
+}
+
+/// The code unit at `index` of a string, as a string of one unit: half of
+/// a pair alone is a string with a lone surrogate. `undefined` past the end.
+pub(crate) fn string_unit(string: &JsValue, index: usize) -> JsValue {
+    let unit = match string {
+        JsValue::String(text) => text.encode_utf16().nth(index),
+        JsValue::IllFormed(units) => units.get(index).copied(),
+        _ => None,
+    };
+    match unit {
+        Some(unit) => value::from_units(&[unit]),
+        None => JsValue::Undefined,
     }
 }
 
@@ -2812,7 +2824,7 @@ pub(crate) fn prototype_of(value: &JsValue) -> Result<JsValue, Error> {
                 "Cannot convert undefined or null to object".to_owned(),
             ));
         }
-        JsValue::String(_) => Global::StringPrototype,
+        JsValue::String(_) | JsValue::IllFormed(_) => Global::StringPrototype,
         JsValue::Number(_) => Global::NumberPrototype,
         JsValue::Boolean(_) => Global::BooleanPrototype,
         JsValue::Symbol(_) => Global::SymbolPrototype,
@@ -3127,8 +3139,14 @@ pub(crate) fn assign(
             "Cannot set properties of {} (setting '{key}')",
             value::type_name(receiver)
         ))),
-        JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => {
+        JsValue::String(_)
+        | JsValue::IllFormed(_)
+        | JsValue::Number(_)
+        | JsValue::Boolean(_)
+        | JsValue::Symbol(_) => {
             if strict {
+                // The message shows the string, which a lone surrogate
+                // keeps out of a Rust string: refused by `to_js_string`.
                 let shown = match receiver {
                     JsValue::Symbol(symbol) => Arc::from(symbol.descriptive()),
                     other => value::to_js_string(other)?,
@@ -4247,6 +4265,7 @@ fn render_value(value: &JsValue, text: &mut String, active: &mut Vec<usize>) {
         JsValue::String(string) => {
             let _ = write!(text, "{:?}", &**string);
         }
+        JsValue::IllFormed(units) => value::debug_units(text, units),
         other => text.push_str(&value::to_js_string(other).unwrap_or_else(|_| Arc::from("?"))),
     }
 }

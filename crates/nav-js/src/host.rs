@@ -1123,6 +1123,12 @@ fn to_host(value: JsValue) -> Result<(HostValue, Option<Handle>), Error> {
         JsValue::Boolean(value) => (HostValue::Boolean(value), None),
         JsValue::Number(value) => (HostValue::Number(value), None),
         JsValue::String(value) => (HostValue::String(value), None),
+        // The host takes strings as UTF-8.
+        JsValue::IllFormed(_) => {
+            return Err(unsupported(
+                "giving the host a string with a lone surrogate is not supported",
+            ));
+        }
         other => match unwrap(&other) {
             Some(object) if !is_transient(object) => (HostValue::Object(object), None),
             _ => {

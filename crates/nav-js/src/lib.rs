@@ -104,11 +104,23 @@ struct Inner {
     thrown: Option<u64>,
 }
 
+/// Stands, in the text of an expression that an error message shows, for a
+/// string literal with a lone surrogate, which a Rust string cannot hold:
+/// an exception whose message would show it is refused.
+pub(crate) const UNPRINTABLE: &str = "\u{fdd0}a string with a lone surrogate\u{fdd0}";
+
 impl Error {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        let message = message.into();
+        if kind == ErrorKind::Uncaught && message.contains(UNPRINTABLE) {
+            return Self::new(
+                ErrorKind::Unsupported,
+                "an error message that shows a string with a lone surrogate is not supported",
+            );
+        }
         Self(Box::new(Inner {
             kind,
-            message: message.into(),
+            message,
             position: None,
             thrown: None,
         }))

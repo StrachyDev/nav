@@ -3519,7 +3519,7 @@ moteur range ses chaînes en UTF-8 (`JsValue::String(Arc<str>)`), qui ne
 peut pas en tenir ; le lexeur refusait donc tout littéral qui en a une.
 Cela arrêtait YouTube : la détection du sens d'écriture de la bibliothèque
 Closure bâtit ses expressions régulières à partir de littéraux comme
-`"Ⰰ-\ud801\ud804-\ud839\ud83c-\udbff"`
+`"\u2c00-\ud801\ud804-\ud839\ud83c-\udbff"`
 (`RegExp("[" + plages + "]")`), puis les essaie sur du texte, sans `u`,
 donc unité par unité : une classe aux plages de demi-paires reconnaît
 séparément chaque moitié d'un caractère astral.
@@ -3571,6 +3571,49 @@ La sortie de `console.log` suit ce que Node.js écrit sur sa sortie standard
 en UTF-8 : une demi-paire seule y devient U+FFFD ; l'inspection d'une
 chaîne dans un tableau ou un objet l'échappe comme `util.inspect`
 (`[ '\ud801' ]`).
+
+**Chaînes (première partie).** Ajouté, exactement comme V8 :
+
+- les littéraux : le lexeur lit chaque échappement `\u` (et `\u{…}`) comme
+  une unité, et vérifie les unités une fois la chaîne lue : deux
+  échappements qui écrivent les deux moitiés d'une paire font le
+  caractère, une moitié seule reste seule ; de même dans les gabarits ;
+- `String.fromCharCode` de demi-paires, la concaténation (`+`, `+=`,
+  gabarits, `concat`) où deux moitiés font une paire, l'interpréteur typé
+  compris (`Concat` garde son chemin pour deux chaînes UTF-8) ;
+- `length`, `s[i]`, `charAt`, `charCodeAt`, `codePointAt`, `at`, `slice`,
+  `substring`, `substr` qui coupent une paire, `split` (séparateur chaîne),
+  `indexOf`, `lastIndexOf`, `includes`, `startsWith`, `endsWith`, `padStart`,
+  `padEnd`, `repeat` (les moitiés des bords se rejoignent d'une copie à
+  l'autre), `trim`, `trimStart`, `trimEnd`, `replace`/`replaceAll` d'un motif
+  chaîne, `toString`, `valueOf`, `String(s)` ;
+- `isWellFormed` et `toWellFormed` (chaque demi-paire seule devient U+FFFD) ;
+- `===`, `==` (une chaîne mal formée vaut `NaN` en nombre), `<` et ses
+  frères par unités, `switch`, le tri par défaut de `sort` ;
+- l'itération par points de code (`for…of`, `...`, `Array.from`,
+  déstructuration) : une demi-paire seule est un point de code à elle ;
+  `Object.keys`/`entries`/`values`, `for…in`, `{...s}` sur une telle chaîne ;
+- les clés de `Map` et de `Set` ;
+- `JSON.stringify` bien formé (`"\ud801"` échappé) et `JSON.parse` d'un
+  échappement de demi-paire ; l'écart de `JSON.stringify` compte enfin dix
+  unités, et non dix caractères ;
+- `console.log` (U+FFFD en sortie, échappement à l'inspection, `%s`, `%j`) ;
+- `encodeURI` et `encodeURIComponent`, nouveaux : `%XX` des octets UTF-8 de
+  chaque point de code hors de l'ensemble non échappé, `URIError: URI
+  malformed` pour une demi-paire seule.
+
+Refusé, sans réponse fausse : une clé de propriété qui a une demi-paire
+seule (`o["\ud801"]`, `{"\ud801": 1}`, `in`, la liste de `JSON.stringify`,
+une clé de `JSON.parse`) ; ce qui veut la chaîne en UTF-8 : `toUpperCase`,
+`toLowerCase` (les règles de casse, le sigma final, sont à vérifier pour
+une moitié seule), `normalize`, `localeCompare`, `parseInt`, `parseFloat`,
+`new Date(s)`, `new Error(s)`, `Symbol(s)`, `join` et la conversion d'un
+tableau qui en contient une, l'écart de `JSON.stringify` ; un message
+d'erreur qui montrerait une telle chaîne (`"\ud801".f()`, `throw` d'une telle
+chaîne non attrapée, l'affectation stricte à une propriété d'une telle
+chaîne) : le texte d'une expression citée par une erreur porte une marque
+(`UNPRINTABLE`), et `Error::new` fait d'une exception qui la contient un
+refus.
 
 ## 6. Invariants
 

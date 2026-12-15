@@ -92,9 +92,14 @@ fn to_primitive_owner(value: &JsValue) -> Option<Global> {
     None
 }
 
-/// `ToString`.
+/// `ToString`, as UTF-8: a string with a lone surrogate is refused.
 pub(crate) fn to_string(invoke: &mut dyn Invoke, value: &JsValue) -> Result<Arc<str>, Error> {
     value::to_js_string(&to_primitive(invoke, value, Hint::String)?)
+}
+
+/// `ToString`, as a string value in either form.
+pub(crate) fn to_string_value(invoke: &mut dyn Invoke, value: &JsValue) -> Result<JsValue, Error> {
+    value::to_string_value(&to_primitive(invoke, value, Hint::String)?)
 }
 
 /// `ToNumber`.
@@ -151,7 +156,11 @@ pub(crate) fn loose_equals(
     let primitive = |value: &JsValue| {
         matches!(
             value,
-            JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_)
+            JsValue::String(_)
+                | JsValue::IllFormed(_)
+                | JsValue::Number(_)
+                | JsValue::Boolean(_)
+                | JsValue::Symbol(_)
         )
     };
     let a = if a.as_object().is_some() && primitive(b) {

@@ -436,7 +436,7 @@ fn regular_expressions_are_freed() {
         ),
         // A refusal in the middle of a replacement.
         (
-            "let o = {}; o.o = o; '😀'.replace(new RegExp('\\\\ud83d', 'g'), () => o);",
+            "let o = {}; o.o = o; '😀'.replace(new RegExp('\\\\ud83d', 'g'), () => o.o && 'a'.normalize());",
             false,
         ),
         // A thrown error caught after a cycle through a match.

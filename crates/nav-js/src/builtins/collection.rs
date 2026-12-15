@@ -65,6 +65,9 @@ enum Key {
     Boolean(bool),
     Number(u64),
     String(Arc<str>),
+    /// A string with a lone surrogate: each string has one form, so the
+    /// forms never collide.
+    IllFormed(Arc<[u16]>),
     Object(usize),
     Symbol(crate::value::Symbol),
 }
@@ -79,6 +82,7 @@ impl Key {
             JsValue::Number(number) if *number == 0.0 => Self::Number(0),
             JsValue::Number(number) => Self::Number(number.to_bits()),
             JsValue::String(text) => Self::String(Arc::clone(text)),
+            JsValue::IllFormed(units) => Self::IllFormed(Arc::clone(units)),
             JsValue::Object(object) | JsValue::Function(object) => {
                 Self::Object(heap::address(object))
             }
@@ -645,10 +649,12 @@ pub(crate) fn receiver_text(value: &JsValue) -> Result<String, Error> {
     }
     if to_string == Some(Builtin::ObjectToString)
         && let constructor @ JsValue::Function(_) = data("constructor")?
-        && let JsValue::String(name) = heap::get(&constructor, &name_key("name"))?
-        && !name.is_empty()
     {
-        return Ok(format!("#<{name}>"));
+        match heap::get(&constructor, &name_key("name"))? {
+            JsValue::String(name) if !name.is_empty() => return Ok(format!("#<{name}>")),
+            JsValue::IllFormed(_) => return Err(value::ill_formed_unsupported()),
+            _ => {}
+        }
     }
     Ok(format!("[object {}]", heap::tag(object)))
 }

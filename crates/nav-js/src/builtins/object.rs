@@ -173,8 +173,8 @@ fn null_error() -> Error {
 fn own_keys(value: &JsValue) -> Result<Vec<Arc<str>>, Error> {
     match value {
         JsValue::Undefined | JsValue::Null => Err(null_error()),
-        JsValue::String(text) => {
-            let length = text.encode_utf16().count();
+        JsValue::String(_) | JsValue::IllFormed(_) => {
+            let length = value.string_length();
             if length > MAX_ARRAY_LENGTH {
                 return Err(Error::new(ErrorKind::Limit, "an array grew too long"));
             }
@@ -324,16 +324,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
                 JsValue::Object(object) | JsValue::Function(object) => {
                     heap::own_descriptor(object, &key)?
                 }
-                JsValue::String(text) => {
-                    let length = text.encode_utf16().count();
+                JsValue::String(_) | JsValue::IllFormed(_) => {
+                    let length = target.string_length();
                     match &key {
                         PropertyKey::Index(index) if (*index as usize) < length => {
-                            let unit = text.encode_utf16().nth(*index as usize).unwrap_or(0);
-                            let Some(ch) = char::from_u32(u32::from(unit)) else {
-                                return Err(unsupported("lone surrogates are not supported"));
-                            };
+                            let units = target.units().unwrap_or_default();
+                            let index = *index as usize;
                             Some(heap::Definition::Data {
-                                value: JsValue::String(Arc::from(ch.to_string())),
+                                value: value::from_units(&units[index..=index]),
                                 enumerable: true,
                                 writable: false,
                                 configurable: false,
@@ -397,8 +395,8 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let names = match &target {
                 JsValue::Undefined | JsValue::Null => return Err(null_error()),
                 JsValue::Object(object) => heap::own_property_names(object)?,
-                JsValue::String(text) => {
-                    let mut names: Vec<Arc<str>> = (0..text.encode_utf16().count())
+                JsValue::String(_) | JsValue::IllFormed(_) => {
+                    let mut names: Vec<Arc<str>> = (0..target.string_length())
                         .map(|index| Arc::from(index.to_string()))
                         .collect();
                     names.push(Arc::from("length"));
@@ -423,8 +421,8 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let key = super::convert::property_key(cx.invoke, &key)?;
             JsValue::Boolean(match &cx.this {
                 JsValue::Undefined | JsValue::Null => return Err(null_error()),
-                JsValue::String(text) => match &key {
-                    PropertyKey::Index(index) => (*index as usize) < text.encode_utf16().count(),
+                this @ (JsValue::String(_) | JsValue::IllFormed(_)) => match &key {
+                    PropertyKey::Index(index) => (*index as usize) < this.string_length(),
                     PropertyKey::Name(name) => &**name == "length",
                     PropertyKey::Symbol(_) => false,
                 },
@@ -436,7 +434,7 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
             let tag = match &cx.this {
                 JsValue::Undefined => "Undefined".to_owned(),
                 JsValue::Null => "Null".to_owned(),
-                JsValue::String(_) => "String".to_owned(),
+                JsValue::String(_) | JsValue::IllFormed(_) => "String".to_owned(),
                 JsValue::Number(_) => "Number".to_owned(),
                 JsValue::Boolean(_) => "Boolean".to_owned(),
                 JsValue::Symbol(_) => "Symbol".to_owned(),

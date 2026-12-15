@@ -211,10 +211,11 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Result<JsValue, Error> {
-        Ok(JsValue::String(Arc::from(self.string_text()?)))
+        self.string_text()
     }
 
-    fn string_text(&mut self) -> Result<String, Error> {
+    /// A string literal, in either form of strings.
+    fn string_text(&mut self) -> Result<JsValue, Error> {
         self.pos += 1;
         let mut units: Vec<u16> = Vec::new();
         loop {
@@ -286,8 +287,7 @@ impl Parser<'_> {
                 }
             }
         }
-        String::from_utf16(&units)
-            .map_err(|_| unsupported("a string with half of a surrogate pair is not supported"))
+        Ok(value::from_units(&units))
     }
 
     fn enter(&mut self) -> Result<(), Error> {
@@ -313,7 +313,11 @@ impl Parser<'_> {
             return Err(self.at("Expected property name or '}'", self.pos));
         }
         loop {
-            let key = self.string_text()?;
+            let JsValue::String(key) = self.string_text()? else {
+                return Err(unsupported(
+                    "a property key with a lone surrogate is not supported yet",
+                ));
+            };
             self.skip_whitespace();
             if self.bytes.get(self.pos) != Some(&b':') {
                 return Err(self.at("Expected ':' after property name", self.pos));
@@ -321,7 +325,7 @@ impl Parser<'_> {
             self.pos += 1;
             self.skip_whitespace();
             let value = self.value()?;
-            heap::define(&object, PropertyKey::from_name(Arc::from(key)), value)?;
+            heap::define(&object, PropertyKey::from_name(key), value)?;
             self.skip_whitespace();
             match self.bytes.get(self.pos) {
                 Some(b',') => {
@@ -440,6 +444,11 @@ fn stringify(cx: &mut Args<'_>) -> Result<JsValue, Error> {
             for item in heap::array_values(list) {
                 let name = match item {
                     JsValue::String(text) => text,
+                    JsValue::IllFormed(_) => {
+                        return Err(unsupported(
+                            "a property key with a lone surrogate is not supported yet",
+                        ));
+                    }
                     JsValue::Number(_) => value::to_js_string(&item)?,
                     _ => continue,
                 };
@@ -457,7 +466,15 @@ fn stringify(cx: &mut Args<'_>) -> Result<JsValue, Error> {
             let count = to_integer(&cx.arg(2))?.clamp(0.0, 10.0) as usize;
             " ".repeat(count)
         }
-        JsValue::String(text) => text.chars().take(10).collect(),
+        // The first ten code units.
+        JsValue::String(text) => {
+            let units: Vec<u16> = text.encode_utf16().take(10).collect();
+            match value::from_units(&units) {
+                JsValue::String(gap) => gap.to_string(),
+                _ => return Err(value::ill_formed_unsupported()),
+            }
+        }
+        JsValue::IllFormed(_) => return Err(value::ill_formed_unsupported()),
         _ => String::new(),
     };
     let value = cx.arg(0);
@@ -509,6 +526,7 @@ impl Stringifier<'_, '_> {
             JsValue::Boolean(true) => self.out.push_str("true"),
             JsValue::Boolean(false) => self.out.push_str("false"),
             JsValue::String(text) => quote(&mut self.out, text),
+            JsValue::IllFormed(units) => quote_units(&mut self.out, units),
             JsValue::Number(number) => {
                 if number.is_finite() {
                     self.out.push_str(&number_to_string(*number));
@@ -660,17 +678,34 @@ impl Stringifier<'_, '_> {
 pub(super) fn quote(out: &mut String, text: &str) {
     out.push('"');
     for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-            ch => out.push(ch),
+        quote_char(out, ch);
+    }
+    out.push('"');
+}
+
+/// `QuoteJSONString` of a string with a lone surrogate: well-formed JSON
+/// writes each lone surrogate as an escape (`\ud801`).
+pub(super) fn quote_units(out: &mut String, units: &[u16]) {
+    out.push('"');
+    for piece in char::decode_utf16(units.iter().copied()) {
+        match piece {
+            Ok(ch) => quote_char(out, ch),
+            Err(lone) => out.push_str(&format!("\\u{:04x}", lone.unpaired_surrogate())),
         }
     }
     out.push('"');
+}
+
+fn quote_char(out: &mut String, ch: char) {
+    match ch {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+        ch => out.push(ch),
+    }
 }

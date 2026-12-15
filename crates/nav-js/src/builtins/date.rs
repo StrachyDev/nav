@@ -1227,6 +1227,7 @@ pub(super) fn construct(invoke: &mut dyn Invoke, args: Vec<JsValue>) -> Result<J
                     value::to_primitive(&convert::to_primitive(invoke, value, Hint::Default)?)?;
                 match primitive {
                     JsValue::String(text) => parse(&text)?,
+                    JsValue::IllFormed(_) => return Err(value::ill_formed_unsupported()),
                     other => time_clip(value::to_number(&other)?),
                 }
             }

@@ -52,6 +52,14 @@ pub(super) fn call(builtin: Builtin, mut cx: Args<'_>) -> Result<JsValue, Error>
 fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
     let mut out = String::new();
     let mut rest = args;
+    if let Some(JsValue::IllFormed(format)) = args.first()
+        && args.len() > 1
+        && format.contains(&u16::from(b'%'))
+    {
+        return Err(unsupported(
+            "a format string with a lone surrogate is not supported yet",
+        ));
+    }
     if let Some(JsValue::String(format)) = args.first()
         && args.len() > 1
     {
@@ -115,6 +123,7 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
             match spec {
                 's' => match arg {
                     JsValue::String(text) => out.push_str(text),
+                    JsValue::IllFormed(units) => out.push_str(&written(units)),
                     JsValue::Object(_) | JsValue::Function(_) => {
                         out.push_str(&inspect_value(arg)?);
                     }
@@ -146,6 +155,7 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
                     }
                     JsValue::Number(_) => out.push_str("null"),
                     JsValue::String(text) => super::json::quote(&mut out, text),
+                    JsValue::IllFormed(units) => super::json::quote_units(&mut out, units),
                     JsValue::Object(_) => {
                         return Err(unsupported("`%j` of an object is not supported yet"));
                     }
@@ -187,10 +197,17 @@ fn format_arguments(args: &[JsValue]) -> Result<String, Error> {
         }
         match arg {
             JsValue::String(text) => out.push_str(text),
+            JsValue::IllFormed(units) => out.push_str(&written(units)),
             other => out.push_str(&inspect_value(other)?),
         }
     }
     Ok(out)
+}
+
+/// A string with a lone surrogate as Node.js writes it to its output in
+/// UTF-8: each lone surrogate becomes U+FFFD.
+fn written(units: &[u16]) -> String {
+    String::from_utf16_lossy(units)
 }
 
 fn number_text(number: f64) -> String {
@@ -210,6 +227,8 @@ fn primitive(value: &JsValue, quoted: bool) -> String {
         JsValue::Number(number) => number_text(*number),
         JsValue::String(text) if quoted => quote(text),
         JsValue::String(text) => text.to_string(),
+        JsValue::IllFormed(units) if quoted => quote_units(units),
+        JsValue::IllFormed(units) => written(units),
         JsValue::Symbol(symbol) => symbol.descriptive(),
         JsValue::Object(_) | JsValue::Function(_) => String::new(),
     }
@@ -219,18 +238,50 @@ fn primitive(value: &JsValue, quoted: bool) -> String {
 /// string holds some and no double quotes, then double quotes, then
 /// backticks.
 fn quote(text: &str) -> String {
-    let quote = if !text.contains('\'') {
-        '\''
-    } else if !text.contains('"') {
-        '"'
-    } else if !text.contains('`') && !text.contains("${") {
-        '`'
-    } else {
-        '\''
-    };
+    let quote = quote_for(
+        text.contains('\''),
+        text.contains('"'),
+        text.contains('`') || text.contains("${"),
+    );
     let mut out = String::new();
     out.push(quote);
     escape_into(&mut out, text, quote);
+    out.push(quote);
+    out
+}
+
+/// The quote `util.inspect` writes a string in, from the quotes the string
+/// holds and whether it holds a backtick or `${`.
+fn quote_for(single: bool, double: bool, backtick: bool) -> char {
+    if !single {
+        '\''
+    } else if !double {
+        '"'
+    } else if !backtick {
+        '`'
+    } else {
+        '\''
+    }
+}
+
+/// A string with a lone surrogate as `util.inspect` writes it: like
+/// [`quote`], each lone surrogate as `\ud801`.
+fn quote_units(units: &[u16]) -> String {
+    let has = |unit: u8| units.contains(&u16::from(unit));
+    let template = units
+        .windows(2)
+        .any(|pair| pair == [u16::from(b'$'), u16::from(b'{')]);
+    let quote = quote_for(has(b'\''), has(b'"'), has(b'`') || template);
+    let mut out = String::new();
+    out.push(quote);
+    for piece in char::decode_utf16(units.iter().copied()) {
+        match piece {
+            Ok(ch) => escape_char(&mut out, ch, quote),
+            Err(lone) => {
+                let _ = write!(out, "\\u{:x}", lone.unpaired_surrogate());
+            }
+        }
+    }
     out.push(quote);
     out
 }
@@ -239,22 +290,26 @@ fn quote(text: &str) -> String {
 /// escaped.
 fn escape_into(out: &mut String, text: &str, quote: char) {
     for ch in text.chars() {
-        match ch {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\\' => out.push_str("\\\\"),
-            ch if ch == quote => {
-                out.push('\\');
-                out.push(ch);
-            }
-            ch if (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)) => {
-                let _ = write!(out, "\\x{:02X}", ch as u32);
-            }
-            ch => out.push(ch),
+        escape_char(out, ch, quote);
+    }
+}
+
+fn escape_char(out: &mut String, ch: char, quote: char) {
+    match ch {
+        '\n' => out.push_str("\\n"),
+        '\t' => out.push_str("\\t"),
+        '\r' => out.push_str("\\r"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        '\\' => out.push_str("\\\\"),
+        ch if ch == quote => {
+            out.push('\\');
+            out.push(ch);
         }
+        ch if (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)) => {
+            let _ = write!(out, "\\x{:02X}", ch as u32);
+        }
+        ch => out.push(ch),
     }
 }
 
