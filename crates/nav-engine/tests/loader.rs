@@ -96,6 +96,16 @@ fn reports_the_document_title() {
 }
 
 #[test]
+fn keeps_the_status_of_the_response() {
+    let page = PageLoader::offline()
+        .load(&data_url("<p>body</p>"))
+        .expect("page");
+    assert_eq!(page.source().status(), Some(200));
+    let page = PageLoader::offline().load_html(Url::parse("about:blank").expect("URL"), "<p>");
+    assert_eq!(page.source().status(), None);
+}
+
+#[test]
 fn finds_the_link_under_a_point() {
     let page = PageLoader::offline().load_html(
         Url::parse("https://example.com/docs/index.html").expect("URL"),

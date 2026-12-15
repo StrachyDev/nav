@@ -15,16 +15,20 @@ use nav_engine::{
 };
 
 mod layout;
+#[cfg(feature = "scripts")]
+mod report;
 mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases.";
+const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings] [--script-report file.tsv]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --script-report, in a build with the `scripts` feature, writes what became of each script of the page to a file, one tab-separated line each, as they run.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
     let Some(target) = arguments.next() else {
         return usage_error("missing file path");
     };
+    #[cfg(feature = "scripts")]
+    let target_text = target.to_string_lossy().into_owned();
     let target = Target::parse(target);
 
     let mut out_path: Option<PathBuf> = None;
@@ -33,6 +37,7 @@ fn main() -> ExitCode {
     let mut viewport_height = 600.0_f32;
     let mut scroll_x_selector: Option<String> = None;
     let mut scroll_x_offset = 0.0_f32;
+    let mut script_report: Option<PathBuf> = None;
     while let Some(arg) = arguments.next() {
         match arg.to_string_lossy().as_ref() {
             "--out" => {
@@ -79,13 +84,43 @@ fn main() -> ExitCode {
                 }
             }
             "--timings" => timings = true,
+            "--script-report" => {
+                let Some(value) = arguments.next() else {
+                    return usage_error("--script-report expects a file path");
+                };
+                script_report = Some(PathBuf::from(value));
+            }
             _ => return usage_error("unexpected argument"),
         }
     }
+    if script_report.is_some() && !cfg!(feature = "scripts") {
+        return usage_error("--script-report needs nav built with the `scripts` feature");
+    }
 
+    #[cfg(feature = "scripts")]
+    let report = match &script_report {
+        Some(path) => match report::Report::create(path, &target_text) {
+            Ok(report) => Some(report),
+            Err(error) => {
+                eprintln!("nav: failed to write {}: {error}", path.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let load_start = Instant::now();
-    let loaded = target.load(viewport_width, viewport_height);
+    let loaded = target.load(
+        viewport_width,
+        viewport_height,
+        #[cfg(feature = "scripts")]
+        report.as_ref().map(report::Report::observer),
+    );
     let load_time = load_start.elapsed();
+    // The report ends before the layout, which it does not need.
+    #[cfg(feature = "scripts")]
+    if let Some(report) = &report {
+        report.finish(&loaded, load_time);
+    }
     match loaded {
         Ok(page) => {
             let origin = match page.source().path() {
@@ -278,8 +313,14 @@ impl Target {
         }
     }
 
-    /// Loads the target for a viewport of `width` by `height` CSS pixels.
-    fn load(&self, width: f32, height: f32) -> Result<Page, Box<dyn std::error::Error>> {
+    /// Loads the target for a viewport of `width` by `height` CSS pixels;
+    /// `observer` hears what becomes of its scripts.
+    fn load(
+        &self,
+        width: f32,
+        height: f32,
+        #[cfg(feature = "scripts")] observer: Option<nav_engine::ScriptObserver>,
+    ) -> Result<Page, Box<dyn std::error::Error>> {
         #[cfg(feature = "scripts")]
         {
             // The page's scripts run in the viewport the page is laid out
@@ -297,21 +338,21 @@ impl Target {
             // visible, a choice by HTML's definition (the browser's own
             // notion of being shown), fixed while the scripts run.
             let visibility = nav_engine::Visibility::Visible;
-            let page = match self {
-                Self::Path(path) => {
-                    let url = nav_engine::file_url(path).ok_or("cannot make a URL of the path")?;
-                    PageLoader::offline()
-                        .with_scripts(true)
-                        .with_viewport(viewport)
-                        .with_visibility(visibility)
-                        .load(&url)?
-                }
-                Self::Url(url) => PageLoader::new()
-                    .with_scripts(true)
-                    .with_viewport(viewport)
-                    .with_visibility(visibility)
-                    .load(url)?,
+            let (loader, url) = match self {
+                Self::Path(path) => (
+                    PageLoader::offline(),
+                    nav_engine::file_url(path).ok_or("cannot make a URL of the path")?,
+                ),
+                Self::Url(url) => (PageLoader::new(), url.clone()),
             };
+            let mut loader = loader
+                .with_scripts(true)
+                .with_viewport(viewport)
+                .with_visibility(visibility);
+            if let Some(observer) = observer {
+                loader = loader.with_script_observer(observer);
+            }
+            let page = loader.load(&url)?;
             for line in page.script_output() {
                 eprintln!("{line}");
             }

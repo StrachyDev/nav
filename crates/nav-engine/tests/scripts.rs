@@ -6,8 +6,11 @@
 
 #![cfg(feature = "scripts")]
 
+use std::sync::{Arc, Mutex};
+
 use nav_engine::{
-    Display, Document, NodeData, NodeId, Page, PageLoader, Url, Viewport, Visibility, file_url,
+    Display, Document, NodeData, NodeId, NotRun, Page, PageLoader, ScriptErrorKind, ScriptObserver,
+    ScriptOutcome, ScriptRecord, ScriptTask, Url, Viewport, Visibility, file_url,
 };
 
 /// Serves `response`, raw, to one request on the loopback interface.
@@ -281,4 +284,145 @@ fn scripts_see_their_url_and_the_brand() {
             "nav-js: Unsupported: `isSecureContext` of the window is not supported yet: the embedder gave no URL, or one whose answer is not checked"
         ]
     );
+}
+
+/// The page keeps what became of each `<script>` element, data blocks and
+/// skipped scripts included, then of the events and timers after them;
+/// an observer hears each start before its outcome.
+#[test]
+fn records_what_became_of_each_script() {
+    let heard: Arc<Mutex<Vec<ScriptRecord>>> = Arc::default();
+    let observer: ScriptObserver = {
+        let heard = Arc::clone(&heard);
+        Arc::new(move |record: &ScriptRecord| {
+            heard.lock().expect("not poisoned").push(record.clone());
+        })
+    };
+    let page = PageLoader::offline()
+        .with_scripts(true)
+        .with_script_observer(observer)
+        .load_html(
+            Url::parse("about:blank").expect("a URL"),
+            "<script>var a = 1;</script><script>function* g() {}</script>\
+             <script type=application/ld+json>{}</script><script nomodule>a = 2;</script>\
+             <script type=module>a = 3;</script><script src='nowhere:x'></script>\
+             <script>throw new Error('x');</script>\
+             <script>addEventListener('load', () => { null.y; });</script>",
+        );
+    let element = |index: usize, src: Option<&str>, bytes: Option<usize>| ScriptTask::Element {
+        index,
+        src: src.map(str::to_owned),
+        bytes,
+    };
+    let records = page.script_records();
+    let failed = |record: &ScriptRecord| match &record.outcome {
+        ScriptOutcome::Failed(error) => (error.kind(), error.message().to_owned()),
+        outcome => panic!("not a failure: {outcome:?}"),
+    };
+    assert_eq!(records.len(), 12, "{records:#?}");
+    assert_eq!(
+        records[0],
+        ScriptRecord {
+            task: element(0, None, Some(10)),
+            outcome: ScriptOutcome::Ran
+        }
+    );
+    assert_eq!(records[1].task, element(1, None, Some(16)));
+    assert_eq!(
+        failed(&records[1]),
+        (
+            ScriptErrorKind::Unsupported,
+            "generator functions are not supported".to_owned()
+        )
+    );
+    assert_eq!(
+        records[2].outcome,
+        ScriptOutcome::NotRun(NotRun::DataBlock("application/ld+json".to_owned()))
+    );
+    assert_eq!(records[3].outcome, ScriptOutcome::NotRun(NotRun::NoModule));
+    assert_eq!(records[4].outcome, ScriptOutcome::NotRun(NotRun::Module));
+    assert_eq!(records[5].task, element(5, Some("nowhere:x"), None));
+    assert!(matches!(
+        records[5].outcome,
+        ScriptOutcome::NotRun(NotRun::Fetch(_))
+    ));
+    assert_eq!(
+        failed(&records[6]),
+        (ScriptErrorKind::Uncaught, "Error: x".to_owned())
+    );
+    assert_eq!(records[7].outcome, ScriptOutcome::Ran);
+    assert_eq!(
+        records[8],
+        ScriptRecord {
+            task: ScriptTask::Event("DOMContentLoaded"),
+            outcome: ScriptOutcome::Ran
+        }
+    );
+    // The exception of a listener is reported, and `load` goes on.
+    assert_eq!(
+        records[9..11],
+        [
+            ScriptRecord {
+                task: ScriptTask::Event("load"),
+                outcome: ScriptOutcome::Reported(
+                    "TypeError: Cannot read properties of null (reading 'y')".to_owned()
+                )
+            },
+            ScriptRecord {
+                task: ScriptTask::Event("load"),
+                outcome: ScriptOutcome::Ran
+            }
+        ]
+    );
+    assert_eq!(
+        records[11],
+        ScriptRecord {
+            task: ScriptTask::Timers,
+            outcome: ScriptOutcome::Ran
+        }
+    );
+    // The observer heard the same records, each task that ran announced
+    // first: four scripts, two events and the timers.
+    let heard = heard.lock().expect("not poisoned");
+    let outcomes: Vec<&ScriptRecord> = heard
+        .iter()
+        .filter(|record| record.outcome != ScriptOutcome::Started)
+        .collect();
+    assert_eq!(outcomes, records.iter().collect::<Vec<_>>());
+    assert_eq!(heard.len(), records.len() + 7);
+    assert_eq!(
+        heard[0],
+        ScriptRecord {
+            task: element(0, None, Some(10)),
+            outcome: ScriptOutcome::Started
+        }
+    );
+    // What the page printed is as before.
+    assert_eq!(
+        page.script_output(),
+        [
+            "nav-js: Unsupported: generator functions are not supported",
+            "nav-js: script skipped: module scripts are not supported yet",
+            "nav-js: script skipped: nowhere:x: unsupported URL scheme `nowhere:`",
+            "Uncaught Error: x",
+            "Uncaught TypeError: Cannot read properties of null (reading 'y')",
+        ]
+    );
+}
+
+/// A page keeps the status of the response it came in, error pages
+/// included, and its scripts run.
+#[test]
+fn pages_keep_the_status_of_their_response() {
+    let body = "<script>console.log('ran')</script>";
+    let page = PageLoader::new()
+        .with_scripts(true)
+        .load(&serve_once(format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )))
+        .expect("loads");
+    assert_eq!(page.source().status(), Some(404));
+    assert_eq!(page.script_output(), ["ran"]);
+    assert_eq!(load("<p>").source().status(), None);
 }

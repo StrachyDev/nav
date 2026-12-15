@@ -34,6 +34,10 @@ pub use nav_dom_js::Viewport;
 #[cfg(feature = "scripts")]
 pub use nav_dom_js::Visibility;
 pub use nav_html::QuirksMode;
+/// The errors that stop a page's scripts, and their kinds, with the
+/// `scripts` feature.
+#[cfg(feature = "scripts")]
+pub use nav_js::{Error as ScriptError, ErrorKind as ScriptErrorKind};
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
 pub use nav_net::{AddressError, FetchError, Fetcher, Url, file_url, parse_address, search_url};
 pub use nav_paint::{
@@ -42,4 +46,7 @@ pub use nav_paint::{
 };
 pub use nav_text::{FontFace, GlyphBitmap, LineMetrics, TextEngine, TextStyle};
 pub use page::Page;
+/// What becomes of a page's scripts, with the `scripts` feature.
+#[cfg(feature = "scripts")]
+pub use scripts::{NotRun, ScriptObserver, ScriptOutcome, ScriptRecord, ScriptTask};
 pub use source::{Source, SourceError};

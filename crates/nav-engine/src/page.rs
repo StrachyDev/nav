@@ -37,6 +37,9 @@ pub struct Page {
     /// The realm of the page's scripts, when they run.
     #[cfg(feature = "scripts")]
     scripts: Option<crate::scripts::Scripts>,
+    /// What became of the page's scripts while it loaded.
+    #[cfg(feature = "scripts")]
+    script_records: Vec<crate::ScriptRecord>,
 }
 
 impl Page {
@@ -69,7 +72,8 @@ impl Page {
     /// keeps their realm, for [`Page::click`].
     /// `viewport`, when the embedder knows it, is what the scripts see as
     /// the window's size, and `visibility` whether the page is shown, fixed
-    /// for its life.
+    /// for its life. `observer` hears what becomes of each script as they
+    /// run; [`Page::script_records`] keeps it.
     #[cfg(feature = "scripts")]
     pub fn from_source_with_scripts(
         source: Source,
@@ -77,26 +81,29 @@ impl Page {
         text: Arc<TextEngine>,
         viewport: Option<crate::Viewport>,
         visibility: Option<crate::Visibility>,
+        observer: Option<&crate::ScriptObserver>,
     ) -> Self {
         let mut parsed = nav_html::parse_with_options(
             source.text(),
             nav_html::ParseOptions::default().scripting_enabled(true),
         );
         let base_url = document_base_url(parsed.document(), source.url());
-        let scripts = crate::scripts::Scripts::run(
+        let run = crate::scripts::Scripts::run(
             &source,
             parsed.document(),
             &base_url,
             fetcher,
             viewport,
             visibility,
+            observer,
         );
-        let scripts = scripts.map(|(scripts, document)| {
+        let scripts = run.scripts.map(|(scripts, document)| {
             parsed.set_document(document);
             scripts
         });
         let mut page = Self::build(source, parsed, fetcher, text);
         page.scripts = scripts;
+        page.script_records = run.records;
         page
     }
 
@@ -153,6 +160,14 @@ impl Page {
             .map_or(&[], crate::scripts::Scripts::output)
     }
 
+    /// What became of the page's scripts while it loaded, in the order
+    /// they ran: each `<script>` element, then the events and timers after
+    /// them, and the setup steps that failed; empty when they do not run.
+    #[cfg(feature = "scripts")]
+    pub fn script_records(&self) -> &[crate::ScriptRecord] {
+        &self.script_records
+    }
+
     fn build(
         source: Source,
         parsed: ParsedDocument,
@@ -178,6 +193,8 @@ impl Page {
             text,
             #[cfg(feature = "scripts")]
             scripts: None,
+            #[cfg(feature = "scripts")]
+            script_records: Vec::new(),
         }
     }
 

@@ -11,6 +11,13 @@ description = "Command-line harness for the Nav browser engine."
 name = "nav"
 path = "src/main.rs"
 
+# Measures how much of a list of sites Nav runs, with `nav
+# --script-report` (corpus/README.md): only useful with the scripts.
+[[bin]]
+name = "nav-corpus"
+path = "src/corpus/main.rs"
+required-features = ["scripts"]
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 nav-engine = { path = "../nav-engine" }

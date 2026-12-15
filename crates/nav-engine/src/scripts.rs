@@ -14,6 +14,14 @@
 //! document, behaves differently here. Module scripts and data blocks are
 //! skipped. The page keeps its realm: a click runs its listeners, and the
 //! document they leave replaces the page's.
+//!
+//! What becomes of each script, and of the setup, events and timers
+//! around them, is kept as [`ScriptRecord`]s, and told to a
+//! [`ScriptObserver`] as the scripts run: what measures how much of the
+//! web Nav runs (`corpus/README.md`).
+
+use std::fmt;
+use std::sync::Arc;
 
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_net::{Fetcher, Url, decode_text};
@@ -25,10 +33,183 @@ pub(crate) struct Scripts {
     output: Vec<String>,
 }
 
-/// A script to run: its text, or why it did not load.
-enum Script {
-    Text(String),
-    Failed(String),
+/// What became of one script of a page, or of a step around the scripts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRecord {
+    /// What ran, or should have.
+    pub task: ScriptTask,
+    /// What became of it.
+    pub outcome: ScriptOutcome,
+}
+
+/// What a [`ScriptRecord`] is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptTask {
+    /// A `<script>` element of the document.
+    Element {
+        /// Its rank among the HTML `<script>` elements of the document, in
+        /// tree order, from 0: data blocks and skipped scripts count.
+        index: usize,
+        /// Its `src`, resolved against the document's base URL, or as
+        /// written when it does not resolve; `None` for an inline script.
+        src: Option<String>,
+        /// The length of its text in bytes, once decoded to UTF-8, when the
+        /// engine has it: not for a script it did not fetch.
+        bytes: Option<usize>,
+    },
+    /// The listeners of an event the engine fires once the scripts have
+    /// run: `DOMContentLoaded` at the document, then `load` at the window.
+    Event(&'static str),
+    /// The timers and tasks due at once, after `load`.
+    Timers,
+    /// A step of the page's setup, before its scripts: `realm` (starting
+    /// the page's realm), `response`, `navigator`, `visibility`,
+    /// `viewport`.
+    Setup(&'static str),
+}
+
+/// What became of a [`ScriptTask`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptOutcome {
+    /// It is about to run. Only a [`ScriptObserver`] hears it, before the
+    /// task runs, so that a run that never ends, or that takes the process
+    /// down, names what was running; the page keeps the outcome alone.
+    Started,
+    /// It threw an exception where the engine goes on, such as in an event
+    /// listener or a timer, which the engine reported as a browser's
+    /// console shows it, and it went on: this is the message, from a line
+    /// of the page's output starting with `Uncaught ` (a line the script
+    /// printed that starts the same way counts too). Comes before the
+    /// task's outcome.
+    Reported(String),
+    /// It ran to its end; for [`ScriptTask::Timers`], every task due did.
+    Ran,
+    /// It stopped on an error, whose kind says why: the engine refused it
+    /// ([`nav_js::ErrorKind::Unsupported`]), a limit stopped it, it threw an
+    /// exception it did not catch, its text is not JavaScript Nav parses,
+    /// or the engine failed. For [`ScriptTask::Timers`], one record for
+    /// each task that failed.
+    Failed(nav_js::Error),
+    /// The engine did not run it.
+    NotRun(NotRun),
+}
+
+/// Why the engine did not run a `<script>` element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRun {
+    /// A module script (`type="module"`), which Nav does not run yet.
+    Module,
+    /// A classic script with `nomodule`, which a browser that runs modules,
+    /// Chrome included, skips too.
+    NoModule,
+    /// A `type` that is not JavaScript, lowercased and trimmed: a data
+    /// block, which no browser runs (`application/ld+json`, `importmap`,
+    /// `text/template`…).
+    DataBlock(String),
+    /// Its `src` answered this HTTP status, not a success: a browser does
+    /// not run it either.
+    Status(u16),
+    /// Its `src` could not be fetched: the error.
+    Fetch(String),
+    /// Its `src` is not a URL.
+    BadUrl,
+    /// The page's realm did not start, so no script ran.
+    Realm,
+}
+
+impl NotRun {
+    /// The line `nav` and the viewer print for it, after `nav-js: script
+    /// skipped: `, given the `src` of its [`ScriptTask::Element`]; `None`
+    /// for what is skipped silently, as browsers do.
+    fn skipped_line(&self, src: Option<&str>) -> Option<String> {
+        let src = src.unwrap_or_default();
+        match self {
+            Self::Module => Some("module scripts are not supported yet".to_owned()),
+            Self::Status(status) => Some(format!("{src} answered {status}")),
+            Self::Fetch(error) => Some(format!("{src}: {error}")),
+            Self::BadUrl => Some(format!("cannot resolve the script {src}")),
+            Self::NoModule | Self::DataBlock(_) | Self::Realm => None,
+        }
+    }
+}
+
+/// Hears the [`ScriptRecord`]s of a page as its scripts run, each task's
+/// [`ScriptOutcome::Started`] first: see
+/// [`crate::PageLoader::with_script_observer`]. It is called on the thread
+/// that loads the page.
+pub type ScriptObserver = Arc<dyn Fn(&ScriptRecord) + Send + Sync>;
+
+/// A [`ScriptObserver`] a [`crate::PageLoader`] holds.
+#[derive(Clone)]
+pub(crate) struct Observer(pub(crate) ScriptObserver);
+
+impl fmt::Debug for Observer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ScriptObserver")
+    }
+}
+
+/// Keeps the records of a page's scripts, and tells them to its observer.
+struct Recorder<'a> {
+    observer: Option<&'a ScriptObserver>,
+    records: Vec<ScriptRecord>,
+}
+
+impl Recorder<'_> {
+    /// Tells the observer that `task` is about to run.
+    fn started(&self, task: &ScriptTask) {
+        if let Some(observer) = self.observer {
+            observer(&ScriptRecord {
+                task: task.clone(),
+                outcome: ScriptOutcome::Started,
+            });
+        }
+    }
+
+    /// Keeps what became of `task`, and tells the observer.
+    fn record(&mut self, task: ScriptTask, outcome: ScriptOutcome) {
+        let record = ScriptRecord { task, outcome };
+        if let Some(observer) = self.observer {
+            observer(&record);
+        }
+        self.records.push(record);
+    }
+
+    /// Keeps the exceptions reported while `task` ran, which `lines`, what
+    /// it printed, show.
+    fn reported(&mut self, task: &ScriptTask, lines: &[String]) {
+        for line in lines {
+            if let Some(message) = line.strip_prefix("Uncaught ") {
+                self.record(task.clone(), ScriptOutcome::Reported(message.to_owned()));
+            }
+        }
+    }
+
+    /// Keeps the outcome of a setup step that ran when it failed: they
+    /// fail rarely, so only failures are kept.
+    fn setup(&mut self, step: &'static str, result: Result<(), nav_js::Error>) {
+        if let Err(error) = result {
+            self.record(ScriptTask::Setup(step), ScriptOutcome::Failed(error));
+        }
+    }
+}
+
+/// A `<script>` element of the document, with its text or why it will not
+/// run.
+struct Script {
+    index: usize,
+    src: Option<String>,
+    body: Result<String, NotRun>,
+}
+
+impl Script {
+    fn task(&self) -> ScriptTask {
+        ScriptTask::Element {
+            index: self.index,
+            src: self.src.clone(),
+            bytes: self.body.as_ref().ok().map(String::len),
+        }
+    }
 }
 
 /// The MIME types of classic scripts, as the HTML standard lists them.
@@ -51,7 +232,8 @@ const JAVASCRIPT_TYPES: &[&str] = &[
     "text/x-javascript",
 ];
 
-/// The classic scripts of `document`, in tree order.
+/// The `<script>` elements of `document`, in tree order, with the text of
+/// the classic ones, fetched for those with `src`.
 fn collect(document: &Document, base: &Url, fetcher: &Fetcher) -> Vec<Script> {
     let mut scripts = Vec::new();
     let mut stack = vec![document.root()];
@@ -69,6 +251,14 @@ fn collect(document: &Document, base: &Url, fetcher: &Fetcher) -> Vec<Script> {
         if element.namespace() != HTML_NAMESPACE || element.name() != "script" {
             continue;
         }
+        let index = scripts.len();
+        let raw_src = element.attribute("src");
+        let url =
+            raw_src.map(|src| base.join(src.trim_matches(|ch: char| ch.is_ascii_whitespace())));
+        let src = match (&url, raw_src) {
+            (Some(Ok(url)), _) => Some(url.as_str().to_owned()),
+            (_, src) => src.map(str::to_owned),
+        };
         let kind = element
             .attribute("type")
             .map(|kind| kind.trim().to_ascii_lowercase());
@@ -76,43 +266,37 @@ fn collect(document: &Document, base: &Url, fetcher: &Fetcher) -> Vec<Script> {
             None | Some("") => true,
             Some(kind) => JAVASCRIPT_TYPES.contains(&kind),
         };
-        if !classic {
-            if kind.as_deref() == Some("module") {
-                scripts.push(Script::Failed(
-                    "module scripts are not supported yet".to_owned(),
-                ));
+        let body = if !classic {
+            match kind {
+                Some(kind) if kind == "module" => Err(NotRun::Module),
+                kind => Err(NotRun::DataBlock(kind.unwrap_or_default())),
             }
-            continue;
-        }
-        if element.attribute("nomodule").is_some() {
-            continue;
-        }
-        match element.attribute("src") {
-            Some(src) => match base.join(src.trim_matches(|ch: char| ch.is_ascii_whitespace())) {
-                Ok(url) => match fetcher.fetch(&url) {
-                    Ok(resource) if resource.is_success() => scripts.push(Script::Text(
-                        decode_text(resource.body(), resource.charset()),
-                    )),
-                    Ok(resource) => scripts.push(Script::Failed(format!(
-                        "{url} answered {}",
-                        resource.status()
-                    ))),
-                    Err(error) => scripts.push(Script::Failed(format!("{url}: {error}"))),
-                },
-                Err(_) => scripts.push(Script::Failed(format!("cannot resolve the script {src}"))),
-            },
-            None => {
-                let mut text = String::new();
-                for child in document.children(node) {
-                    if let Some(NodeData::Text(data)) =
-                        document.node(child).map(nav_dom::Node::data)
-                    {
-                        text.push_str(data);
+        } else if element.attribute("nomodule").is_some() {
+            Err(NotRun::NoModule)
+        } else {
+            match url {
+                Some(Ok(url)) => match fetcher.fetch(&url) {
+                    Ok(resource) if resource.is_success() => {
+                        Ok(decode_text(resource.body(), resource.charset()))
                     }
+                    Ok(resource) => Err(NotRun::Status(resource.status())),
+                    Err(error) => Err(NotRun::Fetch(error.to_string())),
+                },
+                Some(Err(_)) => Err(NotRun::BadUrl),
+                None => {
+                    let mut text = String::new();
+                    for child in document.children(node) {
+                        if let Some(NodeData::Text(data)) =
+                            document.node(child).map(nav_dom::Node::data)
+                        {
+                            text.push_str(data);
+                        }
+                    }
+                    Ok(text)
                 }
-                scripts.push(Script::Text(text));
             }
-        }
+        };
+        scripts.push(Script { index, src, body });
     }
     scripts
 }
@@ -126,10 +310,34 @@ fn error_line(error: &nav_js::Error) -> String {
     }
 }
 
+/// Keeps what became of the event of `task`, and prints its error.
+fn event_outcome(
+    recorder: &mut Recorder<'_>,
+    output: &mut Vec<String>,
+    task: ScriptTask,
+    result: Result<nav_js::Value, nav_js::Error>,
+) {
+    match result {
+        Ok(_) => recorder.record(task, ScriptOutcome::Ran),
+        Err(error) => {
+            output.push(error_line(&error));
+            recorder.record(task, ScriptOutcome::Failed(error));
+        }
+    }
+}
+
+/// What running the scripts of a page gave: the realm with the document
+/// the scripts left, unless the realm failed, and the records.
+pub(crate) struct Run {
+    pub(crate) scripts: Option<(Scripts, Document)>,
+    pub(crate) records: Vec<ScriptRecord>,
+}
+
 impl Scripts {
     /// Runs the scripts of `source`, whose parse is `document`, in
     /// `viewport` and with `visibility` if the embedder gave them, and
-    /// returns the realm with the document they left.
+    /// returns the realm with the document they left, and what became of
+    /// each script, told to `observer` as they run.
     pub(crate) fn run(
         source: &crate::Source,
         document: &Document,
@@ -137,10 +345,31 @@ impl Scripts {
         fetcher: &Fetcher,
         viewport: Option<nav_dom_js::Viewport>,
         visibility: Option<nav_dom_js::Visibility>,
-    ) -> Option<(Self, Document)> {
+        observer: Option<&ScriptObserver>,
+    ) -> Run {
         let scripts = collect(document, base, fetcher);
-        let mut page =
-            nav_dom_js::Page::new(source.text(), nav_js::Limits::default(), false).ok()?;
+        let mut recorder = Recorder {
+            observer,
+            records: Vec::new(),
+        };
+        let mut page = match nav_dom_js::Page::new(source.text(), nav_js::Limits::default(), false)
+        {
+            Ok(page) => page,
+            Err(error) => {
+                recorder.record(ScriptTask::Setup("realm"), ScriptOutcome::Failed(error));
+                for script in scripts {
+                    let reason = script.body.as_ref().err().cloned();
+                    recorder.record(
+                        script.task(),
+                        ScriptOutcome::NotRun(reason.unwrap_or(NotRun::Realm)),
+                    );
+                }
+                return Run {
+                    scripts: None,
+                    records: recorder.records,
+                };
+            }
+        };
         let mut output = Vec::new();
         // What the response said: the document's URL, which says whether
         // the page is a secure context, and its policies, which Nav does
@@ -149,9 +378,11 @@ impl Scripts {
             url: Some(source.url().as_str().to_owned()),
             security_policies: source.security_policies().to_vec(),
         };
-        if let Err(error) = page.set_response(response) {
-            output.push(error_line(&error));
+        let result = page.set_response(response);
+        if let Err(error) = &result {
+            output.push(error_line(error));
         }
+        recorder.setup("response", result);
         // What the browser is, from the fetcher that loads the page: the
         // `User-Agent` it sends, and the name and version that header
         // gives, whether it reaches the network; `nav-net` keeps no
@@ -165,59 +396,85 @@ impl Scripts {
                 version: nav_net::VERSION.to_owned(),
             }),
         };
-        if let Err(error) = page.set_navigator(navigator) {
-            output.push(error_line(&error));
+        let result = page.set_navigator(navigator);
+        if let Err(error) = &result {
+            output.push(error_line(error));
         }
-        if let Some(visibility) = visibility
-            && let Err(error) = page.set_visibility(visibility)
-        {
-            output.push(error_line(&error));
+        recorder.setup("navigator", result);
+        if let Some(visibility) = visibility {
+            let result = page.set_visibility(visibility);
+            if let Err(error) = &result {
+                output.push(error_line(error));
+            }
+            recorder.setup("visibility", result);
         }
         if let Some(viewport) = viewport {
             // The first viewport fires nothing.
             let (result, lines) = page.set_viewport(viewport);
+            recorder.reported(&ScriptTask::Setup("viewport"), &lines);
+            output.extend(lines);
+            if let Err(error) = &result {
+                output.push(error_line(error));
+            }
+            recorder.setup("viewport", result.map(|_| ()));
+        }
+        for script in scripts {
+            let task = script.task();
+            match script.body {
+                Ok(source) => {
+                    recorder.started(&task);
+                    let (result, lines) = page.run_script(&source);
+                    recorder.reported(&task, &lines);
+                    output.extend(lines);
+                    match result {
+                        Ok(_) => recorder.record(task, ScriptOutcome::Ran),
+                        Err(error) => {
+                            output.push(error_line(&error));
+                            recorder.record(task, ScriptOutcome::Failed(error));
+                        }
+                    }
+                }
+                Err(reason) => {
+                    if let Some(line) = reason.skipped_line(script.src.as_deref()) {
+                        output.push(format!("nav-js: script skipped: {line}"));
+                    }
+                    recorder.record(task, ScriptOutcome::NotRun(reason));
+                }
+            }
+        }
+        let task = ScriptTask::Event("DOMContentLoaded");
+        recorder.started(&task);
+        let (result, lines) = page.fire_at_document("DOMContentLoaded", true, false);
+        recorder.reported(&task, &lines);
+        output.extend(lines);
+        event_outcome(&mut recorder, &mut output, task, result);
+        // The page's subresources are loaded with the document, after the
+        // scripts: `load` comes at once.
+        let task = ScriptTask::Event("load");
+        recorder.started(&task);
+        let (result, lines) = page.fire_at_window("load");
+        recorder.reported(&task, &lines);
+        output.extend(lines);
+        event_outcome(&mut recorder, &mut output, task, result);
+        recorder.started(&ScriptTask::Timers);
+        let mut failed = false;
+        for (result, lines) in page.advance(0.0) {
+            recorder.reported(&ScriptTask::Timers, &lines);
             output.extend(lines);
             if let Err(error) = result {
                 output.push(error_line(&error));
+                recorder.record(ScriptTask::Timers, ScriptOutcome::Failed(error));
+                failed = true;
             }
         }
-        for script in scripts {
-            match script {
-                Script::Text(source) => {
-                    let (result, lines) = page.run_script(&source);
-                    output.extend(lines);
-                    if let Err(error) = result {
-                        output.push(error_line(&error));
-                    }
-                }
-                Script::Failed(reason) => output.push(format!("nav-js: script skipped: {reason}")),
-            }
-        }
-        let (result, lines) = page.fire_at_document("DOMContentLoaded", true, false);
-        output.extend(lines);
-        if let Err(error) = result {
-            output.push(error_line(&error));
-        }
-        // The page's subresources are loaded with the document, after the
-        // scripts: `load` comes at once.
-        let (result, lines) = page.fire_at_window("load");
-        output.extend(lines);
-        if let Err(error) = result {
-            output.push(error_line(&error));
+        if !failed {
+            recorder.record(ScriptTask::Timers, ScriptOutcome::Ran);
         }
         let mut scripts = Self { page, output };
-        scripts.advance(0.0);
-        let document = scripts.page.document()?;
-        Some((scripts, document))
-    }
-
-    /// Moves the page's clock on by `ms`, running the timers due.
-    pub(crate) fn advance(&mut self, ms: f64) {
-        for (result, lines) in self.page.advance(ms) {
-            self.output.extend(lines);
-            if let Err(error) = result {
-                self.output.push(error_line(&error));
-            }
+        let scripts = scripts.page.document().map(|document| (scripts, document));
+        Run {
+            scripts,
+            records: recorder.records,
         }
     }
 

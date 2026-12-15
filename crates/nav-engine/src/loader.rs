@@ -29,6 +29,9 @@ pub struct PageLoader {
     /// Whether the pages are shown, if the embedder said it.
     #[cfg(feature = "scripts")]
     visibility: Option<crate::Visibility>,
+    /// Who hears what becomes of the scripts of the pages, if anyone.
+    #[cfg(feature = "scripts")]
+    observer: Option<crate::scripts::Observer>,
 }
 
 impl PageLoader {
@@ -53,6 +56,8 @@ impl PageLoader {
             viewport: None,
             #[cfg(feature = "scripts")]
             visibility: None,
+            #[cfg(feature = "scripts")]
+            observer: None,
         }
     }
 
@@ -83,6 +88,16 @@ impl PageLoader {
         self
     }
 
+    /// Tells `observer` what becomes of each script of the pages this
+    /// loader builds, as they run (see [`crate::ScriptRecord`]); the page
+    /// keeps the same records, [`Page::script_records`]. An observer hears
+    /// them even when the load never ends.
+    #[cfg(feature = "scripts")]
+    pub fn with_script_observer(mut self, observer: crate::ScriptObserver) -> Self {
+        self.observer = Some(crate::scripts::Observer(observer));
+        self
+    }
+
     /// Returns the fetcher used for documents and subresources.
     pub fn fetcher(&self) -> &Fetcher {
         &self.fetcher
@@ -98,7 +113,8 @@ impl PageLoader {
         let resource = self.fetcher.fetch(url)?;
         let html = document_html(&resource)?;
         let source = Source::from_text(resource.url().clone(), html)
-            .with_security_policies(resource.security_policies().to_vec());
+            .with_security_policies(resource.security_policies().to_vec())
+            .with_status(resource.status());
         Ok(self.load_source(source))
     }
 
@@ -118,6 +134,7 @@ impl PageLoader {
                 Arc::clone(&self.text),
                 self.viewport,
                 self.visibility,
+                self.observer.as_ref().map(|observer| &observer.0),
             );
         }
         Page::from_source(source, &self.fetcher, Arc::clone(&self.text))

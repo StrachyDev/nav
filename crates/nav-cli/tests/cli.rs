@@ -315,6 +315,183 @@ fn scripts_see_the_requested_viewport() {
     assert_eq!(stderr, "640 480 1 0 0\n");
 }
 
+/// With the `scripts` feature, `--script-report` writes what became of
+/// each script: one that runs, one the engine refuses, one that throws,
+/// an external one, a module it skips; the default output is unchanged.
+#[cfg(feature = "scripts")]
+#[test]
+fn reports_what_became_of_each_script() {
+    let directory = test_dir("cli-script-report");
+    let path = directory.join("page.html");
+    let report = directory.join("report.tsv");
+    fs::write(directory.join("app.js"), "var fromApp = 1;").expect("write script");
+    let html = "<!doctype html><title>Report</title><script>var ok = 1;</script>\
+                <script>new ArrayBuffer(8);</script><script>null.x;</script>\
+                <script src=app.js></script><script type=module>1</script>";
+    fs::write(&path, html).expect("write fixture");
+
+    let output = run(&[
+        path.as_os_str(),
+        "--script-report".as_ref(),
+        report.as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("<title>"), "{stdout}");
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert_eq!(
+        stderr,
+        "nav-js: Unsupported: the global `ArrayBuffer` is not supported yet\n\
+         Uncaught TypeError: Cannot read properties of null (reading 'x')\n\
+         nav-js: script skipped: module scripts are not supported yet\n"
+    );
+    let report = fs::read_to_string(&report).expect("a report");
+    let lines: Vec<Vec<&str>> = report
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    assert_eq!(lines[0], ["# nav script report 1"]);
+    // Backslashes, in a Windows path, are escaped.
+    let target = path.to_str().expect("a UTF-8 path").replace('\\', "\\\\");
+    assert_eq!(lines[1], ["target", target.as_str()]);
+    // Every record has nine fields; the milliseconds, the sixth, vary.
+    let records: Vec<String> = lines
+        .iter()
+        .filter(|fields| matches!(fields[0], "script" | "event" | "timers" | "setup"))
+        .map(|fields| {
+            assert_eq!(fields.len(), 9, "{fields:?}");
+            let name = fields[2].rsplit('/').next().unwrap_or_default();
+            [
+                fields[0], fields[1], name, fields[3], fields[4], fields[6], fields[8],
+            ]
+            .join("|")
+        })
+        .collect();
+    assert_eq!(
+        records,
+        [
+            "script|0||11|started||",
+            "script|0||11|ran||",
+            "script|1||19|started||",
+            "script|1||19|failed|Unsupported|the global `ArrayBuffer` is not supported yet",
+            "script|2||7|started||",
+            "script|2||7|failed|Uncaught|TypeError: Cannot read properties of null (reading 'x')",
+            "script|3|app.js|16|started||",
+            "script|3|app.js|16|ran||",
+            "script|4|||not-run|module|",
+            "event||DOMContentLoaded||started||",
+            "event||DOMContentLoaded||ran||",
+            "event||load||started||",
+            "event||load||ran||",
+            "timers||||started||",
+            "timers||||ran||",
+        ]
+    );
+    let page = &lines[lines.len() - 2];
+    assert_eq!(page[0], "page");
+    assert!(page[1].starts_with("file://") && page[1].ends_with("/page.html"));
+    assert_eq!(page[2..], ["200", &html.len().to_string(), "Report"]);
+    assert_eq!(lines[lines.len() - 1][0], "end");
+}
+
+/// Without the `scripts` feature, nav cannot report on scripts.
+#[cfg(not(feature = "scripts"))]
+#[test]
+fn script_report_needs_the_scripts_feature() {
+    let output = run(&[
+        std::ffi::OsStr::new("page.html"),
+        "--script-report".as_ref(),
+        "report.tsv".as_ref(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert!(stderr.contains("--script-report needs nav built with the `scripts` feature"));
+}
+
+/// With the `scripts` feature, `nav-corpus` loads each site of a list in
+/// its own `nav`, and sums up the reports.
+#[cfg(feature = "scripts")]
+#[test]
+fn corpus_runs_each_site_and_sums_up() {
+    let directory = test_dir("cli-corpus");
+    let out = directory.join("out");
+    let _ = fs::remove_dir_all(&out);
+    let good = directory.join("good.html");
+    let refused = directory.join("refused.html");
+    fs::write(
+        &good,
+        "<!doctype html><title>Good</title><script>var a = 1;</script>",
+    )
+    .expect("write fixture");
+    fs::write(
+        &refused,
+        "<!doctype html><title>Refused</title><script>new ArrayBuffer(8);</script>\
+         <script>notDeclared();</script><script type=application/ld+json>{}</script>",
+    )
+    .expect("write fixture");
+    let url = |path: &Path| {
+        let path = path.to_str().expect("a UTF-8 path").replace('\\', "/");
+        format!("file:///{}", path.trim_start_matches('/'))
+    };
+    let sites = directory.join("sites.txt");
+    fs::write(
+        &sites,
+        format!("# a list\n{}\n\n{}\n", url(&good), url(&refused)),
+    )
+    .expect("write list");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nav-corpus"))
+        .arg("run")
+        .arg(&sites)
+        .arg(&out)
+        .args(["--jobs", "2", "--timeout", "60", "--label", "test"])
+        .arg("--nav")
+        .arg(env!("CARGO_BIN_EXE_nav"))
+        .output()
+        .expect("run nav-corpus");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary = fs::read_to_string(out.join("summary.md")).expect("a summary");
+    assert!(
+        summary.contains("| mesurés (rapport complet) | 2 |"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("tous les scripts vont au bout : **1 sur 2**"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("| 1 | the global `ArrayBuffer` is not supported yet | 1 | 1 | 0 |"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("| 1 | `ReferenceError: … is not defined` | 1 | 1 | 0 | 0 |"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("| `application/ld+json` | 1 | 1 |"),
+        "{summary}"
+    );
+    assert!(out.join("reports").join("001.tsv").exists());
+    // The summary can be written again from the reports.
+    fs::remove_file(out.join("summary.md")).expect("remove the summary");
+    let output = Command::new(env!("CARGO_BIN_EXE_nav-corpus"))
+        .arg("summarize")
+        .arg(&out)
+        .output()
+        .expect("run nav-corpus");
+    assert!(output.status.success());
+    assert_eq!(
+        fs::read_to_string(out.join("summary.md")).expect("a summary"),
+        summary
+    );
+}
+
 /// With the `scripts` feature, the page is visible, and the browser is
 /// what it says it is: a file is read offline.
 #[cfg(feature = "scripts")]

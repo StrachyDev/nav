@@ -22,6 +22,8 @@ pub struct Source {
     text: String,
     /// The `Content-Security-Policy` values of the response it came in.
     security_policies: Vec<String>,
+    /// The status of the response it came in, when it was fetched.
+    status: Option<u16>,
 }
 
 impl Source {
@@ -46,6 +48,7 @@ impl Source {
             path: Some(path),
             text,
             security_policies: Vec::new(),
+            status: None,
         })
     }
 
@@ -61,6 +64,7 @@ impl Source {
             path,
             text: text.into(),
             security_policies: Vec::new(),
+            status: None,
         }
     }
 
@@ -69,6 +73,19 @@ impl Source {
     pub fn with_security_policies(mut self, policies: Vec<String>) -> Self {
         self.security_policies = policies;
         self
+    }
+
+    /// The same source, from a response with this status: an HTTP status,
+    /// or 200 for what `nav-net` read from a file or a `data:` URL.
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    /// Returns the status of the response the document came in, when a
+    /// [`crate::PageLoader`] fetched it; `None` otherwise.
+    pub fn status(&self) -> Option<u16> {
+        self.status
     }
 
     /// Returns the `Content-Security-Policy` values of the response the
