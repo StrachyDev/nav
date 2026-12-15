@@ -1117,9 +1117,12 @@ impl ViewerApp {
         if self.layout.is_some() && self.layout_key == key {
             return;
         }
-        let layout = self
-            .page()
-            .layout_with_viewport(viewport.0 as f32 / self.zoom, viewport.1 as f32 / self.zoom);
+        let css_width = viewport.0 as f32 / self.zoom;
+        let css_height = viewport.1 as f32 / self.zoom;
+        // `@media` depends on the CSS pixel width, which changes on resize
+        // and zoom. Restyle before building the layout so both agree.
+        self.page.set_viewport_width(css_width);
+        let layout = self.page().layout_with_viewport(css_width, css_height);
         self.layout = Some(layout);
         self.layout_key = key;
         self.generation += 1;

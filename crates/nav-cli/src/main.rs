@@ -10,8 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use nav_engine::{
-    Canvas, Color, DEFAULT_VIEWPORT_WIDTH, LayoutTree, NodeData, NodeId, Page, PageLoader,
-    ScrollSnapType, Url,
+    Canvas, Color, LayoutTree, NodeData, NodeId, Page, PageLoader, ScrollSnapType, Url,
 };
 
 mod layout;
@@ -92,16 +91,18 @@ fn main() -> ExitCode {
 
     let load_start = Instant::now();
     let loaded = if scripts {
-        target.load_scripted(scripts_reference).map(|scripted| {
-            let info = ScriptInfo {
-                count: scripted.script_count(),
-                console: scripted.console().to_vec(),
-                errors: scripted.errors().to_vec(),
-            };
-            (scripted.into_page(), Some(info))
-        })
+        target
+            .load_scripted(scripts_reference, viewport_width)
+            .map(|scripted| {
+                let info = ScriptInfo {
+                    count: scripted.script_count(),
+                    console: scripted.console().to_vec(),
+                    errors: scripted.errors().to_vec(),
+                };
+                (scripted.into_page(), Some(info))
+            })
     } else {
-        target.load().map(|page| (page, None))
+        target.load(viewport_width).map(|page| (page, None))
     };
     let load_time = load_start.elapsed();
     match loaded {
@@ -133,15 +134,9 @@ fn main() -> ExitCode {
             print!("{}", styles::dump(page.document(), page.styles()));
 
             let layout_start = Instant::now();
-            // `Page` already computed the cascade for the default viewport.
-            // Only pay for a second style tree when `--width` changes it.
-            let viewport_styles;
-            let styles = if viewport_width == DEFAULT_VIEWPORT_WIDTH {
-                page.styles()
-            } else {
-                viewport_styles = page.styles_for_viewport(viewport_width);
-                &viewport_styles
-            };
+            // The page was loaded with `--width`, so its styles already
+            // reflect any `@media` conditions for this viewport.
+            let styles = page.styles();
             let layout = LayoutTree::build_with_viewport_and_images_and_text(
                 page.document(),
                 styles,
@@ -318,23 +313,26 @@ impl Target {
         }
     }
 
-    fn load(&self) -> Result<Page, Box<dyn std::error::Error>> {
+    fn load(&self, viewport_width: f32) -> Result<Page, Box<dyn std::error::Error>> {
         match self {
-            Self::Path(path) => Ok(Page::load(path)?),
-            Self::Url(url) => Ok(PageLoader::new().load(url)?),
+            Self::Path(path) => Ok(Page::load_with_viewport(path, viewport_width)?),
+            Self::Url(url) => Ok(PageLoader::new().load_with_viewport(url, viewport_width)?),
         }
     }
 
     fn load_scripted(
         &self,
         reference: bool,
+        viewport_width: f32,
     ) -> Result<nav_browser::ScriptedPage, Box<dyn std::error::Error>> {
-        match self {
-            Self::Path(path) => Ok(nav_browser::Browser::offline()
+        let mut scripted = match self {
+            Self::Path(path) => nav_browser::Browser::offline()
                 .reference(reference)
-                .load_file(path)?),
-            Self::Url(url) => Ok(nav_browser::Browser::new().reference(reference).load(url)?),
-        }
+                .load_file(path)?,
+            Self::Url(url) => nav_browser::Browser::new().reference(reference).load(url)?,
+        };
+        scripted.set_viewport_width(viewport_width);
+        Ok(scripted)
     }
 }
 

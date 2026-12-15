@@ -8,8 +8,9 @@ use std::sync::Arc;
 use nav_css::{
     AlignItems, AlignSelf, BoxSizing, Clear, ComputedStyle, Dimension, Display, FlexDirection,
     FlexWrap, FloatSide, FontStyle, FontWeight, GridAutoFlow, GridPlacement, JustifyContent,
-    LineHeight, MaxHeight, MinHeight, Overflow, Position, ScrollSnapAlign, ScrollSnapType,
-    StyleTree, TextAlign, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    LineHeight, MaxHeight, MinHeight, Overflow, Position, PseudoElement, ScrollSnapAlign,
+    ScrollSnapType, StyleTree, TextAlign, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
+    WhiteSpace,
 };
 use nav_dom::{Document, HTML_NAMESPACE, NodeData, NodeId};
 use nav_text::{FontFace, TextEngine, TextStyle};
@@ -58,12 +59,6 @@ enum BoxKind {
     LineBreak,
     /// A replaced image element.
     Image(std::sync::Arc<ImageData>),
-    /// A pseudo-element (`::before` or `::after`).
-    #[allow(dead_code)]
-    PseudoElement {
-        name: String,
-        is_before: bool,
-    },
 }
 
 /// Decoded RGBA image data used by replaced image boxes.
@@ -1394,8 +1389,12 @@ impl LayoutTree {
         {
             kind = BoxKind::Block;
         }
+        // Generated content is laid out as a child of its originating
+        // element: `::before` first, `::after` last.
         let mut children = Vec::new();
+        self.push_pseudo_box(styles, node, PseudoElement::Before, &mut children);
         self.collect_children(document, styles, node, &mut children, images);
+        self.push_pseudo_box(styles, node, PseudoElement::After, &mut children);
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
 
@@ -1410,6 +1409,46 @@ impl LayoutTree {
             children,
             line_height,
         })
+    }
+
+    /// Adds the generated text box for one pseudo-element, if any.
+    ///
+    /// Pseudo-elements are not DOM nodes, so they reuse the element's node id
+    /// for hit testing and paint, but carry their own computed style.
+    fn push_pseudo_box(
+        &mut self,
+        styles: &StyleTree,
+        node: NodeId,
+        pseudo: PseudoElement,
+        out: &mut Vec<BoxId>,
+    ) {
+        let Some(style) = styles.shared_pseudo(node, pseudo) else {
+            return;
+        };
+        if style.display == Display::None {
+            return;
+        }
+        let Some(content) = style.content.as_deref() else {
+            return;
+        };
+        let normalized = normalize_text(content);
+        if normalized.is_empty() {
+            return;
+        }
+        let transformed = transform_text(&normalized, style.text_transform);
+        let line_height = used_line_height(&self.text, &style);
+        let id = self.push(LayoutBox {
+            node: Some(node),
+            kind: BoxKind::Text(transformed),
+            style,
+            content: Rect::ZERO,
+            padding: Edges::ZERO,
+            margin: Edges::ZERO,
+            border: Edges::ZERO,
+            children: Vec::new(),
+            line_height,
+        });
+        out.push(id);
     }
 
     fn collect_children(
@@ -1472,7 +1511,7 @@ impl LayoutTree {
         kind: &BoxKind,
         children: Vec<BoxId>,
     ) -> Vec<BoxId> {
-        if !matches!(kind, BoxKind::Block | BoxKind::PseudoElement { .. }) {
+        if !matches!(kind, BoxKind::Block) {
             return children;
         }
         let has_block = children.iter().any(|id| self.boxes[id.index()].is_block());
@@ -1563,10 +1602,7 @@ impl LayoutTree {
         y: f32,
         top_margin: f32,
     ) {
-        if matches!(
-            self.boxes[box_id.index()].kind,
-            BoxKind::Image(_) | BoxKind::PseudoElement { .. }
-        ) {
+        if matches!(self.boxes[box_id.index()].kind, BoxKind::Image(_)) {
             self.layout_replaced(box_id, containing, y, false);
             return;
         }
@@ -1888,10 +1924,7 @@ impl LayoutTree {
     fn establishes_formatting_context(&self, box_id: BoxId) -> bool {
         let b = &self.boxes[box_id.index()];
         b.style.position.is_out_of_flow()
-            || !matches!(
-                b.kind,
-                BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::PseudoElement { .. }
-            )
+            || !matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
             || b.style.overflow != Overflow::Visible
             || b.style.overflow_x != Overflow::Visible
             || b.style.overflow_y != Overflow::Visible
@@ -1968,10 +2001,8 @@ impl LayoutTree {
     /// padding, an auto (or zero) height and no content height.
     fn collapses_through_margins(&self, box_id: BoxId) -> bool {
         let b = &self.boxes[box_id.index()];
-        matches!(
-            b.kind,
-            BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::PseudoElement { .. }
-        ) && b.padding == Edges::ZERO
+        matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
+            && b.padding == Edges::ZERO
             && b.border == Edges::ZERO
             && b.content.height == 0.0
             && match b.style.height {
@@ -2401,7 +2432,7 @@ impl LayoutTree {
                 let b = &self.boxes[id.index()];
                 (
                     b.style.height == Dimension::Auto,
-                    matches!(b.kind, BoxKind::Image(_) | BoxKind::PseudoElement { .. }),
+                    matches!(b.kind, BoxKind::Image(_)),
                     matches!(b.kind, BoxKind::Text(_)),
                     b.style.align_self.resolve(style.align_items),
                     b.style.justify_self.resolve(style.justify_items),
@@ -3023,7 +3054,7 @@ impl LayoutTree {
         };
         let edges = UsedEdges::from_style(&style, container.width);
         let text = matches!(kind, BoxKind::Text(_));
-        let replaced = matches!(kind, BoxKind::Image(_) | BoxKind::PseudoElement { .. });
+        let replaced = matches!(kind, BoxKind::Image(_));
         let main_override = forced_main.or(initial_main);
         let forced_content = main_override.map(|outer| {
             let extra = if is_row {
@@ -3040,7 +3071,6 @@ impl LayoutTree {
                 let b = &mut self.boxes[box_id.index()];
                 let (intrinsic_w, intrinsic_h) = match &b.kind {
                     BoxKind::Image(image) => (image.width as f32, image.height as f32),
-                    BoxKind::PseudoElement { .. } => (1.0, 1.0),
                     _ => (1.0, 1.0),
                 };
                 if is_row {
@@ -3110,7 +3140,7 @@ impl LayoutTree {
                 b.border = edges.border;
                 b.margin = edges.margin;
             }
-            if matches!(kind, BoxKind::Flex | BoxKind::PseudoElement { .. }) {
+            if matches!(kind, BoxKind::Flex) {
                 self.layout_flex_children(box_id);
             } else {
                 self.layout_block_children(box_id);
@@ -3514,7 +3544,6 @@ impl LayoutTree {
             BoxKind::InlineBlock => {
                 self.layout_inline_block(box_id, inline, out);
             }
-            BoxKind::PseudoElement { .. } => {}
             BoxKind::Image(_) => {
                 let containing = Rect {
                     x: inline.start_x,
@@ -3730,7 +3759,6 @@ impl LayoutTree {
                     max_line = max_line.max(line);
                     line = 0.0;
                 }
-                BoxKind::PseudoElement { .. } => {}
                 BoxKind::Image(image) => {
                     let intrinsic = image.width as f32;
                     let width = match b.style.width {
@@ -3774,7 +3802,6 @@ impl LayoutTree {
             let b = &self.boxes[box_id.index()];
             let (w, h) = match &b.kind {
                 BoxKind::Image(image) => (image.width as f32, image.height as f32),
-                BoxKind::PseudoElement { .. } => (1.0, 1.0),
                 _ => (0.0, 0.0),
             };
             (b.style.clone(), w.max(1.0), h.max(1.0))

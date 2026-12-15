@@ -4626,3 +4626,32 @@ fn text_exactly_fitting_its_container_stays_on_one_line() {
         "a line whose advance equals the container width must not wrap"
     );
 }
+
+#[test]
+fn generated_pseudo_content_surrounds_element_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    text(&mut document, paragraph, "middle");
+
+    let sheets = [StyleSheet::parse(
+        "p::before { content: \"[\"; } p::after { content: \"]\"; }",
+    )];
+    let styles = StyleTree::compute(&document, &sheets);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let paragraph_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(paragraph) && !candidate.children().is_empty())
+        .expect("paragraph box");
+    let texts: Vec<&str> = paragraph_box
+        .children()
+        .iter()
+        .filter_map(|id| layout.get(*id))
+        .filter_map(|child| child.text())
+        .collect();
+    assert_eq!(texts, ["[", "middle", "]"]);
+}

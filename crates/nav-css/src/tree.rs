@@ -9,16 +9,20 @@ use std::sync::Arc;
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::program::StyleProgram;
-use crate::selector::INLINE_SPECIFICITY;
+use crate::selector::{INLINE_SPECIFICITY, PseudoElement};
 use crate::style::{
     BorderColors, BorderRadius, BorderStyles, ComputedStyle, Declaration, Dimension, Display,
     Edges, LetterSpacingSpec, LineHeight, LineHeightSpec, MarginValue, Margins, MaxHeight,
     MinHeight, Padding,
 };
-use crate::stylesheet::{Origin, StyleSheet, parse_style_attribute};
+use crate::stylesheet::{Origin, ParsedDeclaration, StyleSheet, parse_style_attribute};
 
 /// Default viewport width used to evaluate media queries.
 pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
+
+/// Sentinel for an absent pseudo-element style. Style id zero is the shared
+/// initial style, so it cannot double as "no pseudo-element".
+const NO_PSEUDO_STYLE: u32 = u32::MAX;
 
 /// Computed styles indexed by node.
 ///
@@ -34,6 +38,9 @@ pub struct StyleTree {
     styles: Vec<Arc<ComputedStyle>>,
     /// One index into `styles` per arena slot, indexed by `NodeId::index`.
     style_ids: Vec<u32>,
+    /// Generated pseudo-element styles per arena slot: `[::before, ::after]`.
+    /// [`NO_PSEUDO_STYLE`] means no rule generated that pseudo-element.
+    pseudo_ids: Vec<[u32; 2]>,
 }
 
 impl StyleTree {
@@ -78,6 +85,7 @@ impl StyleTree {
         let initial = ComputedStyle::initial();
         let mut pool = StylePool::new(&initial);
         let mut style_ids = vec![0u32; document.node_count()];
+        let mut pseudo_ids = vec![[NO_PSEUDO_STYLE; 2]; document.node_count()];
 
         let root_element = document.children(document.root()).find(|&node| {
             matches!(
@@ -98,8 +106,10 @@ impl StyleTree {
             };
             let style = compute_style(document, root_element, &initial, &context, true);
             root_font_size = style.font_size;
+            let pseudo = compute_pseudo_ids(document, root_element, &style, &context, &mut pool);
             let root_id = pool.intern(style);
             style_ids[root_element.index()] = root_id;
+            pseudo_ids[root_element.index()] = pseudo;
             let context = ComputeContext {
                 program,
                 viewport_width,
@@ -112,6 +122,7 @@ impl StyleTree {
                     root_id,
                     &context,
                     &mut style_ids,
+                    &mut pseudo_ids,
                     &mut pool,
                 );
             }
@@ -126,12 +137,21 @@ impl StyleTree {
             if Some(child) == root_element {
                 continue;
             }
-            compute_node(document, child, 0, &context, &mut style_ids, &mut pool);
+            compute_node(
+                document,
+                child,
+                0,
+                &context,
+                &mut style_ids,
+                &mut pseudo_ids,
+                &mut pool,
+            );
         }
 
         Self {
             styles: pool.styles,
             style_ids,
+            pseudo_ids,
         }
     }
 
@@ -148,6 +168,26 @@ impl StyleTree {
     pub fn shared(&self, node: NodeId) -> Option<Arc<ComputedStyle>> {
         let id = *self.style_ids.get(node.index())? as usize;
         self.styles.get(id).cloned()
+    }
+
+    /// Returns the computed style generated for a pseudo-element of `node`.
+    pub fn pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<&ComputedStyle> {
+        let slot = pseudo.index()?;
+        let id = *self.pseudo_ids.get(node.index())?.get(slot)?;
+        if id == NO_PSEUDO_STYLE {
+            return None;
+        }
+        self.styles.get(id as usize).map(Arc::as_ref)
+    }
+
+    /// Returns a shared handle to a generated pseudo-element style.
+    pub fn shared_pseudo(&self, node: NodeId, pseudo: PseudoElement) -> Option<Arc<ComputedStyle>> {
+        let slot = pseudo.index()?;
+        let id = *self.pseudo_ids.get(node.index())?.get(slot)?;
+        if id == NO_PSEUDO_STYLE {
+            return None;
+        }
+        self.styles.get(id as usize).cloned()
     }
 
     /// Returns how many distinct computed styles the tree retains.
@@ -180,17 +220,20 @@ fn compute_node(
     parent_id: u32,
     context: &ComputeContext<'_>,
     style_ids: &mut [u32],
+    pseudo_ids: &mut [[u32; 2]],
     pool: &mut StylePool,
 ) {
     let style = {
         let parent_style = pool.styles[parent_id as usize].as_ref();
         compute_style(document, node, parent_style, context, false)
     };
+    let pseudo = compute_pseudo_ids(document, node, &style, context, pool);
     let id = pool.intern(style);
     style_ids[node.index()] = id;
+    pseudo_ids[node.index()] = pseudo;
 
     for child in document.children(node) {
-        compute_node(document, child, id, context, style_ids, pool);
+        compute_node(document, child, id, context, style_ids, pseudo_ids, pool);
     }
 }
 
@@ -234,6 +277,89 @@ fn compute_element(
         .attribute("style")
         .map(parse_style_attribute)
         .unwrap_or_default();
+    let mut style = compute_cascade(
+        document,
+        node,
+        element,
+        parent_style,
+        context,
+        is_root,
+        &inline,
+        None,
+    );
+    style.pseudo_element = has_pseudo_rules(document, node, element, context);
+    style
+}
+
+/// Computes and interns the `::before`/`::after` styles generated by an
+/// element. Absent pseudo-elements use [`NO_PSEUDO_STYLE`].
+fn compute_pseudo_ids(
+    document: &Document,
+    node: NodeId,
+    element_style: &ComputedStyle,
+    context: &ComputeContext<'_>,
+    pool: &mut StylePool,
+) -> [u32; 2] {
+    let mut ids = [NO_PSEUDO_STYLE; 2];
+    if !element_style.pseudo_element {
+        return ids;
+    }
+    let Some(NodeData::Element(element)) = document.node(node).map(Node::data) else {
+        return ids;
+    };
+    for pseudo in [PseudoElement::Before, PseudoElement::After] {
+        let style = compute_cascade(
+            document,
+            node,
+            element,
+            element_style,
+            context,
+            false,
+            // Inline declarations target the element itself, never its
+            // pseudo-elements.
+            &[],
+            Some(pseudo),
+        );
+        if let Some(slot) = pseudo.index() {
+            ids[slot] = pool.intern(style);
+        }
+    }
+    ids
+}
+
+/// Whether any applicable rule targets a pseudo-element of `node`.
+fn has_pseudo_rules(
+    document: &Document,
+    node: NodeId,
+    element: &Element,
+    context: &ComputeContext<'_>,
+) -> bool {
+    let mut candidates = Vec::new();
+    context.program.candidates(element, &mut candidates);
+    candidates.into_iter().any(|rule_index| {
+        let rule = context.program.rule(rule_index);
+        context.program.media_matches(rule, context.viewport_width)
+            && context.program.selectors(rule).iter().any(|selector| {
+                selector
+                    .pseudo_element()
+                    .is_some_and(|pseudo| selector.matches_pseudo(document, node, pseudo))
+            })
+    })
+}
+
+/// Applies the cascade for one target: the element itself or one of its
+/// generated pseudo-elements.
+#[allow(clippy::too_many_arguments)]
+fn compute_cascade(
+    document: &Document,
+    node: NodeId,
+    element: &Element,
+    parent_style: &ComputedStyle,
+    context: &ComputeContext<'_>,
+    is_root: bool,
+    inline: &[ParsedDeclaration],
+    pseudo: Option<PseudoElement>,
+) -> ComputedStyle {
     let mut matched: Vec<(Priority, &Declaration)> = Vec::new();
     let mut candidates = Vec::new();
 
@@ -247,7 +373,7 @@ fn compute_element(
             .program
             .selectors(rule)
             .iter()
-            .filter(|selector| selector.matches(document, node))
+            .filter(|selector| selector.matches_with(document, node, pseudo))
             .map(|selector| selector.specificity())
             .max();
         let Some(specificity) = specificity else {
@@ -446,6 +572,7 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
     std::mem::discriminant(&style.align_items).hash(hasher);
     std::mem::discriminant(&style.align_self).hash(hasher);
     style.order.hash(hasher);
+    style.content.hash(hasher);
     style.pseudo_element.hash(hasher);
     style.custom_properties.fingerprint().hash(hasher);
 }

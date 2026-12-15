@@ -317,3 +317,77 @@ fn renders_a_cached_layout_with_scroll_offsets() {
 
     assert_eq!(cached.pixels(), expected.pixels());
 }
+
+#[test]
+fn loads_and_restyles_at_the_actual_viewport_width() {
+    let directory = test_dir("page-real-viewport");
+    let path = directory.join("media.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <style>@media (min-width: 600px) { p { color: rgb(1, 2, 3); } }</style>\
+         </head><body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let narrow = Page::load_with_viewport(&path, 400.0).expect("load narrow page");
+    let document = narrow.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+    assert_eq!(narrow.viewport_width(), 400.0);
+    assert_eq!(
+        narrow.style(paragraph).expect("narrow style").color,
+        Color::BLACK
+    );
+
+    let wide = Page::load_with_viewport(&path, 900.0).expect("load wide page");
+    let document = wide.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+    assert_eq!(
+        wide.style(paragraph).expect("wide style").color,
+        Color::rgb(1, 2, 3)
+    );
+
+    let mut page = Page::load(&path).expect("load default page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+    assert!(page.set_viewport_width(400.0));
+    assert_eq!(page.style(paragraph).expect("restyled").color, Color::BLACK);
+    assert!(!page.set_viewport_width(400.0));
+}
+
+#[test]
+fn layout_reevaluates_media_queries_for_its_viewport() {
+    let directory = test_dir("page-layout-real-viewport");
+    let path = directory.join("media-width.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><head>\
+         <style>@media (min-width: 600px) { p { width: 120px; } }</style>\
+         </head><body><p>Hello</p></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let document = page.document();
+    let html = find_element(document, document.root(), "html").expect("html");
+    let paragraph = find_element(document, html, "p").expect("p");
+
+    let narrow = page.layout(400.0);
+    let narrow_box = narrow
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(paragraph) && !candidate.children().is_empty())
+        .expect("narrow paragraph box");
+    assert!(narrow_box.content().width > 300.0);
+
+    let wide = page.layout(900.0);
+    let wide_box = wide
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(paragraph) && !candidate.children().is_empty())
+        .expect("wide paragraph box");
+    assert_eq!(wide_box.content().width, 120.0);
+}

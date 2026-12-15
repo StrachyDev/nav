@@ -9,7 +9,7 @@ use nav_html::ParsedDocument;
 use nav_net::{FetchError, Fetcher, Resource, Url, decode_html, decode_text};
 use nav_text::TextEngine;
 
-use crate::{Page, Source};
+use crate::{DEFAULT_VIEWPORT_WIDTH, Page, Source};
 
 /// Loads pages by URL.
 ///
@@ -54,18 +54,35 @@ impl PageLoader {
     /// document, as other browsers do. Other types are reported as
     /// [`LoadError::UnsupportedType`].
     pub fn load(&self, url: &Url) -> Result<Page, LoadError> {
+        self.load_with_viewport(url, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Fetches `url` and computes styles for `viewport_width`.
+    pub fn load_with_viewport(&self, url: &Url, viewport_width: f32) -> Result<Page, LoadError> {
         let resource = self.fetcher.fetch(url)?;
         let html = document_html(&resource)?;
-        Ok(self.load_html(resource.url().clone(), html))
+        Ok(self.load_html_with_viewport(resource.url().clone(), html, viewport_width))
     }
 
     /// Builds a page from HTML that is already in memory, such as an error
     /// page, resolving its subresources against `url`.
     pub fn load_html(&self, url: Url, html: impl Into<String>) -> Page {
-        Page::from_source(
+        self.load_html_with_viewport(url, html, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Builds a page from in-memory HTML and computes styles for
+    /// `viewport_width`.
+    pub fn load_html_with_viewport(
+        &self,
+        url: Url,
+        html: impl Into<String>,
+        viewport_width: f32,
+    ) -> Page {
+        Page::from_source_with_viewport(
             Source::from_text(url, html),
             &self.fetcher,
             Arc::clone(&self.text),
+            viewport_width,
         )
     }
 
@@ -82,7 +99,24 @@ impl PageLoader {
     /// Builds a page from a document already parsed, and possibly changed by
     /// scripts, sharing this loader's fetcher and fonts.
     pub fn load_parsed(&self, source: Source, parsed: ParsedDocument) -> Page {
-        Page::from_parsed(source, parsed, &self.fetcher, Arc::clone(&self.text))
+        self.load_parsed_with_viewport(source, parsed, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Builds a page from an already parsed document and computes styles for
+    /// `viewport_width`.
+    pub fn load_parsed_with_viewport(
+        &self,
+        source: Source,
+        parsed: ParsedDocument,
+        viewport_width: f32,
+    ) -> Page {
+        Page::from_parsed_with_viewport(
+            source,
+            parsed,
+            &self.fetcher,
+            Arc::clone(&self.text),
+            viewport_width,
+        )
     }
 }
 

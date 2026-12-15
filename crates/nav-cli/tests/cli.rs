@@ -318,3 +318,42 @@ fn renders_a_horizontal_scroll_container_at_a_requested_offset() {
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(stdout.contains("rendered 360x600"));
 }
+
+#[test]
+fn media_queries_use_the_requested_viewport_width() {
+    let directory = test_dir("cli-media-viewport");
+    let path = directory.join("media.html");
+    fs::write(
+        &path,
+        "<!doctype html><style>@media (min-width: 600px) { p { color: red; } }</style><p>Hello</p>",
+    )
+    .expect("write fixture");
+
+    let narrow = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--width"),
+        std::ffi::OsStr::new("400"),
+    ]);
+    assert!(
+        narrow.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&narrow.stderr)
+    );
+    let narrow_stdout = String::from_utf8(narrow.stdout).expect("stdout is UTF-8");
+    assert!(narrow_stdout.contains("<p> display: block; color: #000000"));
+    assert!(narrow_stdout.contains("<body> at (8, 16) size 384x"));
+
+    let wide = run(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("--width"),
+        std::ffi::OsStr::new("900"),
+    ]);
+    assert!(
+        wide.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&wide.stderr)
+    );
+    let wide_stdout = String::from_utf8(wide.stdout).expect("stdout is UTF-8");
+    assert!(wide_stdout.contains("<p> display: block; color: #ff0000"));
+    assert!(wide_stdout.contains("<body> at (8, 16) size 884x"));
+}

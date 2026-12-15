@@ -34,7 +34,7 @@ use std::fmt;
 use std::path::Path;
 
 use nav_dom::NodeId;
-use nav_engine::{LoadError, Page, PageLoader, Source, SourceError};
+use nav_engine::{DEFAULT_VIEWPORT_WIDTH, LoadError, Page, PageLoader, Source, SourceError};
 use nav_html::{ParseOptions, ParsedDocument, QuirksMode, parse_with_options};
 use nav_js::Limits;
 use nav_net::Url;
@@ -51,6 +51,8 @@ pub struct ScriptedPage {
     parse_errors: Vec<String>,
     quirks_mode: QuirksMode,
     page: Page,
+    /// Width the host last asked for, kept across page rebuilds.
+    viewport_width: f32,
     script_count: usize,
     console: Vec<String>,
     errors: Vec<ScriptError>,
@@ -61,6 +63,18 @@ impl ScriptedPage {
     /// Returns the engine page, built from the document the scripts left.
     pub fn page(&self) -> &Page {
         &self.page
+    }
+
+    /// Returns the CSS pixel width used for the current styles.
+    pub fn viewport_width(&self) -> f32 {
+        self.viewport_width
+    }
+
+    /// Re-evaluates `@media` for `viewport_width`, keeping it for later
+    /// rebuilds after script mutations.
+    pub fn set_viewport_width(&mut self, viewport_width: f32) -> bool {
+        self.viewport_width = viewport_width;
+        self.page.set_viewport_width(viewport_width)
     }
 
     /// Consumes this value and returns the engine page, ending its realm.
@@ -174,7 +188,9 @@ impl ScriptedPage {
         }
         let parsed =
             ParsedDocument::from_parts(document, self.parse_errors.clone(), self.quirks_mode);
-        self.page = self.loader.load_parsed(self.source.clone(), parsed);
+        self.page =
+            self.loader
+                .load_parsed_with_viewport(self.source.clone(), parsed, self.viewport_width);
         Ok(true)
     }
 
@@ -296,6 +312,7 @@ impl Browser {
                 parse_errors,
                 quirks_mode,
                 page,
+                viewport_width: DEFAULT_VIEWPORT_WIDTH,
                 script_count: 0,
                 console: Vec::new(),
                 errors: Vec::new(),
@@ -321,6 +338,7 @@ impl Browser {
             parse_errors,
             quirks_mode,
             page,
+            viewport_width: DEFAULT_VIEWPORT_WIDTH,
             script_count: output.count,
             console: output.console,
             errors: output.errors,

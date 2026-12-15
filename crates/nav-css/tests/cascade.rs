@@ -6,9 +6,9 @@ use nav_css::{
     AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
     FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType,
-    StyleProgram, StyleSheet, StyleTree, TextAlign, TextDecoration, TextTransform, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    MaxHeight, MinHeight, Overflow, Padding, Position, PseudoElement, ScrollSnapAlign,
+    ScrollSnapType, StyleProgram, StyleSheet, StyleTree, TextAlign, TextDecoration, TextTransform,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -2788,4 +2788,131 @@ fn custom_properties_take_part_in_style_deduplication() {
     assert!(!std::ptr::eq(style(&tree, first), style(&tree, second)));
     assert_eq!(style(&tree, first_child).color, Color::RED);
     assert_eq!(style(&tree, second_child).color, Color::BLUE);
+}
+
+#[test]
+fn matches_before_and_after_selectors_separately() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "p { color: green; } \
+         p::before { content: \"[\"; color: red; } \
+         p:after { content: \"]\"; color: blue; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).color, Color::rgb(0, 128, 0));
+    assert_eq!(style(&tree, paragraph).content, None);
+    assert!(style(&tree, paragraph).pseudo_element);
+
+    let before = tree
+        .pseudo(paragraph, PseudoElement::Before)
+        .expect("::before style");
+    assert_eq!(before.content.as_deref(), Some("["));
+    assert_eq!(before.color, Color::rgb(255, 0, 0));
+
+    let after = tree
+        .pseudo(paragraph, PseudoElement::After)
+        .expect("::after style");
+    assert_eq!(after.content.as_deref(), Some("]"));
+    assert_eq!(after.color, Color::rgb(0, 0, 255));
+}
+
+#[test]
+fn pseudo_element_selectors_contribute_type_specificity() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "p::before { content: \"x\"; color: red; } \
+         *::before { color: blue; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let before = tree
+        .pseudo(paragraph, PseudoElement::Before)
+        .expect("::before style");
+    assert_eq!(before.color, Color::rgb(255, 0, 0));
+}
+
+#[test]
+fn unsupported_pseudo_elements_never_generate_styles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "p::first-line { content: \"x\"; color: red; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert!(!style(&tree, paragraph).pseudo_element);
+    assert_eq!(tree.pseudo(paragraph, PseudoElement::Before), None);
+    assert_eq!(tree.pseudo(paragraph, PseudoElement::After), None);
+}
+
+#[test]
+fn inline_styles_do_not_apply_to_pseudo_elements() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "content: \"inline\"; color: green")],
+    );
+
+    let sheets = [StyleSheet::parse("p::before { color: red; }")];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(style(&tree, paragraph).content.as_deref(), Some("inline"));
+    let before = tree
+        .pseudo(paragraph, PseudoElement::Before)
+        .expect("::before style");
+    assert_eq!(before.content, None);
+    assert_eq!(before.color, Color::rgb(255, 0, 0));
+}
+
+#[test]
+fn evaluates_media_queries_for_pseudo_element_styles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "@media (min-width: 600px) { p::before { content: \"wide\"; } } \
+         @media (max-width: 599px) { p::before { content: \"narrow\"; } }",
+    )];
+
+    let narrow = StyleTree::compute_with_viewport(&document, &sheets, 400.0);
+    assert_eq!(
+        narrow
+            .pseudo(paragraph, PseudoElement::Before)
+            .expect("narrow ::before")
+            .content
+            .as_deref(),
+        Some("narrow")
+    );
+
+    let wide = StyleTree::compute_with_viewport(&document, &sheets, 600.0);
+    assert_eq!(
+        wide.pseudo(paragraph, PseudoElement::Before)
+            .expect("wide ::before")
+            .content
+            .as_deref(),
+        Some("wide")
+    );
 }

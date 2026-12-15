@@ -2833,7 +2833,18 @@ fn parse_justify_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()
 }
 
 /// Parses the `content` property for `::before`/`::after` pseudo-elements.
-fn parse_content(input: &mut Parser<'_>) -> Result<String, ParseError<()>> {
-    let value = input.expect_string()?;
-    Ok(value.to_string())
+///
+/// Only literal strings are generated as boxes. `none` and `normal` mean no
+/// box; other values are rejected so they cannot be mistaken for text.
+fn parse_content(input: &mut Parser<'_>) -> Result<Option<String>, ParseError<()>> {
+    input.skip_whitespace();
+    match input.next_including_whitespace()? {
+        Token::Ident(name)
+            if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("normal") =>
+        {
+            Ok(None)
+        }
+        Token::QuotedString(value) => Ok(Some(value.to_string())),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }

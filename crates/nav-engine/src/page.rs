@@ -32,6 +32,9 @@ pub struct Page {
     parsed: ParsedDocument,
     program: StyleProgram,
     styles: StyleTree,
+    /// Width the stored styles were computed for, so `@media` matches the
+    /// viewport used by layout and paint.
+    viewport_width: f32,
     images: HashMap<NodeId, Arc<ImageData>>,
     text: Arc<TextEngine>,
 }
@@ -43,11 +46,20 @@ impl Page {
     /// references are ignored, which keeps this entry point deterministic.
     /// Use [`crate::PageLoader`] to load pages and resources by URL.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SourceError> {
+        Self::load_with_viewport(path, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Loads a local UTF-8 file and computes styles for `viewport_width`.
+    pub fn load_with_viewport(
+        path: impl AsRef<Path>,
+        viewport_width: f32,
+    ) -> Result<Self, SourceError> {
         let source = Source::load(path)?;
-        Ok(Self::from_source(
+        Ok(Self::from_source_with_viewport(
             source,
             &Fetcher::offline(),
             Arc::new(TextEngine::embedded()),
+            viewport_width,
         ))
     }
 
@@ -57,7 +69,23 @@ impl Page {
     /// Subresources that fail to load are skipped, as browsers do: a missing
     /// stylesheet or image never fails the page.
     pub fn from_source(source: Source, fetcher: &Fetcher, text: Arc<TextEngine>) -> Self {
-        Self::from_source_with_options(source, fetcher, text, ParseOptions::default())
+        Self::from_source_with_viewport(source, fetcher, text, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Parses `source` and computes styles for `viewport_width`.
+    pub fn from_source_with_viewport(
+        source: Source,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+        viewport_width: f32,
+    ) -> Self {
+        Self::from_source_with_options_with_viewport(
+            source,
+            fetcher,
+            text,
+            ParseOptions::default(),
+            viewport_width,
+        )
     }
 
     /// Parses `source` with explicit HTML parser options, loads its
@@ -68,8 +96,26 @@ impl Page {
         text: Arc<TextEngine>,
         options: ParseOptions,
     ) -> Self {
+        Self::from_source_with_options_with_viewport(
+            source,
+            fetcher,
+            text,
+            options,
+            DEFAULT_VIEWPORT_WIDTH,
+        )
+    }
+
+    /// Parses `source` with explicit HTML parser options and computes styles
+    /// for `viewport_width`.
+    pub fn from_source_with_options_with_viewport(
+        source: Source,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+        options: ParseOptions,
+        viewport_width: f32,
+    ) -> Self {
         let parsed = parse_with_options(source.text(), options);
-        Self::from_parsed(source, parsed, fetcher, text)
+        Self::from_parsed_with_viewport(source, parsed, fetcher, text, viewport_width)
     }
 
     /// Builds a page from a document that was already parsed, and possibly
@@ -85,14 +131,25 @@ impl Page {
         fetcher: &Fetcher,
         text: Arc<TextEngine>,
     ) -> Self {
+        Self::from_parsed_with_viewport(source, parsed, fetcher, text, DEFAULT_VIEWPORT_WIDTH)
+    }
+
+    /// Builds a page from an already parsed document, computing styles for
+    /// `viewport_width`.
+    pub fn from_parsed_with_viewport(
+        source: Source,
+        parsed: ParsedDocument,
+        fetcher: &Fetcher,
+        text: Arc<TextEngine>,
+        viewport_width: f32,
+    ) -> Self {
         let base_url = document_base_url(parsed.document(), source.url());
         let (stylesheets, images) =
             load_subresources(parsed.document(), &base_url, source.url(), fetcher);
         // Compiling moves the parsed rules into flat arenas, so the author AST
         // does not survive the initial cascade.
         let program = StyleProgram::from_stylesheets(stylesheets);
-        let styles =
-            StyleTree::compute_with_program(parsed.document(), &program, DEFAULT_VIEWPORT_WIDTH);
+        let styles = StyleTree::compute_with_program(parsed.document(), &program, viewport_width);
 
         Self {
             source,
@@ -100,6 +157,7 @@ impl Page {
             parsed,
             program,
             styles,
+            viewport_width,
             images,
             text,
         }
@@ -240,6 +298,29 @@ impl Page {
         StyleTree::compute_with_program(self.document(), &self.program, viewport_width)
     }
 
+    /// Returns the CSS pixel width the stored styles were computed for.
+    pub fn viewport_width(&self) -> f32 {
+        self.viewport_width
+    }
+
+    /// Re-evaluates `@media` for `viewport_width` and stores the result.
+    ///
+    /// The compiled program is reused, so no CSS is parsed again. Returns
+    /// whether the width changed; hosts should rebuild their layout when it
+    /// did, since `@media` can change any declared property.
+    pub fn set_viewport_width(&mut self, viewport_width: f32) -> bool {
+        if self.viewport_width == viewport_width {
+            return false;
+        }
+        // Compute into a local first: the program and document are borrowed
+        // from `self` while the old styles are still in place.
+        let styles =
+            StyleTree::compute_with_program(self.document(), &self.program, viewport_width);
+        self.styles = styles;
+        self.viewport_width = viewport_width;
+        true
+    }
+
     /// Returns the styles computed for every node of the document.
     pub fn styles(&self) -> &StyleTree {
         &self.styles
@@ -266,15 +347,38 @@ impl Page {
     }
 
     /// Builds a layout tree using both viewport dimensions.
+    ///
+    /// When the requested width differs from the stored cascade, `@media` is
+    /// re-evaluated into a temporary style tree so layout and paint agree on
+    /// the viewport even for callers that did not call `set_viewport_width`.
     pub fn layout_with_viewport(&self, viewport_width: f32, viewport_height: f32) -> LayoutTree {
-        LayoutTree::build_with_viewport_and_images_and_text(
+        self.build_layout_for_viewport(viewport_width, viewport_height)
+            .0
+    }
+
+    /// Builds layout and the canvas background from one cascade.
+    fn build_layout_for_viewport(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> (LayoutTree, nav_css::Color) {
+        let viewport_styles;
+        let styles = if self.viewport_width == viewport_width {
+            &self.styles
+        } else {
+            viewport_styles = self.styles_for_viewport(viewport_width);
+            &viewport_styles
+        };
+        let layout = LayoutTree::build_with_viewport_and_images_and_text(
             self.document(),
-            &self.styles,
+            styles,
             viewport_width,
             viewport_height,
             &self.images,
             Arc::clone(&self.text),
-        )
+        );
+        let background = canvas_background(self.document(), styles);
+        (layout, background)
     }
 
     /// Renders the page to an RGBA canvas.
@@ -301,13 +405,15 @@ impl Page {
         scroll_y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Canvas {
-        let layout = self.layout_with_viewport(viewport_width as f32, viewport_height as f32);
-        self.render_layout_with_scroll_offsets(
+        let (layout, background) =
+            self.build_layout_for_viewport(viewport_width as f32, viewport_height as f32);
+        self.render_layout_with_background(
             &layout,
             viewport_width,
             viewport_height,
             scroll_y,
             scroll_x,
+            background,
         )
     }
 

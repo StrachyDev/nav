@@ -58,11 +58,13 @@ fn compose(
     status: Option<&str>,
 ) -> Snapshot {
     let loader = PageLoader::offline();
-    let page = loader.load_html(Url::parse(START_URL).expect("URL"), start_page());
+    let mut page = loader.load_html(Url::parse(START_URL).expect("URL"), start_page());
     let text = Arc::new(page.text_engine().clone());
     let chrome_layout = ChromeLayout::new(width, scale);
     let viewport = (width, height - chrome_layout.height);
-    let layout = page.layout_with_viewport(viewport.0 as f32 / scale, viewport.1 as f32 / scale);
+    let css_width = viewport.0 as f32 / scale;
+    page.set_viewport_width(css_width);
+    let layout = page.layout_with_viewport(css_width, viewport.1 as f32 / scale);
     let page_canvas =
         page.render_layout_zoomed(&layout, viewport.0, viewport.1, 0.0, &HashMap::new(), scale);
 
