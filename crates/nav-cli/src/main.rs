@@ -137,12 +137,13 @@ fn main() -> ExitCode {
             // The page was loaded with `--width`, so its styles already
             // reflect any `@media` conditions for this viewport.
             let styles = page.styles();
-            let layout = LayoutTree::build_with_viewport_and_images_and_text(
+            let layout = LayoutTree::build_with_viewport_and_generated_images(
                 page.document(),
                 styles,
                 viewport_width,
                 viewport_height,
                 page.images(),
+                page.generated_images(),
                 page.text_engine().clone().into(),
             );
             let layout_time = layout_start.elapsed();

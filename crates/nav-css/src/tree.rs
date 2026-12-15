@@ -11,9 +11,9 @@ use nav_dom::{Document, Element, Node, NodeData, NodeId};
 use crate::program::StyleProgram;
 use crate::selector::{INLINE_SPECIFICITY, PseudoElement};
 use crate::style::{
-    BorderColors, BorderRadius, BorderStyles, ComputedStyle, Declaration, Dimension, Display,
-    Edges, LetterSpacingSpec, LineHeight, LineHeightSpec, MarginValue, Margins, MaxHeight,
-    MinHeight, Padding,
+    BorderColors, BorderRadius, BorderStyles, ComputedStyle, Content, ContentAtom, CounterStyle,
+    Declaration, Dimension, Display, Edges, LetterSpacingSpec, LineHeight, LineHeightSpec,
+    MarginValue, Margins, MaxHeight, MinHeight, Padding,
 };
 use crate::stylesheet::{Origin, ParsedDeclaration, StyleSheet, parse_style_attribute};
 
@@ -98,18 +98,31 @@ impl StyleTree {
         // size. Once the root element is computed, its size becomes the
         // reference for every descendant and for its own other properties.
         let mut root_font_size = initial.font_size;
+        let mut counters = Counters::default();
         if let Some(root_element) = root_element {
             let context = ComputeContext {
                 program,
                 viewport_width,
                 root_font_size,
             };
-            let style = compute_style(document, root_element, &initial, &context, true);
+            let mut style = compute_style(document, root_element, &initial, &context, true);
+            resolve_element_content(document, root_element, &mut style, &counters);
             root_font_size = style.font_size;
-            let pseudo = compute_pseudo_ids(document, root_element, &style, &context, &mut pool);
+            counters.enter(&style);
+            // `::before` is generated before the element's children, so it
+            // sees only counters set on ancestors and the element itself.
+            compute_pseudo(
+                document,
+                root_element,
+                &style,
+                PseudoElement::Before,
+                &context,
+                &mut pool,
+                &counters,
+                &mut pseudo_ids,
+            );
             let root_id = pool.intern(style);
             style_ids[root_element.index()] = root_id;
-            pseudo_ids[root_element.index()] = pseudo;
             let context = ComputeContext {
                 program,
                 viewport_width,
@@ -124,8 +137,23 @@ impl StyleTree {
                     &mut style_ids,
                     &mut pseudo_ids,
                     &mut pool,
+                    &mut counters,
                 );
             }
+            // `::after` comes last, after descendants have incremented the
+            // counters; its style needs the originating element's style again.
+            let root_style = Arc::clone(&pool.styles[root_id as usize]);
+            compute_pseudo(
+                document,
+                root_element,
+                &root_style,
+                PseudoElement::After,
+                &context,
+                &mut pool,
+                &counters,
+                &mut pseudo_ids,
+            );
+            counters.leave();
         }
 
         let context = ComputeContext {
@@ -145,6 +173,7 @@ impl StyleTree {
                 &mut style_ids,
                 &mut pseudo_ids,
                 &mut pool,
+                &mut counters,
             );
         }
 
@@ -214,6 +243,7 @@ struct ComputeContext<'a> {
     root_font_size: f32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_node(
     document: &Document,
     node: NodeId,
@@ -222,19 +252,56 @@ fn compute_node(
     style_ids: &mut [u32],
     pseudo_ids: &mut [[u32; 2]],
     pool: &mut StylePool,
+    counters: &mut Counters,
 ) {
-    let style = {
+    let mut style = {
         let parent_style = pool.styles[parent_id as usize].as_ref();
         compute_style(document, node, parent_style, context, false)
     };
-    let pseudo = compute_pseudo_ids(document, node, &style, context, pool);
+    resolve_element_content(document, node, &mut style, counters);
+    counters.enter(&style);
+    compute_pseudo(
+        document,
+        node,
+        &style,
+        PseudoElement::Before,
+        context,
+        pool,
+        counters,
+        pseudo_ids,
+    );
     let id = pool.intern(style);
     style_ids[node.index()] = id;
-    pseudo_ids[node.index()] = pseudo;
 
     for child in document.children(node) {
-        compute_node(document, child, id, context, style_ids, pseudo_ids, pool);
+        compute_node(
+            document, child, id, context, style_ids, pseudo_ids, pool, counters,
+        );
     }
+
+    let element_style = Arc::clone(&pool.styles[id as usize]);
+    compute_pseudo(
+        document,
+        node,
+        &element_style,
+        PseudoElement::After,
+        context,
+        pool,
+        counters,
+        pseudo_ids,
+    );
+    counters.leave();
+}
+
+/// Non-element nodes inherit presentation values from their parent but must
+/// not replay its counter declarations or generate content of their own.
+fn clear_generation(style: &mut ComputedStyle) {
+    style.counter_reset.clear();
+    style.counter_increment.clear();
+    style.pending_content = None;
+    style.content = None;
+    style.content_image = None;
+    style.pseudo_element = false;
 }
 
 fn compute_style(
@@ -258,9 +325,14 @@ fn compute_style(
             // Text nodes cannot be aligned independently: they follow the
             // inline box that contains them.
             style.vertical_align = crate::style::VerticalAlign::Baseline;
+            clear_generation(&mut style);
             style
         }
-        NodeData::Comment(_) => parent_style.clone(),
+        NodeData::Comment(_) => {
+            let mut style = parent_style.clone();
+            clear_generation(&mut style);
+            style
+        }
         NodeData::Doctype(_) | NodeData::Document => ComputedStyle::initial(),
     }
 }
@@ -291,40 +363,217 @@ fn compute_element(
     style
 }
 
-/// Computes and interns the `::before`/`::after` styles generated by an
-/// element. Absent pseudo-elements use [`NO_PSEUDO_STYLE`].
-fn compute_pseudo_ids(
+/// Computes and interns the style generated by one pseudo-element. Absent
+/// pseudo-elements keep [`NO_PSEUDO_STYLE`] in their slot.
+#[allow(clippy::too_many_arguments)]
+fn compute_pseudo(
     document: &Document,
     node: NodeId,
     element_style: &ComputedStyle,
+    pseudo: PseudoElement,
     context: &ComputeContext<'_>,
     pool: &mut StylePool,
-) -> [u32; 2] {
-    let mut ids = [NO_PSEUDO_STYLE; 2];
+    counters: &Counters,
+    pseudo_ids: &mut [[u32; 2]],
+) {
     if !element_style.pseudo_element {
-        return ids;
+        return;
     }
-    let Some(NodeData::Element(element)) = document.node(node).map(Node::data) else {
-        return ids;
+    let Some(slot) = pseudo.index() else {
+        return;
     };
-    for pseudo in [PseudoElement::Before, PseudoElement::After] {
-        let style = compute_cascade(
-            document,
-            node,
-            element,
-            element_style,
-            context,
-            false,
-            // Inline declarations target the element itself, never its
-            // pseudo-elements.
-            &[],
-            Some(pseudo),
-        );
-        if let Some(slot) = pseudo.index() {
-            ids[slot] = pool.intern(style);
+    let Some(NodeData::Element(element)) = document.node(node).map(Node::data) else {
+        return;
+    };
+    let mut style = compute_cascade(
+        document,
+        node,
+        element,
+        element_style,
+        context,
+        false,
+        // Inline declarations target the element itself, never its
+        // pseudo-elements.
+        &[],
+        Some(pseudo),
+    );
+    resolve_pending_content(element, &mut style, counters);
+    pseudo_ids[node.index()][slot] = pool.intern(style);
+}
+
+/// Resolves `content` declarations on the element itself. Normal documents do
+/// not layout that value, but computed styles still expose the resolved text.
+fn resolve_element_content(
+    document: &Document,
+    node: NodeId,
+    style: &mut ComputedStyle,
+    counters: &Counters,
+) {
+    if style.pending_content.is_none() {
+        return;
+    }
+    if let Some(NodeData::Element(element)) = document.node(node).map(Node::data) {
+        resolve_pending_content(element, style, counters);
+    } else {
+        style.pending_content = None;
+    }
+}
+
+/// Counter scopes in document order. Each element pushes a scope, so nested
+/// `counter-reset` shadows an outer counter of the same name while
+/// `counters()` still sees every open value.
+#[derive(Default)]
+struct Counters {
+    scopes: Vec<HashMap<String, i32>>,
+}
+
+impl Counters {
+    fn enter(&mut self, style: &ComputedStyle) {
+        self.scopes.push(HashMap::new());
+        for change in &style.counter_reset {
+            self.scopes
+                .last_mut()
+                .expect("counter scope")
+                .insert(change.name.clone(), change.value);
+        }
+        for change in &style.counter_increment {
+            self.bump(&change.name, change.value);
         }
     }
-    ids
+
+    fn bump(&mut self, name: &str, amount: i32) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(value) = scope.get_mut(name) {
+                *value += amount;
+                return;
+            }
+        }
+        self.scopes
+            .last_mut()
+            .expect("counter scope")
+            .insert(name.to_owned(), amount);
+    }
+
+    fn current(&self, name: &str) -> i32 {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+            .unwrap_or(0)
+    }
+
+    fn values(&self, name: &str) -> Vec<i32> {
+        self.scopes
+            .iter()
+            .filter_map(|scope| scope.get(name).copied())
+            .collect()
+    }
+
+    fn leave(&mut self) {
+        self.scopes.pop();
+    }
+}
+
+/// Turns the parsed `content` atoms into the text and optional image stored in
+/// the computed style, using the originating element's attributes and the
+/// current counter values.
+fn resolve_pending_content(element: &Element, style: &mut ComputedStyle, counters: &Counters) {
+    let Some(pending) = style.pending_content.take() else {
+        return;
+    };
+    let Content::Atoms(atoms) = pending else {
+        style.content = None;
+        style.content_image = None;
+        return;
+    };
+
+    let mut text = String::new();
+    let mut image = None;
+    for atom in atoms {
+        match atom {
+            ContentAtom::Text(value) => text.push_str(&value),
+            ContentAtom::Attr(name) => {
+                if let Some(value) = element.attribute(&name) {
+                    text.push_str(value);
+                }
+            }
+            ContentAtom::Counter { name, style } => {
+                text.push_str(&format_counter(counters.current(&name), style));
+            }
+            ContentAtom::Counters {
+                name,
+                separator,
+                style,
+            } => {
+                let parts: Vec<String> = counters
+                    .values(&name)
+                    .into_iter()
+                    .map(|value| format_counter(value, style))
+                    .collect();
+                text.push_str(&parts.join(&separator));
+            }
+            ContentAtom::Image(url) => image = Some(url),
+        }
+    }
+    style.content = (!text.is_empty()).then_some(text);
+    style.content_image = image;
+}
+
+fn format_counter(value: i32, style: CounterStyle) -> String {
+    match style {
+        CounterStyle::Decimal => value.to_string(),
+        CounterStyle::None => String::new(),
+        CounterStyle::LowerAlpha => alphabetic_counter(value, false),
+        CounterStyle::UpperAlpha => alphabetic_counter(value, true),
+        CounterStyle::LowerRoman => roman_counter(value, false),
+        CounterStyle::UpperRoman => roman_counter(value, true),
+    }
+}
+
+fn alphabetic_counter(value: i32, uppercase: bool) -> String {
+    if value <= 0 {
+        return String::new();
+    }
+    let mut digits = Vec::new();
+    let mut remaining = value;
+    while remaining > 0 {
+        let digit = (remaining - 1) % 26;
+        digits.push((b'a' + digit as u8) as char);
+        remaining = (remaining - 1) / 26;
+    }
+    digits.reverse();
+    let text: String = digits.into_iter().collect();
+    if uppercase { text.to_uppercase() } else { text }
+}
+
+fn roman_counter(value: i32, uppercase: bool) -> String {
+    if value <= 0 {
+        return String::new();
+    }
+    const DIGITS: [(i32, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut remaining = value;
+    let mut text = String::new();
+    for (amount, glyphs) in DIGITS {
+        while remaining >= amount {
+            text.push_str(glyphs);
+            remaining -= amount;
+        }
+    }
+    if uppercase { text.to_uppercase() } else { text }
 }
 
 /// Whether any applicable rule targets a pseudo-element of `node`.
@@ -573,6 +822,8 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
     std::mem::discriminant(&style.align_self).hash(hasher);
     style.order.hash(hasher);
     style.content.hash(hasher);
+    style.content_image.hash(hasher);
+    style.pending_content.is_some().hash(hasher);
     style.pseudo_element.hash(hasher);
     style.custom_properties.fingerprint().hash(hasher);
 }

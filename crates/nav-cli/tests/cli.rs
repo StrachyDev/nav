@@ -357,3 +357,27 @@ fn media_queries_use_the_requested_viewport_width() {
     assert!(wide_stdout.contains("<p> display: block; color: #ff0000"));
     assert!(wide_stdout.contains("<body> at (8, 16) size 884x"));
 }
+
+#[test]
+fn generated_content_resolves_attributes_and_counters() {
+    let directory = test_dir("cli-generated-content");
+    let path = directory.join("counters.html");
+    fs::write(
+        &path,
+        "<!doctype html><style>ol { counter-reset: item; } \
+         li { counter-increment: item; } \
+         li::before { content: counter(item) \". \" attr(data-label); }</style>\
+         <ol><li data-label=\"first\">A</li><li data-label=\"second\">B</li></ol>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert!(stdout.contains("\"1. first\""), "{stdout}");
+    assert!(stdout.contains("\"2. second\""), "{stdout}");
+}

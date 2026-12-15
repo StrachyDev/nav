@@ -9,7 +9,7 @@ use std::sync::Arc;
 use nav_dom::Element;
 
 use crate::selector::{Selector, SelectorKey};
-use crate::style::{CustomDeclaration, Declaration};
+use crate::style::{Content, ContentAtom, CustomDeclaration, Declaration};
 use crate::stylesheet::{MediaCondition, Origin, StyleRule, StyleSheet, user_agent_stylesheet};
 
 /// A compiled CSS program used by the cascade and by later edits.
@@ -71,6 +71,26 @@ impl StyleProgram {
             builder.push_sheet_ref(sheet);
         }
         builder.finish()
+    }
+
+    /// Returns the distinct URLs used by `content: url(...)`, in source order.
+    ///
+    /// Page loading uses this to fetch generated images; media conditions are
+    /// ignored here so a later resize cannot reveal an unfetched image.
+    pub fn content_image_urls(&self) -> Vec<&str> {
+        let mut urls: Vec<&str> = Vec::new();
+        for declaration in &self.declarations {
+            if let Declaration::Content(Content::Atoms(atoms)) = &declaration.declaration {
+                for atom in atoms {
+                    if let ContentAtom::Image(url) = atom
+                        && !urls.contains(&url.as_str())
+                    {
+                        urls.push(url);
+                    }
+                }
+            }
+        }
+        urls
     }
 
     /// Returns the number of author stylesheets compiled into the program.

@@ -15,12 +15,13 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::Selector;
 use crate::style::{
     AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
-    CalcLength, Clear, Color, CustomDeclaration, Declaration, Dimension, Display, Edges,
-    FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight, GradientDirection,
-    GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LetterSpacingSpec, LineHeightSpec,
-    LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding,
-    Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    CalcLength, Clear, Color, Content, ContentAtom, CounterChange, CounterStyle, CustomDeclaration,
+    Declaration, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec,
+    FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
+    JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins,
+    MathOp, MaxHeight, MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType,
+    Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign,
+    WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -987,6 +988,12 @@ fn parse_declaration(
         vec![Declaration::AlignSelf(parse_align_self(input)?)]
     } else if name.eq_ignore_ascii_case("content") {
         vec![Declaration::Content(parse_content(input)?)]
+    } else if name.eq_ignore_ascii_case("counter-reset") {
+        vec![Declaration::CounterReset(parse_counter_changes(input, 0)?)]
+    } else if name.eq_ignore_ascii_case("counter-increment") {
+        vec![Declaration::CounterIncrement(parse_counter_changes(
+            input, 1,
+        )?)]
     } else if name.eq_ignore_ascii_case("justify-items") {
         vec![Declaration::JustifyItems(parse_justify_items(input)?)]
     } else if name.eq_ignore_ascii_case("justify-self") {
@@ -2834,17 +2841,116 @@ fn parse_justify_self(input: &mut Parser<'_>) -> Result<AlignSelf, ParseError<()
 
 /// Parses the `content` property for `::before`/`::after` pseudo-elements.
 ///
-/// Only literal strings are generated as boxes. `none` and `normal` mean no
-/// box; other values are rejected so they cannot be mistaken for text.
-fn parse_content(input: &mut Parser<'_>) -> Result<Option<String>, ParseError<()>> {
-    input.skip_whitespace();
-    match input.next_including_whitespace()? {
-        Token::Ident(name)
-            if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("normal") =>
-        {
-            Ok(None)
+/// A value is a sequence of literal strings, `attr()`, `counter()`,
+/// `counters()` and `url()` atoms. `none` and `normal` alone mean no box;
+/// other values are rejected so they cannot be mistaken for text.
+fn parse_content(input: &mut Parser<'_>) -> Result<Content, ParseError<()>> {
+    let mut atoms = Vec::new();
+    while let Ok(token) = input.next() {
+        match token {
+            Token::Ident(name)
+                if atoms.is_empty()
+                    && (name.eq_ignore_ascii_case("none")
+                        || name.eq_ignore_ascii_case("normal")) =>
+            {
+                return Ok(Content::None);
+            }
+            Token::QuotedString(value) => atoms.push(ContentAtom::Text(value.to_string())),
+            Token::UnquotedUrl(value) => atoms.push(ContentAtom::Image(value.to_string())),
+            Token::Function(name) => {
+                let name = name.to_ascii_lowercase();
+                let atom = match name.as_str() {
+                    "attr" => input.parse_nested_block(|input| {
+                        Ok(ContentAtom::Attr(input.expect_ident()?.to_string()))
+                    })?,
+                    "counter" => input.parse_nested_block(parse_counter_atom)?,
+                    "counters" => input.parse_nested_block(parse_counters_atom)?,
+                    "url" => input.parse_nested_block(parse_content_url)?,
+                    _ => return Err(ParseError::unexpected_token()),
+                };
+                atoms.push(atom);
+            }
+            _ => return Err(ParseError::unexpected_token()),
         }
-        Token::QuotedString(value) => Ok(Some(value.to_string())),
+    }
+    Ok(if atoms.is_empty() {
+        Content::None
+    } else {
+        Content::Atoms(atoms)
+    })
+}
+
+fn parse_counter_atom(input: &mut Parser<'_>) -> Result<ContentAtom, ParseError<()>> {
+    let name = input.expect_ident()?.to_string();
+    let style = if input.expect_comma().is_ok() {
+        parse_counter_style(input)?
+    } else {
+        CounterStyle::Decimal
+    };
+    Ok(ContentAtom::Counter { name, style })
+}
+
+fn parse_counters_atom(input: &mut Parser<'_>) -> Result<ContentAtom, ParseError<()>> {
+    let name = input.expect_ident()?.to_string();
+    input.expect_comma()?;
+    let separator = match input.next()? {
+        Token::QuotedString(value) => value.to_string(),
+        _ => return Err(ParseError::unexpected_token()),
+    };
+    let style = if input.expect_comma().is_ok() {
+        parse_counter_style(input)?
+    } else {
+        CounterStyle::Decimal
+    };
+    Ok(ContentAtom::Counters {
+        name,
+        separator,
+        style,
+    })
+}
+
+fn parse_content_url(input: &mut Parser<'_>) -> Result<ContentAtom, ParseError<()>> {
+    match input.next()? {
+        Token::UnquotedUrl(value) | Token::QuotedString(value) => {
+            Ok(ContentAtom::Image(value.to_string()))
+        }
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_counter_style(input: &mut Parser<'_>) -> Result<CounterStyle, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "decimal" => Ok(CounterStyle::Decimal),
+        "lower-alpha" | "lower-latin" => Ok(CounterStyle::LowerAlpha),
+        "upper-alpha" | "upper-latin" => Ok(CounterStyle::UpperAlpha),
+        "lower-roman" => Ok(CounterStyle::LowerRoman),
+        "upper-roman" => Ok(CounterStyle::UpperRoman),
+        "none" => Ok(CounterStyle::None),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses a whitespace- or comma-separated list of `counter-reset` and
+/// `counter-increment` pairs. The integer defaults to `default_value`.
+fn parse_counter_changes(
+    input: &mut Parser<'_>,
+    default_value: i32,
+) -> Result<Vec<CounterChange>, ParseError<()>> {
+    let mut changes = Vec::new();
+    while let Ok(token) = input.next() {
+        match token {
+            Token::Comma => {}
+            Token::Ident(name) => {
+                let name = name.to_string();
+                if name.eq_ignore_ascii_case("none") && changes.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let value = input.try_parse(parse_integer).unwrap_or(default_value);
+                changes.push(CounterChange { name, value });
+            }
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    Ok(changes)
 }

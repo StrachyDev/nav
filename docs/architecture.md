@@ -232,6 +232,10 @@ Responsabilité actuelle :
   combinateurs descendant/enfant/frère) ; les pseudo-classes d'état et
   pseudo-éléments non gérés ne matchent jamais, ce qui laisse `:not(:hover)`
   utilisable ;
+- pseudo-éléments générateurs `::before`/`::after` (et `:before`/`:after`), avec
+  une cascade dédiée par nœud, `content` composé de chaînes, `attr()`,
+  `counter()`/`counters()` et `url()`, et compteurs résolus dans l'ordre du
+  document (`::before` avant les enfants, `::after` après eux) ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `float` (`left`/`right`/`none`) et `clear` (`left`/`right`/`both`/`none`), `color`,
   `background-color`, `background-image` limité à un `linear-gradient()`

@@ -2916,3 +2916,155 @@ fn evaluates_media_queries_for_pseudo_element_styles() {
         Some("wide")
     );
 }
+
+#[test]
+fn resolves_attributes_in_generated_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(
+        &mut document,
+        body,
+        "p",
+        &[("data-label", "Hello"), ("data-missing-note", "")],
+    );
+
+    let sheets = [StyleSheet::parse(
+        "p::before { content: \"[\" attr(data-label) \"] \" attr(absent) attr(data-missing-note); }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+    let before = tree
+        .pseudo(paragraph, PseudoElement::Before)
+        .expect("::before style");
+    assert_eq!(before.content.as_deref(), Some("[Hello] "));
+    assert_eq!(before.content_image, None);
+}
+
+#[test]
+fn increments_counters_in_document_order() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let list = element(&mut document, body, "ol", &[]);
+    let items: Vec<_> = (0..3)
+        .map(|_| {
+            let item = element(&mut document, list, "li", &[]);
+            // The text child inherits the li style but must not increment the
+            // counter a second time.
+            text(&mut document, item, "item");
+            item
+        })
+        .collect();
+
+    let sheets = [StyleSheet::parse(
+        "ol { counter-reset: item; } \
+         li { counter-increment: item; } \
+         li::before { content: counter(item) \". \"; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+    for (index, item) in items.iter().enumerate() {
+        let before = tree
+            .pseudo(*item, PseudoElement::Before)
+            .expect("::before style");
+        let expected = format!("{}. ", index + 1);
+        assert_eq!(before.content.as_deref(), Some(expected.as_str()));
+    }
+}
+
+#[test]
+fn nested_counters_and_after_generation() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let container = element(&mut document, body, "div", &[]);
+    element(&mut document, container, "span", &[]);
+    let outer_list = element(&mut document, container, "ol", &[]);
+    let outer_item = element(&mut document, outer_list, "li", &[]);
+    let inner_list = element(&mut document, outer_item, "ol", &[]);
+    let inner_item = element(&mut document, inner_list, "li", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "div { counter-reset: steps; } \
+         span { counter-increment: steps; } \
+         div::before { content: counter(steps); } \
+         div::after { content: counter(steps); } \
+         ol { counter-reset: section; } \
+         li { counter-increment: section; } \
+         li::after { content: counters(section, \".\") \" \"; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    // `::before` is generated before the child increments the counter, while
+    // `::after` is generated afterward.
+    assert_eq!(
+        tree.pseudo(container, PseudoElement::Before)
+            .expect("div ::before")
+            .content
+            .as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        tree.pseudo(container, PseudoElement::After)
+            .expect("div ::after")
+            .content
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        tree.pseudo(outer_item, PseudoElement::After)
+            .expect("outer li ::after")
+            .content
+            .as_deref(),
+        Some("1 ")
+    );
+    assert_eq!(
+        tree.pseudo(inner_item, PseudoElement::After)
+            .expect("inner li ::after")
+            .content
+            .as_deref(),
+        Some("1.1 ")
+    );
+}
+
+#[test]
+fn formats_counter_styles() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse(
+        "body { counter-reset: alpha latin roman hidden 3; } \
+         p { counter-increment: alpha 27 latin 4 roman 9 hidden; } \
+         p::before { content: counter(alpha, lower-alpha) \"/\" \
+                              counter(latin, upper-alpha) \"/\" \
+                              counter(roman, lower-roman) \"/\" \
+                              counter(hidden, none); }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+    let before = tree
+        .pseudo(paragraph, PseudoElement::Before)
+        .expect("::before style");
+    assert_eq!(before.content.as_deref(), Some("aa/D/ix/"));
+}
+
+#[test]
+fn parses_image_content_without_generating_text() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+
+    let sheets = [StyleSheet::parse("p::after { content: url(hero.png); }")];
+    let tree = StyleTree::compute(&document, &sheets);
+    let after = tree
+        .pseudo(paragraph, PseudoElement::After)
+        .expect("::after style");
+    assert_eq!(after.content, None);
+    assert_eq!(after.content_image.as_deref(), Some("hero.png"));
+}

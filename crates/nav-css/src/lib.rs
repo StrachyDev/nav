@@ -13,7 +13,8 @@
 //! `background-color`, `font-size`, `font-weight`, `line-height`, `width`,
 //! `height`, `min-width`, `max-width`, `margin`, `padding`, simple solid
 //! `border`s, `overflow`, `text-align`, `box-sizing`, `white-space`,
-//! `vertical-align`, and the flex properties `flex-direction`, `flex-wrap`,
+//! `vertical-align`, `content` and counters for `::before`/`::after`,
+//! and the flex properties `flex-direction`, `flex-wrap`,
 //! `float` (`left`, `right`, `none`) and `clear` (`left`, `right`, `both`,
 //! `none`),
 //! `justify-content`, `align-items`, `align-self`, `flex-grow`, `flex-shrink`,
@@ -35,11 +36,12 @@ pub use program::StyleProgram;
 pub use selector::{PseudoElement, SelectorError, SelectorList};
 pub use style::{
     AlignItems, AlignSelf, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing,
-    CalcLength, Clear, Color, ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap,
-    FloatSide, FontStyle, FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
-    JustifyContent, LineHeight, LinearGradient, MarginValue, Margins, MathOp, MaxHeight, MinHeight,
-    Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration,
-    TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    CalcLength, Clear, Color, ComputedStyle, Content, ContentAtom, CounterStyle, Dimension,
+    Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle, FontWeight, GradientDirection,
+    GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
+    MarginValue, Margins, MathOp, MaxHeight, MinHeight, Overflow, Padding, Position,
+    ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth,
+    TrackSize, VerticalAlign, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

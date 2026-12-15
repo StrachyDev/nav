@@ -4655,3 +4655,44 @@ fn generated_pseudo_content_surrounds_element_children() {
         .collect();
     assert_eq!(texts, ["[", "middle", "]"]);
 }
+
+#[test]
+fn generated_image_content_creates_a_replaced_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let image = Arc::new(ImageData {
+        width: 40,
+        height: 20,
+        pixels: Arc::from(vec![255u8; 40 * 20 * 4]),
+    });
+    let generated = HashMap::from([("hero.png".to_owned(), image.clone())]);
+    let sheets = [StyleSheet::parse("p::before { content: url(hero.png); }")];
+    let styles = StyleTree::compute(&document, &sheets);
+    let layout = LayoutTree::build_with_viewport_and_generated_images(
+        &document,
+        &styles,
+        400.0,
+        600.0,
+        &HashMap::new(),
+        &generated,
+        Arc::new(TextEngine::bitmap()),
+    );
+
+    let paragraph_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(paragraph) && !candidate.children().is_empty())
+        .expect("paragraph box");
+    assert_eq!(paragraph_box.children().len(), 1);
+    let generated_box = layout
+        .boxes()
+        .iter()
+        .find(|candidate| candidate.node() == Some(paragraph) && candidate.image().is_some())
+        .expect("generated image box");
+    assert_eq!(generated_box.image(), Some(image.as_ref()));
+    assert_eq!(generated_box.content().width, 40.0);
+    assert_eq!(generated_box.content().height, 20.0);
+}

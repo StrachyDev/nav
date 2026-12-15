@@ -391,3 +391,33 @@ fn layout_reevaluates_media_queries_for_its_viewport() {
         .expect("wide paragraph box");
     assert_eq!(wide_box.content().width, 120.0);
 }
+
+#[test]
+fn loads_images_generated_by_pseudo_element_content() {
+    let directory = test_dir("page-generated-images");
+    let image_path = directory.join("badge.png");
+    let image =
+        image::RgbaImage::from_raw(7, 5, [0u8, 128, 255, 255].repeat(35)).expect("build image");
+    image.save(&image_path).expect("write image");
+    let page_path = directory.join("generated.html");
+    fs::write(
+        &page_path,
+        "<!doctype html><html><head><style>\
+         p::before { content: url(badge.png); }\
+         </style></head><body><p>Hello</p></body></html>",
+    )
+    .expect("write page");
+
+    let page = Page::load(&page_path).expect("load page");
+    assert_eq!(page.generated_images().len(), 1);
+    assert!(page.generated_images().contains_key("badge.png"));
+
+    let layout = page.layout(200.0);
+    let image_box = layout
+        .boxes()
+        .iter()
+        .find(|layout_box| layout_box.image().is_some())
+        .expect("generated image box");
+    assert_eq!(image_box.content().width, 7.0);
+    assert_eq!(image_box.content().height, 5.0);
+}

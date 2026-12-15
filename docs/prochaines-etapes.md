@@ -369,8 +369,9 @@ Reste à faire, par ordre d'utilité :
 - formulaires `GET` (la recherche DuckDuckGo et beaucoup de sites en dépendent) ;
 - cookies (sessions, bandeaux de consentement) ;
 - onglets ; cache HTTP ; HTTP/2 ;
-- étendre `::before`/`::after` au-delà du texte littéral (`content` image/URL,
-  `attr()`, compteurs, générations imbriquées).
+- étendre `::before`/`::after` : plusieurs images dans un même `content`,
+  compteurs déclarés sur les pseudo-éléments eux-mêmes, `attr()` typé et
+  pseudo-élément `::marker`.
 
 ### 8. Étape suivante “grosse”
 
@@ -414,7 +415,7 @@ Reste à faire, par ordre d'utilité :
   sont étirés sans repositionner leur contenu interne.
 - `text-align` ne déplace pas encore une boîte `inline-block` comme un tout ;
   son contenu interne est exclu de la mesure de ligne et reste à sa place.
-- `srcset` n'est utilisé que comme repli quand `src` est absent (premier candidat). Pas d'images de fond via `url()`, de dégradés radiaux ou répétés, ni de SVG. Les images JPEG/PNG/GIF/WebP/ICO, locales, distantes ou `data:`, sont décodées ; les feuilles `<link rel="stylesheet">` et les images distantes sont chargées par `PageLoader`, tandis qu'`@import` reste ignoré. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels ; la cascade est réévaluée à la largeur réelle du viewport, mais seulement sur ces conditions (`min-height`/`max-height` ne participent pas encore). `::before`/`::after` ne génèrent qu'une boîte texte pour un `content` littéral (`none`/`normal` ou absent = pas de boîte). Styles de bordure limités à `solid` ; les fonctions mathématiques ne gèrent pas les unités autres que `px`, pourcentage et `rem` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size`, `line-height` et `calc()` des propriétés dimensionnées (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
+- `srcset` n'est utilisé que comme repli quand `src` est absent (premier candidat). Pas d'images de fond via `url()`, de dégradés radiaux ou répétés, ni de SVG. Les images JPEG/PNG/GIF/WebP/ICO, locales, distantes ou `data:`, sont décodées ; les feuilles `<link rel="stylesheet">` et les images distantes sont chargées par `PageLoader`, tandis qu'`@import` reste ignoré. Les `@media` se limitent aux types `screen`/`all` et aux conditions `min-width`/`max-width` en pixels ; la cascade est réévaluée à la largeur réelle du viewport, mais seulement sur ces conditions (`min-height`/`max-height` ne participent pas encore). `::before`/`::after` génèrent une boîte texte pour les chaînes et fonctions de `content`, ou une boîte image pour un `url()` résolu (`none`/`normal` ou absent = pas de boîte) ; un seul `url()` par pseudo-élément est peint et les compteurs déclarés sur le pseudo-élément lui-même sont ignorés. Styles de bordure limités à `solid` ; les fonctions mathématiques ne gèrent pas les unités autres que `px`, pourcentage et `rem` ; pourcentages limités à `width`, `min-width`, `max-width`, `font-size`, `line-height` et `calc()` des propriétés dimensionnées (une hauteur en pourcentage sur une image remplacée retombe sur le ratio intrinsèque).
 - Viewer : rendu logiciel via `softbuffer` (pas `wgpu`).
 - Parsing limité aux documents complets : les cas `#document-fragment` du corpus html5lib-tests sont ignorés.
 
