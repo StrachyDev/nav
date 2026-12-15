@@ -48,9 +48,10 @@ const TRUSTED_TYPE_POLICY: u32 = 22;
 const TRUSTED_HTML: u32 = 23;
 const TRUSTED_SCRIPT: u32 = 24;
 const TRUSTED_SCRIPT_URL: u32 = 25;
+const CUSTOM_EVENT: u32 = 26;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 26;
+const FIRST_GENERATED: u32 = 27;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -83,6 +84,7 @@ thread_local! {
             "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
             "PointerEvent", "WindowProperties", "Navigator", "TrustedTypePolicyFactory",
             "TrustedTypePolicy", "TrustedHTML", "TrustedScript", "TrustedScriptURL",
+            "CustomEvent",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -225,6 +227,7 @@ fn event_interface(name: &str) -> Option<u32> {
     match name.to_ascii_lowercase().as_str() {
         "event" | "events" | "htmlevents" | "svgevents" => Some(EVENT),
         "mouseevent" | "mouseevents" => Some(MOUSE_EVENT),
+        "customevent" => Some(CUSTOM_EVENT),
         _ => None,
     }
 }
@@ -1117,43 +1120,115 @@ impl Dom {
         Ok(())
     }
 
-    /// `new Event(type, eventInitDict)`: an event as `createEvent` and
-    /// `initEvent` make one, not trusted, with the members of the
-    /// dictionary read in their order, `bubbles`, `cancelable`, `composed`,
-    /// after the type is converted.
+    /// `new Event(type, eventInitDict)`, or `new CustomEvent(...)` for
+    /// `class` [`CUSTOM_EVENT`]: an event as `createEvent` and `initEvent`
+    /// make one, not trusted, with the members of the dictionary read in
+    /// their order, `bubbles`, `cancelable`, `composed`, then `detail`
+    /// (`null` when missing or `undefined`), after the type is converted.
     fn construct_event(
         &self,
         cx: &mut HostContext<'_>,
         args: &[HostValue],
+        class: u32,
     ) -> Result<HostValue, Error> {
+        let (interface, dictionary) = if class == CUSTOM_EVENT {
+            ("CustomEvent", "CustomEventInit")
+        } else {
+            ("Event", "EventInit")
+        };
         let Some(kind) = args.first() else {
             return Err(script_error(
                 "TypeError",
-                "Failed to construct 'Event': 1 argument required, but only 0 present.",
+                &format!(
+                    "Failed to construct '{interface}': 1 argument required, but only 0 present."
+                ),
             ));
         };
-        let kind = dom_string(cx, kind, "Event")?;
+        let kind = dom_string(cx, kind, interface)?;
         let init = args.get(1).cloned().unwrap_or(HostValue::Undefined);
-        let (bubbles, cancelable, composed) = match &init {
-            HostValue::Undefined | HostValue::Null => (false, false, false),
+        let (bubbles, cancelable, composed, detail) = match &init {
+            HostValue::Undefined | HostValue::Null => (false, false, false, HostValue::Null),
             HostValue::Object(_) | HostValue::Script(_) if !cx.is_symbol(&init) => {
                 let bubbles = truthy(&cx.get(&init, "bubbles")?);
                 let cancelable = truthy(&cx.get(&init, "cancelable")?);
                 let composed = truthy(&cx.get(&init, "composed")?);
-                (bubbles, cancelable, composed)
+                let detail = if class == CUSTOM_EVENT {
+                    match cx.get(&init, "detail")? {
+                        HostValue::Undefined => HostValue::Null,
+                        detail => detail,
+                    }
+                } else {
+                    HostValue::Null
+                };
+                (bubbles, cancelable, composed, detail)
             }
             _ => {
                 return Err(script_error(
                     "TypeError",
-                    "Failed to construct 'Event': The provided value is not of type 'EventInit'.",
+                    &format!(
+                        "Failed to construct '{interface}': The provided value is not of type '{dictionary}'."
+                    ),
                 ));
             }
         };
-        let (id, handle) = self.make_event(cx, EVENT, &kind, false, bubbles, cancelable, true)?;
+        let (id, handle) = self.make_event(cx, class, &kind, false, bubbles, cancelable, true)?;
         if let Some(state) = self.events.borrow_mut().get_mut(&id) {
             state.composed = composed;
         }
+        if class == CUSTOM_EVENT {
+            cx.hold(&HostValue::Script(handle), detail)?;
+        }
         Ok(HostValue::Script(handle))
+    }
+
+    /// `detail` and `initCustomEvent(type, bubbles, cancelable, detail)` of
+    /// a `CustomEvent`, whose `detail` its wrapper holds. `initCustomEvent`
+    /// is `initEvent` that also sets `detail` (`null` when missing or
+    /// `undefined`), and does nothing during a dispatch.
+    fn custom_event_member(
+        &self,
+        cx: &mut HostContext<'_>,
+        member: Member,
+        event: u64,
+        args: &[HostValue],
+    ) -> Result<HostValue, Error> {
+        let wrapper = cx
+            .receiver()?
+            .ok_or_else(|| unsupported("a `CustomEvent` without its wrapper"))?;
+        match member.name {
+            "detail" => cx.held(&wrapper),
+            _ => {
+                let Some(kind) = args.first() else {
+                    return Err(arguments_needed("initCustomEvent", "CustomEvent", 1, 0));
+                };
+                let kind = cx.to_string(kind)?;
+                let detail = match args.get(3) {
+                    None | Some(HostValue::Undefined) => HostValue::Null,
+                    Some(detail) => detail.clone(),
+                };
+                let dispatching = {
+                    let mut events = self.events.borrow_mut();
+                    let Some(state) = events.get_mut(&event) else {
+                        return Err(unsupported("an event the page forgot"));
+                    };
+                    if !state.dispatching {
+                        state.initialized = true;
+                        state.stop = false;
+                        state.stop_immediate = false;
+                        state.canceled = false;
+                        state.trusted = false;
+                        state.kind = kind;
+                        state.bubbles = args.get(1).is_some_and(truthy);
+                        state.cancelable = args.get(2).is_some_and(truthy);
+                    }
+                    state.dispatching
+                };
+                if !dispatching {
+                    cx.hold(&wrapper, detail)?;
+                }
+                Ok(HostValue::Undefined)
+            }
+        }
     }
 
     /// Reads the `capture` flag, and for `addEventListener` the `once` and
@@ -1242,6 +1317,9 @@ impl Dom {
             },
         );
         let handle = cx.wrap(HostObject { class, id })?;
+        if class == CUSTOM_EVENT {
+            cx.hold(&HostValue::Script(handle), HostValue::Null)?;
+        }
         Ok((id, handle))
     }
 
@@ -2140,7 +2218,10 @@ fn node_argument(
 
 /// Whether objects of `class` are events.
 fn is_event_class(class: u32) -> bool {
-    matches!(class, EVENT | UI_EVENT | MOUSE_EVENT | POINTER_EVENT)
+    matches!(
+        class,
+        EVENT | UI_EVENT | MOUSE_EVENT | POINTER_EVENT | CUSTOM_EVENT
+    )
 }
 
 /// Whether objects of `class` are nodes.
@@ -2547,6 +2628,15 @@ impl Host for Dom {
             ),
         ];
         classes.extend(trusted::classes());
+        classes.push(HostClass {
+            transient: true,
+            ..class(
+                "CustomEvent",
+                Some(EVENT),
+                vec![("initCustomEvent", 1)],
+                vec![("detail", false)],
+            )
+        });
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
         for interface in generated() {
@@ -2590,7 +2680,8 @@ impl Host for Dom {
         args: Vec<HostValue>,
     ) -> Result<HostValue, Error> {
         match name {
-            "Event" => self.construct_event(cx, &args),
+            "Event" => self.construct_event(cx, &args, EVENT),
+            "CustomEvent" => self.construct_event(cx, &args, CUSTOM_EVENT),
             "Image" => self.construct_image(cx, &args),
             // `optional DOMString data = ""`.
             "Text" | "Comment" => {
@@ -2628,6 +2719,9 @@ impl Host for Dom {
                 return self.init_event(cx, this.id, &args);
             }
             return self.event_member(member, this.id);
+        }
+        if member.class == CUSTOM_EVENT {
+            return self.custom_event_member(cx, member, this.id, &args);
         }
         if member.class == PERFORMANCE_TIMING {
             return self.timing_member(cx, member.name);

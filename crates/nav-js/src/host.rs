@@ -214,6 +214,25 @@ pub struct HostContext<'a> {
     invoke: &'a mut dyn Invoke,
     /// The handles made for this call, released after it unless kept.
     temporary: Vec<Handle>,
+    /// The object the member being run was called on.
+    receiver: Option<JsValue>,
+}
+
+/// The internal slot of a wrapper that holds what the host put there with
+/// [`HostContext::hold`], after its class and its identity.
+const HELD: usize = 2;
+
+/// The wrapper `value` is, as an object.
+fn host_wrapper(value: &HostValue) -> Result<ObjectRef, Error> {
+    match to_script(value.clone())? {
+        JsValue::Object(object) if heap::internal_kind(&object) == Some(Internal::Host) => {
+            Ok(object)
+        }
+        _ => Err(Error::new(
+            ErrorKind::Internal,
+            "not the wrapper of an object of the host",
+        )),
+    }
 }
 
 impl HostContext<'_> {
@@ -334,6 +353,33 @@ impl HostContext<'_> {
     /// Lets go of a kept handle.
     pub fn release(&mut self, handle: Handle) {
         release(handle);
+    }
+
+    /// The wrapper of the object the member being run was called on, as
+    /// the scripts hold it; `None` outside a member.
+    pub fn receiver(&mut self) -> Result<Option<HostValue>, Error> {
+        match self.receiver.clone() {
+            Some(receiver) => self.host_value(receiver).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Holds `value` on `wrapper`, the wrapper of an object of the host,
+    /// for as long as the wrapper lives, in place of what it held: a
+    /// script value the object keeps, such as the `detail` of an event,
+    /// which the heap then sees, cycles included, where a kept handle
+    /// would keep it for the realm's life.
+    pub fn hold(&mut self, wrapper: &HostValue, value: HostValue) -> Result<(), Error> {
+        let object = host_wrapper(wrapper)?;
+        heap::set_internal_slot(&object, HELD, to_script(value)?);
+        Ok(())
+    }
+
+    /// What [`HostContext::hold`] left on `wrapper`: `undefined` until then.
+    pub fn held(&mut self, wrapper: &HostValue) -> Result<HostValue, Error> {
+        let object = host_wrapper(wrapper)?;
+        let value = heap::internal_slot(&object, HELD);
+        self.host_value(value)
     }
 
     /// Converts `value` with the script's `ToString`, which may call its
@@ -969,6 +1015,7 @@ pub(crate) fn construct(
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),
+        receiver: None,
     };
     let mut values = Vec::with_capacity(args.len());
     for arg in args {
@@ -1253,6 +1300,7 @@ pub(crate) fn call(
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),
+        receiver: Some(this.clone()),
     };
     let args = match member.access {
         Access::Get => Vec::new(),
@@ -1283,6 +1331,7 @@ pub(crate) fn run(invoke: &mut dyn Invoke, task: HostTask) -> Result<(), Error> 
     let mut cx = HostContext {
         invoke,
         temporary: Vec::new(),
+        receiver: None,
     };
     let result = task(&mut cx);
     for handle in std::mem::take(&mut cx.temporary) {

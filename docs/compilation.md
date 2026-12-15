@@ -3799,6 +3799,66 @@ les deux en-têtes sont gardés, dans l'ordre. `nav-engine` : une page servie
 avec une politique qui exige les valeurs sûres refuse une chaîne dans
 `innerHTML`, une page sans elle la prend.
 
+### M6ak — `CustomEvent` (étape 6, reprise pour YouTube)
+
+Un script de YouTube s'arrêtait sur le global `CustomEvent`. Relevé dans
+Chromium 156, sur une page vide servie en HTTP, chaque cas dans un cadre
+`srcdoc`.
+
+**Ce que fait Chromium.**
+
+- `CustomEvent` hérite d'`Event` (son objet d'`Event`, son prototype
+  d'`Event.prototype`), de `length` 1 ; l'appeler lève `Please use the
+  'new' operator…`. Son prototype a deux membres : `detail`, accesseur
+  `get` seul, et `initCustomEvent`, méthode de longueur 1. Un événement
+  fait a pour seule propriété propre `isTrusted`, et se dit `[object
+  CustomEvent]`.
+- `new CustomEvent(type, init)` convertit le type (un symbole lève `Failed
+  to construct 'CustomEvent': Cannot convert a Symbol value to a string`,
+  rien lève `1 argument required, but only 0 present.`), puis lit
+  `bubbles`, `cancelable`, `composed`, puis `detail`, dans cet ordre ;
+  `detail` vaut `null` quand il manque ou vaut `undefined`, sinon la valeur
+  même (le même objet, un symbole compris). `init` `undefined` ou `null`
+  donne les valeurs par défaut, une fonction ou un tableau se lisent comme
+  un objet, un nombre, une chaîne, un booléen ou un symbole lèvent `The
+  provided value is not of type 'CustomEventInit'.`
+- `initCustomEvent(type, bubbles, cancelable, detail)` est `initEvent` qui
+  pose aussi `detail` (`null` sans quatrième argument) ; pendant la
+  distribution, il ne change rien, `detail` compris. `initEvent` laisse
+  `detail` tel quel.
+- `document.createEvent('CustomEvent')` (casse indifférente) fait un
+  `CustomEvent` sans type, de `detail` `null`.
+- La distribution est celle des autres événements faits par un script :
+  `isTrusted` faux, chemin et phases, `preventDefault`, le `detail` vu par
+  tous les écouteurs ; écrire `detail` est ignoré hors du mode strict et
+  lève en mode strict `Cannot set property detail of #<CustomEvent> which
+  has only a getter`.
+
+**Ce que Nav fournit.** La classe `CustomEvent`, transitoire comme les
+autres événements (M6u), son constructeur, `detail`, `initCustomEvent`, et
+`createEvent('CustomEvent')`. `detail`, une valeur du script, est tenu par
+l'enveloppe de l'événement : `nav-js` ajoute à `HostContext`
+`hold(enveloppe, valeur)`, `held(enveloppe)` et `receiver()` (l'enveloppe
+sur laquelle un membre est appelé). La valeur vit dans un emplacement
+interne de l'enveloppe, que le tas voit : un `detail` qui tient l'événement
+forme un cycle que la passe des cycles libère, là où une poignée gardée
+vivrait autant que le royaume.
+
+**Refusé.** Ce que `dispatchEvent` refusait déjà, pour ces événements aussi
+(un événement non initialisé ou en cours de distribution lève une
+`DOMException`), et construire une sous-classe (M6af).
+
+Vérification : 11 cas calculés par Chromium dans
+`tests/data/custom-event.tsv` (`tests/data/gen-custom-event.js` :
+l'interface et la liste triée des noms propres de son prototype, les
+descripteurs, l'objet fait, le constructeur et 23 listes d'arguments,
+l'ordre de lecture du dictionnaire et ses erreurs, `initCustomEvent` et
+`createEvent`, les receveurs, l'écriture de `detail`, la distribution avec
+un `detail` partagé, `initCustomEvent` pendant la distribution, un
+événement de `createEvent` distribué deux fois, un `click` fait par un
+script) ; 3 refus ; 3 000 événements dont le `detail` tient l'événement,
+libérés, dans les deux interprètes.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3872,6 +3932,7 @@ avec une politique qui exige les valeurs sûres refuse une chaîne dans
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
 | 2026-12-15 | — | M6ah | `visibilityState`, `hidden`, `webkitVisibilityState`, `webkitHidden` donnés par l'embarqueur (`Visibility`, `PageLoader::with_visibility`, `nav-cli`, `nav-viewer`), fixes pour la vie de la page ; `navigator` et l'interface `Navigator` : chaînes fixées par HTML, `webdriver`, `pdfViewerEnabled`, `doNotTrack`, `javaEnabled()`, `platform` sous Windows, `userAgent` et `appVersion` (l'en-tête `User-Agent` que `nav-net` envoie, désormais public), `onLine` d'après le `Fetcher`, `cookieEnabled` faux ; changement de visibilité, `vendor`, langues, matériel et les autres membres de Chromium refusés | 12 cas identiques à Chromium (6 de visibilité, 6 de `navigator`), 34 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `visibilityState` ni `navigator` (à leur place : `userAgentData` de `Navigator` et le global `CustomEvent`) |
 | 2026-12-15 | — | M6aj | `trustedTypes` : `TrustedTypePolicyFactory`, politiques, `TrustedHTML`/`TrustedScript`/`TrustedScriptURL` transitoires, `isHTML` et ses sœurs, `emptyHTML`, `defaultPolicy`, puits `innerHTML` et `setAttribute` qui prennent la chaîne propre ; en-têtes `Content-Security-Policy` gardés par `nav-net` et donnés à la page (`Page::set_response`), `<meta>` de la tête lus ; sous `require-trusted-types-for` (celle de YouTube), un puits sans sa valeur sûre refusé ; sous `trusted-types`, `createPolicy` refusé ; `getAttributeType`, `getPropertyType`, `getTypeMapping` refusés | 21 cas identiques à Chromium (17 sans politique, 4 sous `require-trusted-types-for`), 21 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `trustedTypes` (celui-ci s'arrête désormais sur `postMessage` de `Window`) |
+| 2026-12-15 | — | M6ak | `CustomEvent` : constructeur, `detail`, `initCustomEvent`, `createEvent('CustomEvent')`, distribution ; `detail` tenu par l'enveloppe (`HostContext::hold`, `held`, `receiver` de `nav-js`) | 11 cas identiques à Chromium, 3 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `CustomEvent` (celui-ci s'arrête désormais sur le global `DocumentFragment`) |
 
 ## 8. Questions ouvertes
 

@@ -762,7 +762,6 @@ fn what_namespaces_and_created_events_cannot_answer_is_refused() {
     ];
     // `createEvent`: interfaces the engine does not have, and NotSupportedError.
     for name in [
-        "CustomEvent",
         "UIEvent",
         "UIEvents",
         "KeyboardEvent",
@@ -1450,6 +1449,62 @@ fn trusted_values_do_not_pile_up() {
         assert_eq!(
             result.expect("runs").to_string(),
             "\"x4999\"",
+            "reference: {reference}"
+        );
+        page.close().expect("the page closes");
+        assert_eq!(nav_js::live_objects(), 0, "reference: {reference}");
+    }
+}
+
+/// `CustomEvent`, `detail`, `initCustomEvent` and their dispatch;
+/// `tests/data/gen-custom-event.js` generates the table.
+#[test]
+fn custom_events_are_as_in_a_browser() {
+    let _turn = turn();
+    check_table(include_str!("data/custom-event.tsv"), 11);
+}
+
+/// What `dispatchEvent` would throw a `DOMException` for is refused for
+/// custom events too.
+#[test]
+fn what_custom_events_cannot_do_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let bare: Setup = |_| {};
+    expect_refusals(
+        html,
+        &[
+            (
+                bare,
+                "document.body.dispatchEvent(document.createEvent('CustomEvent'))",
+            ),
+            (
+                bare,
+                "const e = new CustomEvent('x'); document.body.addEventListener('x', () => document.body.dispatchEvent(e)); document.body.dispatchEvent(e)",
+            ),
+            (bare, "class C extends CustomEvent {} new C('x')"),
+        ],
+    );
+}
+
+/// The `detail` of an event goes with the event, even when it holds the
+/// event: what the wrapper holds, the heap sees.
+#[test]
+fn custom_events_and_their_details_do_not_pile_up() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body><button id=b>x</button></body></html>";
+    let limits = Limits {
+        max_objects: 9_000,
+        ..Limits::default()
+    };
+    for reference in [false, true] {
+        let mut page = Page::new(html, limits, reference).expect("a page");
+        let (result, _) = page.run_script(
+            "const b = document.getElementById('b'); let n = 0; b.addEventListener('ping', (e) => { n += e.detail.i; }); for (let i = 0; i < 3000; i++) { const detail = {i: 1}; const e = i % 2 ? new CustomEvent('ping', {detail}) : document.createEvent('CustomEvent'); if (!(i % 2)) e.initCustomEvent('ping', false, false, detail); detail.event = e; b.dispatchEvent(e); } n",
+        );
+        assert_eq!(
+            result.expect("makes events").to_string(),
+            "3000",
             "reference: {reference}"
         );
         page.close().expect("the page closes");

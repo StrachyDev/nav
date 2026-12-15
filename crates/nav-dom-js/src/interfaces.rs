@@ -232,6 +232,16 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Illegal,
     },
+    // From tests/data/gen-custom-event.js, checked by
+    // tests/data/custom-event.tsv.
+    Chromium {
+        name: "CustomEvent",
+        parent: "Event",
+        members: "detail initCustomEvent",
+        constants: &[],
+        statics: "",
+        interface: Interface::Constructor(1),
+    },
     Chromium {
         name: "MathMLElement",
         parent: "Element",
