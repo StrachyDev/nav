@@ -181,6 +181,15 @@ pub(crate) const INTERFACES: &[Chromium] = &[
         statics: "",
         interface: Interface::Illegal,
     },
+    // From tests/data/gen-navigator.js, checked by tests/data/navigator.tsv.
+    Chromium {
+        name: "Navigator",
+        parent: "",
+        members: "vendorSub productSub vendor maxTouchPoints scheduling userActivation geolocation doNotTrack webkitTemporaryStorage webkitPersistentStorage windowControlsOverlay hardwareConcurrency cookieEnabled appCodeName appName appVersion platform product userAgent language languages onLine webdriver plugins mimeTypes pdfViewerEnabled connection getGamepads javaEnabled sendBeacon vibrate cpuPerformance deprecatedRunAdAuctionEnforcesKAnonymity protectedAudience bluetooth clipboard credentials keyboard managed mediaDevices serviceWorker virtualKeyboard wakeLock deviceMemory userAgentData locks storage gpu login ink mediaCapabilities permissions devicePosture hid mediaSession presentation serial usb xr adAuctionComponents runAdAuction canLoadAdAuctionFencedFrame clearAppBadge getBattery getUserMedia requestMIDIAccess requestMediaKeySystemAccess setAppBadge webkitGetUserMedia clearOriginJoinedAdInterestGroups createAuctionNonce joinAdInterestGroup leaveAdInterestGroup updateAdInterestGroups deprecatedReplaceInURN deprecatedURNToURL getInstalledRelatedApps getInterestGroupAdAuctionData registerProtocolHandler unregisterProtocolHandler",
+        constants: &[],
+        statics: "",
+        interface: Interface::Illegal,
+    },
     Chromium {
         name: "MathMLElement",
         parent: "Element",

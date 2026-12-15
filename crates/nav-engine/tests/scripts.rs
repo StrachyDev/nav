@@ -6,7 +6,9 @@
 
 #![cfg(feature = "scripts")]
 
-use nav_engine::{Display, Document, NodeData, NodeId, Page, PageLoader, Url, Viewport, file_url};
+use nav_engine::{
+    Display, Document, NodeData, NodeId, Page, PageLoader, Url, Viewport, Visibility, file_url,
+};
 
 fn load(html: &str) -> Page {
     PageLoader::offline()
@@ -159,6 +161,37 @@ fn scripts_see_the_viewport_the_embedder_gives() {
         page.script_output(),
         [
             "nav-js: Unsupported: `innerWidth` of `Window` is not supported yet: the embedder gave the page no viewport"
+        ]
+    );
+}
+
+#[test]
+fn scripts_see_the_user_agent_sent_and_the_visibility_given() {
+    let html = "<p id=p></p><script>document.getElementById('p').textContent = [navigator.userAgent, navigator.appVersion, navigator.onLine, navigator.cookieEnabled, document.visibilityState].join('|');</script>";
+    let url = Url::parse("about:blank").expect("a URL");
+    let page = PageLoader::offline()
+        .with_scripts(true)
+        .with_visibility(Visibility::Visible)
+        .load_html(url.clone(), html);
+    let agent = nav_net::USER_AGENT;
+    let version = agent.strip_prefix("Mozilla/").expect("a Mozilla/ prefix");
+    assert_eq!(
+        text(page.document(), by_id(page.document(), "p")),
+        format!("{agent}|{version}|false|false|visible")
+    );
+    assert!(page.script_output().is_empty());
+    // An online loader is online; nothing is fetched here.
+    let page = PageLoader::new().with_scripts(true).load_html(
+        url,
+        "<p id=p></p><script>document.getElementById('p').textContent = navigator.onLine;</script>",
+    );
+    assert_eq!(text(page.document(), by_id(page.document(), "p")), "true");
+    // Without a visibility from the embedder, the document refuses it.
+    let page = load("<script>document.hidden</script>");
+    assert_eq!(
+        page.script_output(),
+        [
+            "nav-js: Unsupported: `hidden` of `Document` is not supported yet: the embedder gave the page no visibility"
         ]
     );
 }

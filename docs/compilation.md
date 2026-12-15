@@ -3511,6 +3511,164 @@ fait, 24 listes d'arguments, l'ordre des conversions et leurs erreurs,
 l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
 événements et l'ôtement, permis, dans les deux interprètes.
 
+### M6ah — `visibilityState`, `hidden` et `navigator` (étape 6, reprise pour YouTube)
+
+Deux scripts de YouTube s'arrêtaient, l'un sur `visibilityState` du
+document, l'autre sur `navigator` de la fenêtre. Relevé dans Chromium 156,
+sur une page vide servie en HTTP et affichée, chaque cas dans un cadre
+`srcdoc`, qui a la visibilité de la page qui le contient.
+
+**Ce que fait Chromium.**
+
+- `visibilityState`, `hidden` et les anciens `webkitVisibilityState` et
+  `webkitHidden` sont des accesseurs de `Document.prototype` (`get` seul, de
+  longueur 0, énumérables, configurables), ni propres au document, ni sur
+  `HTMLDocument.prototype`, absents de la fenêtre. Dans une page affichée,
+  ils valent `"visible"`, `false`, `"visible"`, `false`.
+- Les écrire est ignoré hors du mode strict et lève en mode strict
+  `TypeError: Cannot set property hidden of #<Document> which has only a
+  getter`. Le `get` appelé sur `{}`, la fenêtre, `document.body`,
+  `undefined` ou `null` lève `TypeError: Illegal invocation`.
+- `onvisibilitychange` est un gestionnaire de `Document.prototype` (`get` et
+  `set`), `null` au départ, que n'ont ni la fenêtre
+  (`window.onvisibilitychange` est `undefined`) ni les éléments. Un
+  `visibilitychange` envoyé par un script va au gestionnaire puis aux
+  écouteurs du document (`eventPhase` 2, `isTrusted` faux), puis à la
+  fenêtre s'il remonte. Une page qui reste affichée n'en reçoit aucun de
+  lui-même (200 ms d'attente).
+- `Navigator` est une interface sans parent (son objet hérite de
+  `Function.prototype`, son prototype d'`Object.prototype`), de `length` 0,
+  qu'on ne peut ni appeler ni construire (`Illegal constructor`) ; son
+  prototype a 80 membres propres, plus `constructor`.
+- `navigator` est un seul objet, le même par `window`, `self` et
+  `globalThis`, `[object Navigator]`, sans propriété propre. Le `navigator`
+  de la fenêtre n'a pas de `set` : `navigator = 1` est ignoré hors du mode
+  strict, et lève en mode strict `Cannot set property navigator of
+  #<Window> which has only a getter`.
+- `appCodeName`, `appName`, `appVersion`, `product`, `productSub`,
+  `userAgent`, `vendorSub`, `platform`, `onLine`, `cookieEnabled`,
+  `webdriver`, `pdfViewerEnabled` et `doNotTrack` sont des accesseurs de
+  `Navigator.prototype` (`get` seul, de longueur 0, énumérables,
+  configurables) ; `javaEnabled` y est une méthode (donnée modifiable,
+  énumérable, configurable). Écrire un accesseur est ignoré hors du mode
+  strict et lève en mode strict ; écrire `javaEnabled` sur `navigator` y
+  pose une propriété propre ; `delete navigator.userAgent` rend `true` sans
+  rien changer, `delete Navigator.prototype.vendorSub` l'enlève. Appelés
+  sur un autre objet (`{}`, `document`, la fenêtre, `undefined`, `null`,
+  `Object.create(Navigator.prototype)`), les `get` et `javaEnabled` lèvent
+  `Illegal invocation`.
+- Les chaînes que fixe HTML pour le mode de compatibilité de Chrome :
+  `appCodeName` `"Mozilla"`, `appName` `"Netscape"`, `product` `"Gecko"`,
+  `productSub` `"20030107"`, `vendorSub` `""`. `userAgent` commence par
+  `Mozilla/5.0 (` et `appVersion` est `userAgent` sans son préfixe
+  `Mozilla/`. `webdriver` vaut `false`, `doNotTrack` `null`, `javaEnabled()`
+  `false` (avec ou sans arguments) ; `platform` est une chaîne, `onLine`,
+  `cookieEnabled` et `pdfViewerEnabled` des booléens.
+- La chaîne de l'agent, `platform`, `onLine`, `cookieEnabled`,
+  `pdfViewerEnabled`, les langues, le nombre de processeurs, la mémoire
+  dépendent du navigateur, de la machine ou de ses réglages : la table ne
+  relève pas leurs valeurs.
+
+**Ce que Nav fournit : la visibilité.** `visibilityState`, `hidden`,
+`webkitVisibilityState` et `webkitHidden` sur `Document.prototype`, comme
+dans Chromium. La valeur vient de l'embarqueur : `nav_dom_js::Visibility`
+(`Visible` ou `Hidden`), donnée par `Page::set_visibility` avant les
+scripts ; `nav-engine` la reçoit par `PageLoader::with_visibility`. HTML
+tire la visibilité d'un document de l'état de visibilité du système, que le
+navigateur détermine : c'est ce que dit l'embarqueur, qui seul sait si la
+page est montrée. Elle est **fixe pour la vie de la page** : Nav n'envoie
+aucun `visibilitychange`, si bien que redonner la même visibilité ne change
+rien et qu'en donner une autre est refusé, plutôt que changé en silence.
+`onvisibilitychange` était déjà un gestionnaire du document (M6ab).
+
+- `nav-cli` donne `Visible` : la page est rendue pour l'image du début à la
+  fin, ses scripts compris.
+- `nav-viewer` donne `Visible` quand la fenêtre n'est pas réduite au début
+  du chargement (`Window::is_minimized` de winit) ; sinon, et quand le
+  système ne sait pas le dire (Wayland), il ne donne rien, et les quatre
+  membres sont refusés. Après le chargement, les scripts ne tournent que
+  pour un clic ou un `resize`, qui ne viennent pas d'une fenêtre réduite
+  (le visualiseur ne peint ni ne met en page une fenêtre de taille nulle,
+  ce que serait, non relevé, une fenêtre réduite sous Windows). Non fait,
+  signalé : une fenêtre
+  réduite pendant le chargement, ou couverte par d'autres sans être réduite
+  (winit ne signale pas l'occultation sous Windows), reste « visible ».
+
+**Ce que Nav fournit : `navigator`.** Une classe `Navigator`, sans parent,
+dont l'objet d'interface ne s'appelle ni ne se construit, et `navigator` sur
+la fenêtre, un seul objet pour la vie de la page. Ses membres, chacun d'une
+valeur que Nav peut tenir :
+
+- les chaînes que fixe HTML dans le mode de Chrome, celui de Chromium :
+  `appCodeName`, `appName`, `product`, `productSub`, `vendorSub` ;
+- ce qu'est Nav : `webdriver` `false` (aucun pilote WebDriver),
+  `pdfViewerEnabled` `false` (Nav n'affiche pas les PDF), `doNotTrack`
+  `null` (`nav-net` n'envoie pas d'en-tête `DNT`), `javaEnabled()` `false` ;
+- `platform` `"Win32"` sous Windows, la valeur de Chromium sous Windows,
+  en 64 bits aussi (la table n'en relève que le type) ; refusé ailleurs, où
+  la valeur de Chromium n'est pas relevée ;
+- ce que l'embarqueur dit du navigateur, `nav_dom_js::Navigator`, donné par
+  `Page::set_navigator` avant les scripts. `userAgent` est l'en-tête
+  `User-Agent` que le navigateur envoie, et `appVersion` le même sans son
+  préfixe `Mozilla/` (la règle de HTML pour le mode de Chrome) ; `onLine`
+  dit si le chargement peut atteindre le réseau (HTML : faux quand le
+  navigateur ne contactera pas le réseau si un script demande une page
+  distante) ; `cookieEnabled` si un cookie posé serait gardé.
+
+`nav-engine` décrit toujours le navigateur, d'après le `Fetcher` qui charge
+la page : `userAgent` est `USER_AGENT` de `nav-net`, désormais public,
+l'en-tête qu'il envoie à chaque requête HTTP (`Mozilla/5.0 (compatible;
+Nav/` suivi de la version de `nav-net`, aujourd'hui `0.1.0`, puis `)`,
+qui ne nomme aucun autre navigateur) ; `onLine` est
+`Fetcher::is_online` (faux pour `PageLoader::offline`, donc pour un fichier
+ouvert par `nav-cli`) ; `cookieEnabled` est faux, `nav-net` ne gardant
+aucun cookie. Une `Page` nue (les tests) ne décrit rien.
+
+**Refusé.** Sans visibilité de l'embarqueur (`Page` nue, visualiseur réduit
+ou sous Wayland) : les quatre membres de la visibilité. Une autre visibilité
+que la première (`visibilitychange` n'est pas envoyé). Sans description du
+navigateur : `userAgent`, `appVersion`, `onLine`, `cookieEnabled` ;
+`appVersion` quand l'agent donné ne commence pas par `Mozilla/`. Les 66
+autres membres de `Navigator` chez Chromium, par différence (M6af) :
+`vendor` (qui sépare les modes de Chrome et de WebKit, et nommerait un
+autre éditeur), `language` et `languages` (`nav-net` n'envoie pas
+d'`Accept-Language` avec lequel s'accorder), `hardwareConcurrency`,
+`deviceMemory`, `maxTouchPoints`, `userAgentData`, `plugins`, `mimeTypes`,
+`connection`, `userActivation`, `scheduling`, `serviceWorker`,
+`clipboard`, `mediaDevices`, `geolocation`, `storage`, `permissions`,
+`sendBeacon`, `vibrate`, `getGamepads`… ; `platform` hors de Windows ;
+`clientInformation`, global refusé (M6af) ; `prerendering` et
+`wasDiscarded` du document, comme avant.
+
+**Écarts gardés.** `navigator` reste sur `Window.prototype`, comme les
+autres membres de la fenêtre que M6ae n'a pas rendus propres (Chromium l'a
+propre) : la table n'en relève que `'navigator' in window` et le message
+d'une écriture en mode strict, qui nomme `#<Window>` dans les deux.
+`Page::set_navigator` accepte une seconde description, sans envoyer
+`online` ni `offline` : les embarqueurs ne la donnent qu'une fois, avant les
+scripts. `onLine` est vrai pour tout chargeur en ligne, même sur une
+machine sans réseau, où Chromium dirait faux (non relevé) : HTML le permet tant que le
+navigateur ne sait pas qu'une requête échouerait, et Nav ne le sait pas.
+
+Vérification : 6 cas calculés par Chromium dans `tests/data/visibility.tsv`
+(`tests/data/gen-visibility.js` : les valeurs dans une page affichée, les
+descripteurs, les receveurs, les écritures, `onvisibilitychange` et un
+`visibilitychange` envoyé par un script, aucun envoi de lui-même) et 6 dans
+`tests/data/navigator.tsv` (`tests/data/gen-navigator.js` : l'interface et
+la liste triée des noms propres de son prototype, l'objet `navigator`, les
+chaînes fixées par HTML et le lien entre `appVersion` et `userAgent`, les
+descripteurs des membres fournis, écritures et suppressions, receveurs),
+dans une page visible, en ligne, sans cookies gardés (la seconde lit le
+type de `platform`, refusé hors de Windows : elle ne passe que sous
+Windows) ; les valeurs données
+par l'embarqueur (page cachée, autre agent, hors ligne, cookies gardés), la
+même visibilité redonnée et une autre refusée, `platform` ; 34 refus, dans
+les deux interprètes. `nav-net` : l'en-tête `User-Agent` d'une requête est
+`USER_AGENT`, sans `Accept-Language`, `DNT` ni `Cookie`. `nav-engine` :
+`userAgent` est l'en-tête envoyé, `onLine` suit le chargeur, le document
+refuse `hidden` sans visibilité. `nav-cli` : page visible, hors ligne pour
+un fichier.
+
 ## 6. Invariants
 
 1. L'AST n'est jamais la représentation runtime.
@@ -3582,6 +3740,7 @@ l'élément ajouté au document) et 17 refus, plus les écouteurs d'autres
 | 2026-12-14 | — | M6ae | `innerWidth`, `innerHeight`, `scrollX`/`scrollY`, `pageXOffset`/`pageYOffset`, `devicePixelRatio` propres à la fenêtre et `[Replaceable]` (`Host::replaceable`), donnés par l'embarqueur (`Viewport`, `nav-cli`, `nav-viewer`) ; `resize` ; microtâches entre les écouteurs des événements de l'embarqueur ; membres de l'hôte appelés sur `undefined`/`null` ; `outerWidth`, `screen*`, `visualViewport`, tailles fractionnaires refusés ; conception de `clientWidth`, non faite | 16 cas identiques à Chromium, 27 refus ; YouTube : 11 scripts en échec (12 avant), plus aucun sur `innerWidth`, `clientWidth` reste |
 | 2026-12-14 | — | M6af | Objets d'interface des classes de l'hôte (`Interface`, constantes, statiques, `[LegacyUnforgeable]`), `Symbol.toStringTag` des prototypes, détenteur dans les messages, `HTMLDocument`, `UIEvent`, `PointerEvent`, `WindowProperties` et 148 interfaces `HTML…Element`/`SVG…Element` par nom d'élément, `new Event`/`Text`/`Comment`, membres de Chromium refusés par différence, ~900 globaux de la fenêtre refusés | 37 cas identiques à Chromium, 31 refus ; YouTube : toujours 11 scripts en échec (`IntersectionObserverEntry` et `trustedTypes`, désormais refusés, remplacent `IntersectionObserver` et un `postMessage`) |
 | 2026-12-14 | — | M6ag | Constructeur nommé `Image` (`Host::named_constructors`), attributs `width`/`height` convertis comme Chromium ; `src`, `load`/`error` sur les images et l'état du chargement refusés ; conception du chargement des images, non faite | 5 cas identiques à Chromium, 17 refus ; YouTube : 11 scripts en échec, celui d'`Image` s'arrête désormais sur `src` d'`HTMLImageElement` |
+| 2026-12-15 | — | M6ah | `visibilityState`, `hidden`, `webkitVisibilityState`, `webkitHidden` donnés par l'embarqueur (`Visibility`, `PageLoader::with_visibility`, `nav-cli`, `nav-viewer`), fixes pour la vie de la page ; `navigator` et l'interface `Navigator` : chaînes fixées par HTML, `webdriver`, `pdfViewerEnabled`, `doNotTrack`, `javaEnabled()`, `platform` sous Windows, `userAgent` et `appVersion` (l'en-tête `User-Agent` que `nav-net` envoie, désormais public), `onLine` d'après le `Fetcher`, `cookieEnabled` faux ; changement de visibilité, `vendor`, langues, matériel et les autres membres de Chromium refusés | 12 cas identiques à Chromium (6 de visibilité, 6 de `navigator`), 34 refus ; YouTube : toujours 11 scripts en échec, plus aucun sur `visibilityState` ni `navigator` (à leur place : `userAgentData` de `Navigator` et le global `CustomEvent`) |
 
 ## 8. Questions ouvertes
 

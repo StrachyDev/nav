@@ -314,3 +314,23 @@ fn scripts_see_the_requested_viewport() {
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
     assert_eq!(stderr, "640 480 1 0 0\n");
 }
+
+/// With the `scripts` feature, the page is visible, and the browser is
+/// what it says it is: a file is read offline.
+#[cfg(feature = "scripts")]
+#[test]
+fn scripts_see_a_visible_page_and_the_browser() {
+    let directory = test_dir("cli-navigator");
+    let path = directory.join("page.html");
+    fs::write(
+        &path,
+        "<!doctype html><script>console.log(document.visibilityState, document.hidden, navigator.userAgent.startsWith('Mozilla/5.0 (compatible; Nav/'), navigator.onLine, navigator.cookieEnabled)</script>",
+    )
+    .expect("write fixture");
+
+    let output = run(&[path.as_os_str()]);
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
+    assert_eq!(stderr, "visible false true false false\n");
+}

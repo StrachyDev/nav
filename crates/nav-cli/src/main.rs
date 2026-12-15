@@ -293,17 +293,23 @@ impl Target {
                 scroll_y: 0.0,
                 device_pixel_ratio: Some(1.0),
             };
+            // The page is rendered, for the picture, for its whole life:
+            // visible, a choice by HTML's definition (the browser's own
+            // notion of being shown), fixed while the scripts run.
+            let visibility = nav_engine::Visibility::Visible;
             let page = match self {
                 Self::Path(path) => {
                     let url = nav_engine::file_url(path).ok_or("cannot make a URL of the path")?;
                     PageLoader::offline()
                         .with_scripts(true)
                         .with_viewport(viewport)
+                        .with_visibility(visibility)
                         .load(&url)?
                 }
                 Self::Url(url) => PageLoader::new()
                     .with_scripts(true)
                     .with_viewport(viewport)
+                    .with_visibility(visibility)
                     .load(url)?,
             };
             for line in page.script_output() {

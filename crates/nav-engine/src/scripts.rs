@@ -128,18 +128,35 @@ fn error_line(error: &nav_js::Error) -> String {
 
 impl Scripts {
     /// Runs the scripts of `html`, whose parse is `document`, in
-    /// `viewport` if the embedder gave one, and returns the realm with the
-    /// document they left.
+    /// `viewport` and with `visibility` if the embedder gave them, and
+    /// returns the realm with the document they left.
     pub(crate) fn run(
         html: &str,
         document: &Document,
         base: &Url,
         fetcher: &Fetcher,
         viewport: Option<nav_dom_js::Viewport>,
+        visibility: Option<nav_dom_js::Visibility>,
     ) -> Option<(Self, Document)> {
         let scripts = collect(document, base, fetcher);
         let mut page = nav_dom_js::Page::new(html, nav_js::Limits::default(), false).ok()?;
         let mut output = Vec::new();
+        // What the browser is, from the fetcher that loads the page: the
+        // `User-Agent` it sends, whether it reaches the network; `nav-net`
+        // keeps no cookies, so none set would be kept.
+        let navigator = nav_dom_js::Navigator {
+            user_agent: nav_net::USER_AGENT.to_owned(),
+            online: fetcher.is_online(),
+            cookies: false,
+        };
+        if let Err(error) = page.set_navigator(navigator) {
+            output.push(error_line(&error));
+        }
+        if let Some(visibility) = visibility
+            && let Err(error) = page.set_visibility(visibility)
+        {
+            output.push(error_line(&error));
+        }
         if let Some(viewport) = viewport {
             // The first viewport fires nothing.
             let (result, lines) = page.set_viewport(viewport);

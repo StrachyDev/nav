@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use nav_dom_js::{Page, Viewport};
+use nav_dom_js::{Navigator, Page, Viewport, Visibility};
 use nav_js::{ErrorKind, Limits, Value};
 
 /// Tests of this file run one at a time: one of them counts live objects.
@@ -44,9 +44,17 @@ fn record(lines: &mut Vec<String>, result: &Result<Value, nav_js::Error>, output
     }
 }
 
-fn run(body: &str, scripts: &[String], wait: f64, reference: bool) -> String {
+/// Runs a case of a table in a page `setup` gives what an embedder would.
+fn run_with(
+    body: &str,
+    scripts: &[String],
+    wait: f64,
+    reference: bool,
+    setup: fn(&mut Page),
+) -> String {
     let html = format!("<!doctype html><html><head></head><body>{body}</body></html>");
     let mut page = Page::new(&html, Limits::default(), reference).expect("a page");
+    setup(&mut page);
     let mut lines = Vec::new();
     for script in scripts {
         let (result, output) = page.run_script(script);
@@ -132,6 +140,11 @@ fn events_dispatch_as_in_a_browser() {
 }
 
 fn check_table(table: &str, minimum: usize) {
+    check_table_with(table, minimum, |_| {});
+}
+
+/// Like [`check_table`], each page given what `setup` gives.
+fn check_table_with(table: &str, minimum: usize, setup: fn(&mut Page)) {
     let mut failures = Vec::new();
     let mut count = 0;
     for line in table.lines().filter(|line| !line.is_empty()) {
@@ -140,8 +153,8 @@ fn check_table(table: &str, minimum: usize) {
         let scripts = json_strings(columns.next().expect("scripts"));
         let wait: f64 = columns.next().expect("wait").parse().expect("a number");
         let expected = json_string(columns.next().expect("expected"));
-        let typed = run(&body, &scripts, wait, false);
-        let reference = run(&body, &scripts, wait, true);
+        let typed = run_with(&body, &scripts, wait, false, setup);
+        let reference = run_with(&body, &scripts, wait, true, setup);
         assert_eq!(typed, reference, "typed vs reference\n{body}\n{scripts:?}");
         if typed != expected {
             failures.push(format!(
@@ -1138,4 +1151,155 @@ fn what_the_microtasks_between_listeners_would_throw_is_refused() {
         error.message()
     );
     page.close().expect("the page closes");
+}
+
+/// What a test gives a page before its scripts run, as an embedder would.
+type Setup = fn(&mut Page);
+
+/// The user agent the tests give: the shape of `nav-net`'s, whose own
+/// value `nav-engine` passes and its tests check.
+const USER_AGENT: &str = "Mozilla/5.0 (compatible; Nav/0.1.0)";
+
+/// Gives `page` what an embedder gives: visible, online, no cookies kept.
+fn as_shown(page: &mut Page) {
+    page.set_visibility(Visibility::Visible)
+        .expect("gives the visibility");
+    page.set_navigator(Navigator {
+        user_agent: USER_AGENT.to_owned(),
+        online: true,
+        cookies: false,
+    })
+    .expect("describes the browser");
+}
+
+/// The visibility of a visible page; `tests/data/gen-visibility.js`
+/// generates the table.
+#[test]
+fn the_document_gives_its_visibility_as_a_browser_does() {
+    let _turn = turn();
+    check_table_with(include_str!("data/visibility.tsv"), 6, as_shown);
+}
+
+/// `navigator` and the `Navigator` interface, their shape and the strings
+/// HTML fixes; `tests/data/gen-navigator.js` generates the table. A row
+/// reads `typeof navigator.platform`, which Nav gives only under Windows.
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "`navigator.platform` is refused outside Windows"
+)]
+fn the_navigator_has_the_shape_of_a_browsers() {
+    let _turn = turn();
+    check_table_with(include_str!("data/navigator.tsv"), 6, as_shown);
+}
+
+/// What the embedder gives is what the page reads: the user agent, from
+/// which `appVersion` comes, whether it is online, whether it keeps
+/// cookies, and a hidden page.
+#[test]
+fn the_navigator_and_the_visibility_read_what_the_embedder_gives() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    for reference in [false, true] {
+        let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+        page.set_visibility(Visibility::Hidden).expect("hidden");
+        page.set_navigator(Navigator {
+            user_agent: "Mozilla/5.0 (X; Test/2)".to_owned(),
+            online: false,
+            cookies: true,
+        })
+        .expect("describes the browser");
+        let (result, _) = page.run_script(
+            "[document.visibilityState, document.hidden, document.webkitVisibilityState, document.webkitHidden, navigator.userAgent, navigator.appVersion, navigator.onLine, navigator.cookieEnabled, navigator.webdriver, navigator.pdfViewerEnabled, navigator.doNotTrack, navigator.javaEnabled()].join('|')",
+        );
+        assert_eq!(
+            result.expect("reads").to_string(),
+            "\"hidden|true|hidden|true|Mozilla/5.0 (X; Test/2)|5.0 (X; Test/2)|false|true|false|false||false\""
+        );
+        // The same visibility again changes nothing; another is refused.
+        page.set_visibility(Visibility::Hidden).expect("the same");
+        let error = page
+            .set_visibility(Visibility::Visible)
+            .expect_err("a change");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        page.close().expect("the page closes");
+    }
+    // `platform` is Chromium's on Windows, refused elsewhere.
+    let mut page = Page::new(html, Limits::default(), false).expect("a page");
+    let (result, _) = page.run_script("navigator.platform");
+    if cfg!(windows) {
+        assert_eq!(result.expect("reads").to_string(), "\"Win32\"");
+    } else {
+        assert_eq!(result.expect_err("refused").kind(), ErrorKind::Unsupported);
+    }
+    page.close().expect("the page closes");
+}
+
+/// Without a visibility or a description of the browser from the
+/// embedder, what depends on them is refused, and so is every member of
+/// `Navigator` Nav has no honest value for, by name.
+#[test]
+fn what_the_navigator_and_the_visibility_do_not_know_is_refused() {
+    let _turn = turn();
+    let html = "<!doctype html><html><head></head><body></body></html>";
+    let bare: fn(&mut Page) = |_| {};
+    let other_agent: fn(&mut Page) = |page| {
+        page.set_navigator(Navigator {
+            user_agent: "Nav/0.1.0".to_owned(),
+            online: true,
+            cookies: false,
+        })
+        .expect("describes the browser");
+    };
+    let cases: &[(Setup, &str)] = &[
+        (bare, "document.visibilityState"),
+        (bare, "document.hidden"),
+        (bare, "document.webkitVisibilityState"),
+        (bare, "document.webkitHidden"),
+        (bare, "navigator.userAgent"),
+        (bare, "navigator.appVersion"),
+        (bare, "navigator.onLine"),
+        (bare, "navigator.cookieEnabled"),
+        (other_agent, "navigator.appVersion"),
+        (as_shown, "navigator.vendor"),
+        (as_shown, "navigator.language"),
+        (as_shown, "navigator.languages"),
+        (as_shown, "navigator.hardwareConcurrency"),
+        (as_shown, "navigator.deviceMemory"),
+        (as_shown, "navigator.maxTouchPoints"),
+        (as_shown, "navigator.userAgentData"),
+        (as_shown, "navigator.plugins"),
+        (as_shown, "navigator.mimeTypes"),
+        (as_shown, "navigator.serviceWorker"),
+        (as_shown, "navigator.clipboard"),
+        (as_shown, "navigator.mediaDevices"),
+        (as_shown, "navigator.geolocation"),
+        (as_shown, "navigator.storage"),
+        (as_shown, "navigator.permissions"),
+        (as_shown, "navigator.connection"),
+        (as_shown, "navigator.sendBeacon('/x')"),
+        (as_shown, "navigator.vibrate(1)"),
+        (as_shown, "navigator.getGamepads()"),
+        (as_shown, "navigator.userActivation"),
+        (as_shown, "navigator.scheduling"),
+        (as_shown, "'vendor' in navigator && navigator.vendor"),
+        (as_shown, "clientInformation"),
+        (as_shown, "document.prerendering"),
+        (as_shown, "document.wasDiscarded"),
+    ];
+    for (setup, script) in cases {
+        for reference in [false, true] {
+            let mut page = Page::new(html, Limits::default(), reference).expect("a page");
+            setup(&mut page);
+            let (result, _) = page.run_script(script);
+            let error = result.expect_err(script);
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{script}: {}",
+                error.message()
+            );
+            page.close().expect("the page closes");
+        }
+    }
 }

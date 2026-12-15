@@ -41,6 +41,29 @@ pub struct Viewport {
     pub device_pixel_ratio: Option<f64>,
 }
 
+/// Whether the page is shown, as its embedder decides it: what the
+/// document gives scripts as `visibilityState` and `hidden`. It is fixed
+/// for the page's life: Nav fires no `visibilitychange`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Visible,
+    Hidden,
+}
+
+/// What the embedder says of the browser, for `navigator`: each value from
+/// the part of the browser that makes it true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Navigator {
+    /// The `User-Agent` header the browser sends, which `userAgent` gives,
+    /// and `appVersion` without its `Mozilla/` prefix.
+    pub user_agent: String,
+    /// Whether following a link or fetching may reach the network, as
+    /// `onLine` gives it.
+    pub online: bool,
+    /// Whether a cookie set would be kept, as `cookieEnabled` gives it.
+    pub cookies: bool,
+}
+
 /// A document and the realm whose scripts change it.
 pub struct Page {
     realm: Realm,
@@ -187,6 +210,29 @@ impl Page {
         });
         let result = self.checked(result);
         (result.map(|_| receiver.recv().unwrap_or(false)), output)
+    }
+
+    /// Gives the page its visibility, before its scripts run; until then,
+    /// the document refuses `visibilityState` and `hidden`. Nav fires no
+    /// `visibilitychange`: giving another visibility later is refused.
+    pub fn set_visibility(&mut self, visibility: Visibility) -> Result<(), Error> {
+        let (sender, receiver) = mpsc::channel();
+        let (result, _) = self.realm.run_host(move |_| {
+            let _ = sender.send(dom::set_visibility(visibility));
+            Ok(())
+        });
+        result?;
+        receiver.recv().unwrap_or(Ok(()))
+    }
+
+    /// Tells the page what the browser is, before its scripts run; until
+    /// then, `navigator` refuses what depends on it.
+    pub fn set_navigator(&mut self, navigator: Navigator) -> Result<(), Error> {
+        let (result, _) = self.realm.run_host(move |_| {
+            dom::set_navigator(navigator);
+            Ok(())
+        });
+        result.map(|_| ())
     }
 
     /// A copy of the document as the scripts left it; node indices are

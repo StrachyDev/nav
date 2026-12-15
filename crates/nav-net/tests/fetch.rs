@@ -184,3 +184,39 @@ fn connection_failures_are_network_errors() {
     let error = Fetcher::new().fetch(&url).expect_err("refused");
     assert!(matches!(error, FetchError::Network { .. }), "{error}");
 }
+
+/// The headers of a request: what pages read of the browser as
+/// `navigator.userAgent` must be the `User-Agent` sent, and no language
+/// is asked for, so that `navigator.language` has no value to agree with.
+#[test]
+fn requests_say_the_user_agent_and_no_language() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a request");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let mut headers = Vec::new();
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok() && line.trim_end() != "" {
+            headers.push(line.trim_end().to_owned());
+            line.clear();
+        }
+        let _ = stream.write_all(ok("text/plain", "ok").as_bytes());
+        headers
+    });
+    let url = Url::parse(&format!("http://{address}/")).expect("server URL");
+    Fetcher::new().fetch(&url).expect("fetch");
+    let headers = server.join().expect("the server");
+    let value = |name: &str| {
+        headers.iter().find_map(|header| {
+            let (key, value) = header.split_once(':')?;
+            key.eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    assert_eq!(value("user-agent").as_deref(), Some(nav_net::USER_AGENT));
+    assert!(nav_net::USER_AGENT.starts_with("Mozilla/5.0 ("));
+    assert_eq!(value("accept-language"), None);
+    assert_eq!(value("dnt"), None);
+    assert_eq!(value("cookie"), None);
+}

@@ -68,13 +68,15 @@ impl Page {
     /// before styling the document they leave; see `scripts.rs`. The page
     /// keeps their realm, for [`Page::click`].
     /// `viewport`, when the embedder knows it, is what the scripts see as
-    /// the window's size.
+    /// the window's size, and `visibility` whether the page is shown, fixed
+    /// for its life.
     #[cfg(feature = "scripts")]
     pub fn from_source_with_scripts(
         source: Source,
         fetcher: &Fetcher,
         text: Arc<TextEngine>,
         viewport: Option<crate::Viewport>,
+        visibility: Option<crate::Visibility>,
     ) -> Self {
         let mut parsed = nav_html::parse_with_options(
             source.text(),
@@ -87,6 +89,7 @@ impl Page {
             &base_url,
             fetcher,
             viewport,
+            visibility,
         );
         let scripts = scripts.map(|(scripts, document)| {
             parsed.set_document(document);

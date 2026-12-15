@@ -344,7 +344,11 @@ par sa fonctionnalité `scripts`, désactivée par défaut (invariant 7 de
 `compilation.md`) : `PageLoader::with_scripts` fait alors exécuter aux pages
 leurs scripts classiques, et `Page::click` envoie les clics à leurs
 écouteurs ; `PageLoader::with_viewport` et `Page::set_viewport` donnent aux
-scripts la taille de la fenêtre (`innerWidth`…, `resize`, M6ae).
+scripts la taille de la fenêtre (`innerWidth`…, `resize`, M6ae) ;
+`PageLoader::with_visibility` leur dit si la page est montrée, pour toute
+sa vie (`visibilityState`, `hidden`, M6ah), et le moteur décrit le
+navigateur à `navigator` d'après son `Fetcher` (l'en-tête `User-Agent`
+envoyé, en ligne ou non, M6ah).
 `nav-viewer` et `nav-cli` ont la même fonctionnalité. Ce que Chromium ferait d'une `DOMException`, et les membres que
 les navigateurs ont et qui ne sont pas écrits, sont refusés.
 

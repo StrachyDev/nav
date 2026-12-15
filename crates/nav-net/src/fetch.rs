@@ -15,8 +15,10 @@ use url::Url;
 
 use crate::data::decode_data_url;
 
-/// The `User-Agent` sent with every HTTP request.
-const USER_AGENT: &str = concat!(
+/// The `User-Agent` sent with every HTTP request: the browser's identity,
+/// which pages also read as `navigator.userAgent`. It names no other
+/// browser.
+pub const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (compatible; Nav/",
     env!("CARGO_PKG_VERSION"),
     ")"

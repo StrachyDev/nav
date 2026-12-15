@@ -279,6 +279,19 @@ impl ViewerApp {
     /// new document at its top.
     fn page_loader(&self) -> PageLoader {
         let loader = self.loader.clone();
+        // The page is visible when its load starts in a window that is not
+        // minimised, and stays so: Nav fires no `visibilitychange`, and
+        // winit tells no occlusion on Windows. A window minimised, or that
+        // cannot say (Wayland), gives no visibility, which is refused.
+        #[cfg(feature = "scripts")]
+        let loader = match self
+            .window
+            .as_ref()
+            .and_then(|window| window.is_minimized())
+        {
+            Some(false) => loader.with_visibility(nav_engine::Visibility::Visible),
+            _ => loader,
+        };
         #[cfg(feature = "scripts")]
         if let Some(viewport) = self.script_viewport() {
             return loader.with_viewport(nav_engine::Viewport {

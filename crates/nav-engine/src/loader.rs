@@ -26,6 +26,9 @@ pub struct PageLoader {
     /// The viewport the scripts of pages see, if the embedder gave one.
     #[cfg(feature = "scripts")]
     viewport: Option<crate::Viewport>,
+    /// Whether the pages are shown, if the embedder said it.
+    #[cfg(feature = "scripts")]
+    visibility: Option<crate::Visibility>,
 }
 
 impl PageLoader {
@@ -48,6 +51,8 @@ impl PageLoader {
             scripts: false,
             #[cfg(feature = "scripts")]
             viewport: None,
+            #[cfg(feature = "scripts")]
+            visibility: None,
         }
     }
 
@@ -66,6 +71,15 @@ impl PageLoader {
     #[cfg(feature = "scripts")]
     pub fn with_viewport(mut self, viewport: crate::Viewport) -> Self {
         self.viewport = Some(viewport);
+        self
+    }
+
+    /// Tells the scripts of the pages this loader builds whether they are
+    /// shown, for the page's life (Nav fires no `visibilitychange`);
+    /// without it, the document refuses `visibilityState` and `hidden`.
+    #[cfg(feature = "scripts")]
+    pub fn with_visibility(mut self, visibility: crate::Visibility) -> Self {
+        self.visibility = Some(visibility);
         self
     }
 
@@ -97,6 +111,7 @@ impl PageLoader {
                 &self.fetcher,
                 Arc::clone(&self.text),
                 self.viewport,
+                self.visibility,
             );
         }
         Page::from_source(source, &self.fetcher, Arc::clone(&self.text))

@@ -40,9 +40,10 @@ const HTML_DOCUMENT: u32 = 16;
 const UI_EVENT: u32 = 17;
 const POINTER_EVENT: u32 = 18;
 const WINDOW_PROPERTIES: u32 = 19;
+const NAVIGATOR: u32 = 20;
 /// The first of the interfaces of HTML and SVG elements made from
 /// [`interfaces::INTERFACES`], in its order.
-const FIRST_GENERATED: u32 = 20;
+const FIRST_GENERATED: u32 = 21;
 
 /// The interface of Chromium named `name`.
 fn chromium(name: &str) -> Option<&'static Chromium> {
@@ -73,7 +74,7 @@ thread_local! {
             "EventTarget", "Node", "Document", "Element", "HTMLElement", "CharacterData",
             "Text", "Comment", "DocumentType", "Event", "MouseEvent", "Window", "Performance",
             "PerformanceTiming", "SVGElement", "MathMLElement", "HTMLDocument", "UIEvent",
-            "PointerEvent", "WindowProperties",
+            "PointerEvent", "WindowProperties", "Navigator",
         ];
         let mut index: HashMap<&'static str, u32> = fixed
             .iter()
@@ -225,7 +226,6 @@ fn event_interface(name: &str) -> Option<u32> {
 const WINDOW_UNPROVIDED: &[&str] = &[
     "location",
     "history",
-    "navigator",
     "localStorage",
     "sessionStorage",
     "outerWidth",
@@ -292,6 +292,31 @@ const WINDOW_REPLACEABLE: &[&str] = &[
     "screen",
     "visualViewport",
 ];
+
+/// The attributes of `Navigator` the page provides, each with a value Nav
+/// can stand behind (docs/compilation.md, M6ah); Chromium's others are
+/// refused.
+const NAVIGATOR_ACCESSORS: &[&str] = &[
+    "vendorSub",
+    "productSub",
+    "doNotTrack",
+    "cookieEnabled",
+    "appCodeName",
+    "appName",
+    "appVersion",
+    "platform",
+    "product",
+    "userAgent",
+    "onLine",
+    "webdriver",
+    "pdfViewerEnabled",
+];
+
+/// The navigator, one object for the page's life.
+const THE_NAVIGATOR: HostObject = HostObject {
+    class: NAVIGATOR,
+    id: 0,
+};
 
 /// The window, the realm's global object.
 const THE_WINDOW: HostObject = HostObject {
@@ -750,6 +775,10 @@ pub(crate) struct Dom {
     embedder: Cell<bool>,
     /// How many dispatches are under way, one inside another.
     depth: Cell<u32>,
+    /// The visibility the embedder gave, if it gave one.
+    visibility: Cell<Option<crate::Visibility>>,
+    /// What the embedder said of the browser, if it said it.
+    navigator: RefCell<Option<crate::Navigator>>,
 }
 
 /// The moments of the page's life that `performance.timing` reports, on
@@ -913,6 +942,30 @@ pub(crate) fn set_viewport(
     let listened = dom.listens(Target::Window, "resize");
     fire_at_window(cx, "resize")?;
     Ok(listened)
+}
+
+/// Gives the page its visibility, once: Nav fires no `visibilitychange`,
+/// so a later change is refused rather than made silently.
+pub(crate) fn set_visibility(visibility: crate::Visibility) -> Result<(), Error> {
+    let Some(dom) = DOM.with(|dom| dom.borrow().clone()) else {
+        return Ok(());
+    };
+    match dom.visibility.get() {
+        Some(previous) if previous != visibility => Err(unsupported(
+            "a change of the visibility of a page is not supported yet: `visibilitychange` is not fired",
+        )),
+        _ => {
+            dom.visibility.set(Some(visibility));
+            Ok(())
+        }
+    }
+}
+
+/// Tells the page what the browser is, for `navigator`.
+pub(crate) fn set_navigator(navigator: crate::Navigator) {
+    if let Some(dom) = DOM.with(|dom| dom.borrow().clone()) {
+        *dom.navigator.borrow_mut() = Some(navigator);
+    }
 }
 
 /// Notes the end of `event`, after its listeners and their microtasks.
@@ -1627,6 +1680,72 @@ impl Dom {
             .is_some_and(|list| list.iter().any(|listener| *listener.kind == *kind))
     }
 
+    /// A member of the document that reads the visibility the embedder
+    /// gave, fixed for the page's life: refused without one.
+    fn visibility_member(&self, name: &str) -> Result<HostValue, Error> {
+        let Some(visibility) = self.visibility.get() else {
+            return Err(unsupported(format!(
+                "`{name}` of `Document` is not supported yet: the embedder gave the page no visibility"
+            )));
+        };
+        let hidden = visibility == crate::Visibility::Hidden;
+        Ok(match name {
+            "hidden" | "webkitHidden" => HostValue::Boolean(hidden),
+            _ => string(if hidden { "hidden" } else { "visible" }),
+        })
+    }
+
+    /// A member of `Navigator`: the strings HTML fixes, what Nav is
+    /// (no WebDriver, no PDF viewer, no `DNT` header), and what the
+    /// embedder said of the browser, refused when it said nothing.
+    ///
+    /// `appVersion` follows HTML's rule for the Chrome and WebKit
+    /// compatibility modes, which Chromium follows: the user agent without
+    /// its `Mozilla/` prefix. `productSub` is `20030107` in both modes;
+    /// `vendor`, which tells them apart, is refused.
+    fn navigator_member(&self, name: &str) -> Result<HostValue, Error> {
+        match name {
+            "appCodeName" => return Ok(string("Mozilla")),
+            "appName" => return Ok(string("Netscape")),
+            "product" => return Ok(string("Gecko")),
+            "productSub" => return Ok(string("20030107")),
+            "vendorSub" => return Ok(string("")),
+            "webdriver" | "pdfViewerEnabled" | "javaEnabled" => {
+                return Ok(HostValue::Boolean(false));
+            }
+            "doNotTrack" => return Ok(HostValue::Null),
+            // Chromium's value on Windows, 64-bit included; the others are
+            // not checked.
+            "platform" if cfg!(windows) => return Ok(string("Win32")),
+            "userAgent" | "appVersion" | "onLine" | "cookieEnabled" => {}
+            _ => {
+                return Err(unsupported(format!(
+                    "`{name}` of `Navigator` is not supported yet"
+                )));
+            }
+        }
+        let navigator = self.navigator.borrow();
+        let Some(navigator) = navigator.as_ref() else {
+            return Err(unsupported(format!(
+                "`{name}` of `Navigator` is not supported yet: the embedder did not describe the browser"
+            )));
+        };
+        match name {
+            "userAgent" => Ok(string(navigator.user_agent.as_str())),
+            "appVersion" => navigator
+                .user_agent
+                .strip_prefix("Mozilla/")
+                .map(string)
+                .ok_or_else(|| {
+                    unsupported(
+                        "`appVersion` of `Navigator` is not supported yet: the user agent does not start with `Mozilla/`",
+                    )
+                }),
+            "onLine" => Ok(HostValue::Boolean(navigator.online)),
+            _ => Ok(HostValue::Boolean(navigator.cookies)),
+        }
+    }
+
     /// A member of the window that reads the viewport the embedder gave:
     /// its size in CSS pixels, the document's scroll position, the ratio of
     /// device pixels to CSS pixels. Without a viewport, or for a size that
@@ -1818,6 +1937,8 @@ impl Dom {
             viewport: Cell::new(None),
             embedder: Cell::new(false),
             depth: Cell::new(0),
+            visibility: Cell::new(None),
+            navigator: RefCell::new(None),
         });
         DOM.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&dom)));
         dom
@@ -2236,6 +2357,10 @@ impl Host for Dom {
                             ("head", false),
                             ("body", false),
                             ("title", true),
+                            ("hidden", false),
+                            ("visibilityState", false),
+                            ("webkitVisibilityState", false),
+                            ("webkitHidden", false),
                         ],
                         DOCUMENT_HANDLERS,
                     ),
@@ -2334,6 +2459,7 @@ impl Host for Dom {
                             ("parent", false),
                             ("top", false),
                             ("performance", false),
+                            ("navigator", false),
                             ("innerWidth", false),
                             ("innerHeight", false),
                             ("scrollX", false),
@@ -2389,6 +2515,15 @@ impl Host for Dom {
                 ..class("PointerEvent", Some(MOUSE_EVENT), vec![], vec![])
             },
             class("WindowProperties", Some(EVENT_TARGET), vec![], vec![]),
+            class(
+                "Navigator",
+                None,
+                vec![("javaEnabled", 0)],
+                NAVIGATOR_ACCESSORS
+                    .iter()
+                    .map(|name| (*name, false))
+                    .collect(),
+            ),
         ];
         // The interfaces of HTML and SVG elements below `HTMLElement` and
         // `SVGElement`, whose own members are all refused.
@@ -2470,6 +2605,9 @@ impl Host for Dom {
         if member.class == PERFORMANCE_TIMING {
             return self.timing_member(cx, member.name);
         }
+        if member.class == NAVIGATOR {
+            return self.navigator_member(member.name);
+        }
         if member.class == PERFORMANCE {
             return match member.name {
                 // The realm's clock, which is virtual.
@@ -2501,6 +2639,7 @@ impl Host for Dom {
                     class: PERFORMANCE,
                     id: 0,
                 })),
+                ("navigator", Access::Get) => Ok(HostValue::Object(THE_NAVIGATOR)),
                 (name, Access::Get) if WINDOW_REPLACEABLE.contains(&name) => {
                     self.viewport_member(name)
                 }
@@ -2712,6 +2851,10 @@ impl Host for Dom {
             }
 
             // Document.
+            (
+                "visibilityState" | "hidden" | "webkitVisibilityState" | "webkitHidden",
+                Access::Get,
+            ) => self.visibility_member(member.name),
             ("documentElement", Access::Get) => {
                 let document = self.document.borrow();
                 Ok(wrap(&document, document_element(&document)))
