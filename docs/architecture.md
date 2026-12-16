@@ -556,7 +556,9 @@ les blocs vides et les marges d'un parent avec son premier/dernier enfant, mais
 ne traverse pas encore un premier ou dernier enfant vide qui relierait
 plusieurs groupes de marges ; les floats restent un MVP : pas de formes, de
 contexte de formatage indépendant complet, ni de placement complexe entre
-plusieurs floats ; pas de shaping/bidi du texte,
+plusieurs floats (leurs exclusions s'appliquent aux lignes suivantes du même
+contexte de formatage, hors de leur conteneur non-BFC, et une ligne entièrement
+couverte par un flottant passe dessous) ; pas de shaping/bidi du texte,
 pas de fond inline répété par ligne, pas de style de bordure autre que `solid`/`dashed`/`dotted` (hors `outline`, toujours plein),
 et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec

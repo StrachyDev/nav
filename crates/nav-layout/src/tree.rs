@@ -1985,7 +1985,8 @@ impl LayoutTree {
         }
         let children = self.boxes[box_id.index()].children.clone();
         // Floats are scoped to this block formatting context. Keep exclusions
-        // from ancestor contexts visible, then discard local floats at end.
+        // from ancestor contexts visible; local floats are discarded at the
+        // end only when this box establishes a new BFC (see below).
         let inherited_float_count = self.float_exclusions.len();
         let content_x = self.boxes[box_id.index()].content.x;
         let content_y = self.boxes[box_id.index()].content.y;
@@ -2119,9 +2120,12 @@ impl LayoutTree {
                 }
                 laid_out.push(child);
             }
-            // Floats may affect their own block's following inline content and
-            // clearance, but must not leak into unrelated sibling blocks.
-            self.float_exclusions.truncate(inherited_float_count);
+            // Floats affect following content in the same block formatting
+            // context, including content after this box when it does not
+            // establish a new one; a BFC boundary discards local floats.
+            if self.establishes_bfc(box_id) {
+                self.float_exclusions.truncate(inherited_float_count);
+            }
             if !inline_run.is_empty() {
                 let (fragments, end_y) = self.layout_inline_children(
                     inline_run,
@@ -2189,6 +2193,24 @@ impl LayoutTree {
         let static_x = b.content.x;
         let static_y = content_y;
         self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
+    }
+
+    /// Returns whether the box establishes a block formatting context, so
+    /// floats inside it do not affect content outside it. This is the
+    /// common subset: clipping overflow, floats, out-of-flow position, and
+    /// atomic container kinds (inline-block, flex/grid containers, cells).
+    fn establishes_bfc(&self, box_id: BoxId) -> bool {
+        let b = &self.boxes[box_id.index()];
+        let style = &b.style;
+        style.overflow != nav_css::Overflow::Visible
+            || style.overflow_x != nav_css::Overflow::Visible
+            || style.overflow_y != nav_css::Overflow::Visible
+            || style.float != FloatSide::None
+            || style.position.is_out_of_flow()
+            || matches!(
+                b.kind,
+                BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
+            )
     }
 
     fn clearance_y(&self, clear: Clear, y: f32) -> f32 {
@@ -2496,6 +2518,14 @@ impl LayoutTree {
         let mut out = Vec::new();
 
         for child in children {
+            // A float can cover the whole line width; move below it before
+            // placing anything, instead of overflowing on an infinite line.
+            if inline.max_width <= 0.0 {
+                if !inline.can_wrap() {
+                    break;
+                }
+                inline.wrap();
+            }
             self.layout_inline_child(child, &mut inline, &mut out);
         }
 
@@ -4046,6 +4076,7 @@ impl LayoutTree {
         let text_style = text_style(&style);
         let space_advance = text_engine.advance(' ', text_style);
         let line_h = used_line_height(&text_engine, &style);
+        inline.ensure_band_for(line_h);
         let wraps = style.white_space != WhiteSpace::Nowrap;
         let limit = if wraps { inline.limit() } else { f32::INFINITY };
 
@@ -4596,6 +4627,9 @@ struct InlineLayout {
     /// A collapsed space waiting for the next non-space token.
     pending_space: bool,
     exclusions: Vec<FloatExclusion>,
+    /// Height assumed for the current line when testing float overlap;
+    /// starts at 1 and grows to the tallest line seen so far.
+    band_height: f32,
 }
 
 impl InlineLayout {
@@ -4618,6 +4652,7 @@ impl InlineLayout {
             max_lines,
             pending_space: false,
             exclusions,
+            band_height: 1.0,
         };
         inline.update_band();
         inline
@@ -4632,22 +4667,24 @@ impl InlineLayout {
     fn update_band(&mut self) {
         let mut left = self.base_x;
         let mut right = self.base_x + self.base_width;
-        let band_height = self.line_height.max(1.0);
+        let band_height = self.band_height.max(self.line_height).max(1.0);
         for float in &self.exclusions {
             let float_bottom = float.rect.y + float.rect.height;
             if float.rect.y >= self.y + band_height || float_bottom <= self.y {
                 continue;
             }
+            // Any float overlapping the band narrows it, wherever its far
+            // edge sits relative to the band edges (edge alignment is not
+            // required, and rounding must not discard the float).
             match float.side {
-                FloatSide::Left
-                    if float.rect.x <= left && float.rect.x + float.rect.width > left =>
-                {
-                    left = float.rect.x + float.rect.width;
+                FloatSide::Left => {
+                    let float_right = float.rect.x + float.rect.width;
+                    if float_right > left && float.rect.x < right {
+                        left = float_right.min(right);
+                    }
                 }
-                FloatSide::Right
-                    if float.rect.x < right && float.rect.x + float.rect.width >= right =>
-                {
-                    right = float.rect.x;
+                FloatSide::Right if float.rect.x < right => {
+                    right = float.rect.x.max(left);
                 }
                 _ => {}
             }
@@ -4655,6 +4692,16 @@ impl InlineLayout {
         self.start_x = left;
         self.max_width = (right - left).max(0.0);
         self.x = self.x.max(self.start_x);
+    }
+
+    /// Widens the band estimate to `line_height` and recomputes the band,
+    /// so a float starting below the previous estimate but within this
+    /// line's height is honoured from the first box of the line on.
+    fn ensure_band_for(&mut self, line_height: f32) {
+        if line_height > self.band_height {
+            self.band_height = line_height;
+            self.update_band();
+        }
     }
 
     fn limit(&self) -> f32 {
@@ -4671,6 +4718,9 @@ impl InlineLayout {
         }
         if self.line_height > 0.0 {
             self.y += self.line_height;
+            // Keep the finished line's height as the next line's band
+            // estimate, so floats are tested against a realistic height.
+            self.band_height = self.line_height;
         }
         self.line_index += 1;
         self.line_height = 0.0;

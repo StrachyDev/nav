@@ -4139,6 +4139,92 @@ fn inline_text_flows_beside_a_left_float() {
 }
 
 #[test]
+fn right_float_shortens_later_wider_paragraph() {
+    // The float sits in a narrower plain wrapper, and the paragraph after
+    // the wrapper is wider than the float's container: the float's right
+    // edge does not reach the paragraph's right edge, and the wrapper does
+    // not establish a BFC, so the exclusion must survive and still narrow
+    // the paragraph's lines beside the float (the Wikipedia infobox case).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:300px;margin:0")],
+    );
+    let inner = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "width:200px;margin:0")],
+    );
+    element(
+        &mut document,
+        inner,
+        "div",
+        &[("style", "float:right;width:80px;height:40px;margin:0")],
+    );
+    let inner_text = element(&mut document, inner, "p", &[("style", "margin:0")]);
+    text(&mut document, inner_text, "Beside.");
+    let paragraph = element(&mut document, outer, "p", &[("style", "margin:0")]);
+    let text_node = text(
+        &mut document,
+        paragraph,
+        "This wider paragraph follows the wrapper and its first line must end \
+         before the floated box that started inside the wrapper ends.",
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 300.0);
+
+    let text_box = find_box_for_node(&layout, text_node).expect("text box");
+    // The float occupies x=120..200 beside the paragraph's first lines.
+    assert!(
+        text_box.content().x + text_box.content().width <= 120.0,
+        "first line runs into the float: {:?}",
+        text_box.content()
+    );
+}
+
+#[test]
+fn text_moves_below_float_covering_the_whole_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "float:right;width:180px;height:40px;margin:0 0 0 30px",
+        )],
+    );
+    let paragraph = element(&mut document, body, "p", &[("style", "margin:0")]);
+    let text_node = text(
+        &mut document,
+        paragraph,
+        "This paragraph cannot fit beside the float, so its first line \
+         starts underneath it instead of running through it.",
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 200.0);
+
+    let text_box = find_box_for_node(&layout, text_node).expect("text box");
+    assert!(
+        text_box.content().y >= 40.0,
+        "text starts beside the float instead of below it: {:?}",
+        text_box.content()
+    );
+    assert_eq!(text_box.content().x, 0.0);
+}
+
+#[test]
 fn clear_both_places_block_below_preceding_float() {
     let mut document = Document::new();
     let root = document.root();
