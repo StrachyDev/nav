@@ -223,6 +223,24 @@ pub enum Display {
     InlineFlex,
     /// The element generates an inline-level grid container.
     InlineGrid,
+    /// The element generates a table box.
+    Table,
+    /// The element generates an inline-level table box.
+    InlineTable,
+    /// The element generates a table row box.
+    TableRow,
+    /// The element generates a row group box (`tbody` and friends).
+    TableRowGroup,
+    /// The element generates a header-group box; laid out like a row group.
+    TableHeaderGroup,
+    /// The element generates a footer-group box; laid out like a row group.
+    TableFooterGroup,
+    /// The element generates a table cell box.
+    TableCell,
+    /// The element generates a table column box (no content of its own).
+    TableColumn,
+    /// The element generates a column group box.
+    TableColumnGroup,
 }
 
 /// One side of a `minmax()` track.

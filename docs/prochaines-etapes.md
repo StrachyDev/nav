@@ -105,10 +105,10 @@ valeurs `white-space` autres que `normal`/`nowrap`.
 Objectif : couvrir les cas nécessaires pour des pages de test simples.
 
 Candidats prioritaires :
-- Tableaux (`display: table`, `table-row`, `table-cell`) pour les documents statiques ;
 - `@container` size queries, utile notamment pour Tailwind v4.
 
 Fait :
+- tableaux (`display: table`, `table-row`, `table-row-group`, `table-cell`) : placement en colonnes (largeurs préférées distribuées proportionnellement à la largeur du tableau), `colspan`/`rowspan`, hauteur de ligne = cellule la plus haute avec étirement des cellules, groupes de lignes, légendes et cellules errantes en pleine largeur ; pas de `border-collapse`/`border-spacing` ni de `vertical-align` dans les cellules ;
 - flottants `float: left | right | none` et `clear: left | right | both | none` : placement des boîtes, réduction de l’espace des lignes inline qui les longent et avancée sous les flottants ciblés ; MVP sans formes ni interaction complexe entre plusieurs flottants ;
 - pseudo-classes `:is(...)` et `:where(...)` : listes de sélecteurs complets,
   liste permissive (une entrée invalide est ignorée sans casser la règle),

@@ -384,6 +384,60 @@ fn paints_dashed_borders_with_gaps() {
 }
 
 #[test]
+fn renders_table_cells_side_by_side() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let table = element(
+        &mut document,
+        body,
+        "table",
+        &[("style", "width:100px;margin:0")],
+    );
+    let row = element(&mut document, table, "tr", &[]);
+    let left = element(
+        &mut document,
+        row,
+        "td",
+        &[("style", "background-color:#ff0000")],
+    );
+    text(&mut document, left, "x");
+    let right = element(
+        &mut document,
+        row,
+        "td",
+        &[("style", "background-color:#0000ff")],
+    );
+    text(&mut document, right, "x");
+    let row2 = element(&mut document, table, "tr", &[]);
+    let wide = element(
+        &mut document,
+        row2,
+        "td",
+        &[("style", "background-color:#00ff00"), ("colspan", "2")],
+    );
+    text(&mut document, wide, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 100, 60, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 100 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    assert_eq!(pixel(5, 5), Color::RED, "first column cell background");
+    assert_eq!(pixel(95, 5), Color::BLUE, "second column cell background");
+    assert_eq!(
+        pixel(50, 30),
+        Color::rgb(0, 255, 0),
+        "colspan cell background"
+    );
+}
+
+#[test]
 fn renders_text_pixels() {
     let mut document = Document::new();
     let root = document.root();

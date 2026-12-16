@@ -4793,3 +4793,60 @@ fn aspect_ratio_drives_automatic_sizes() {
     let fixed_box = find_box_for_node(&layout, fixed_both).expect("fixed box");
     assert_eq!(fixed_box.content().height, 10.0);
 }
+
+#[test]
+fn lays_out_table_rows_columns_and_spans() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let table = element(
+        &mut document,
+        body,
+        "table",
+        &[("style", "width:100px;margin:0")],
+    );
+    let group = element(&mut document, table, "tbody", &[]);
+    let row1 = element(&mut document, group, "tr", &[]);
+    let spanned = element(
+        &mut document,
+        row1,
+        "td",
+        &[("style", "width:30px"), ("rowspan", "2")],
+    );
+    element(&mut document, spanned, "div", &[("style", "height:10px")]);
+    let tall = element(&mut document, row1, "td", &[("style", "width:20px")]);
+    element(&mut document, tall, "div", &[("style", "height:30px")]);
+    let row2 = element(&mut document, group, "tr", &[]);
+    let shifted = element(&mut document, row2, "td", &[]);
+    element(&mut document, shifted, "div", &[("style", "height:10px")]);
+    let row3 = element(&mut document, group, "tr", &[]);
+    let wide = element(&mut document, row3, "td", &[("colspan", "2")]);
+    text(&mut document, wide, "wide");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+    let content = |node| {
+        let b = find_box_for_node(&layout, node).expect("box");
+        (
+            b.content().x,
+            b.content().y,
+            b.content().width,
+            b.content().height,
+        )
+    };
+
+    // Preferred widths 30/20 grow proportionally to fill the 100px table;
+    // the row-spanned cell stretches over both rows (30 + 10).
+    assert_eq!(content(spanned), (0.0, 0.0, 60.0, 40.0));
+    assert_eq!(content(tall), (60.0, 0.0, 40.0, 30.0));
+    // The second row's first cell skips the slot occupied by the span.
+    assert_eq!(content(shifted), (60.0, 30.0, 40.0, 10.0));
+    // The colspan cell covers the full table width below the spanned rows.
+    let (wide_x, wide_y, wide_w, _) = content(wide);
+    assert_eq!((wide_x, wide_y, wide_w), (0.0, 40.0, 100.0));
+
+    let table_box = find_box_for_node(&layout, table).expect("table box");
+    assert_eq!(table_box.content().width, 100.0);
+    assert!(table_box.content().height > 40.0);
+}

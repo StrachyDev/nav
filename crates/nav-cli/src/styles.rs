@@ -56,6 +56,15 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
         Display::Grid => "grid",
         Display::InlineFlex => "inline-flex",
         Display::InlineGrid => "inline-grid",
+        Display::Table => "table",
+        Display::InlineTable => "inline-table",
+        Display::TableRow => "table-row",
+        Display::TableRowGroup => "table-row-group",
+        Display::TableHeaderGroup => "table-header-group",
+        Display::TableFooterGroup => "table-footer-group",
+        Display::TableCell => "table-cell",
+        Display::TableColumn => "table-column",
+        Display::TableColumnGroup => "table-column-group",
     });
 
     output.push_str("; color: ");

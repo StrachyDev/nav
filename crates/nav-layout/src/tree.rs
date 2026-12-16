@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nav_css::{
@@ -44,6 +44,9 @@ pub struct LayoutBox {
     /// Decoded `background-image: url(...)`, resolved at build time from the
     /// CSS image map; `None` for gradients, text boxes and missing images.
     background_image_data: Option<Arc<ImageData>>,
+    /// Table placement spans from `colspan`/`rowspan` (1 outside tables).
+    col_span: u16,
+    row_span: u16,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +60,14 @@ enum BoxKind {
     Flex,
     /// A block-level grid container.
     Grid,
+    /// A table container (`display: table`/`inline-table`).
+    Table,
+    /// A table row.
+    TableRow,
+    /// A row group (`tbody`/`thead`/`tfoot`).
+    TableRowGroup,
+    /// A table cell.
+    TableCell,
     Text(String),
     /// An explicit line break, from `<br>`.
     LineBreak,
@@ -116,8 +127,30 @@ impl LayoutBox {
     pub fn is_block(&self) -> bool {
         matches!(
             self.kind,
-            BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Flex | BoxKind::Grid
+            BoxKind::Block
+                | BoxKind::AnonymousBlock
+                | BoxKind::Flex
+                | BoxKind::Grid
+                | BoxKind::Table
+                | BoxKind::TableRowGroup
+                | BoxKind::TableRow
+                | BoxKind::TableCell
         )
+    }
+
+    /// Returns whether the box is a table container.
+    pub fn is_table(&self) -> bool {
+        matches!(self.kind, BoxKind::Table)
+    }
+
+    /// Returns whether the box is a table row group.
+    pub fn is_table_row_group(&self) -> bool {
+        matches!(self.kind, BoxKind::TableRowGroup)
+    }
+
+    /// Returns whether the box is a table cell.
+    pub fn is_table_cell(&self) -> bool {
+        matches!(self.kind, BoxKind::TableCell)
     }
 
     /// Returns whether the box is a block-level flex container.
@@ -1440,6 +1473,8 @@ impl LayoutTree {
                 children: Vec::new(),
                 line_height,
                 background_image_data,
+                col_span: 1,
+                row_span: 1,
             });
         }
 
@@ -1450,6 +1485,15 @@ impl LayoutTree {
             Display::Grid => BoxKind::Grid,
             Display::InlineFlex => BoxKind::Flex,
             Display::InlineGrid => BoxKind::Grid,
+            Display::Table | Display::InlineTable => BoxKind::Table,
+            Display::TableRow => BoxKind::TableRow,
+            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                BoxKind::TableRowGroup
+            }
+            Display::TableCell => BoxKind::TableCell,
+            // Column boxes carry no content in this layout; an empty block
+            // is harmless and keeps any specified width out of the way.
+            Display::TableColumn | Display::TableColumnGroup => BoxKind::Block,
             // `display: contents` elements are normally flattened into their
             // parent by `collect_children`. The only box that can still reach
             // this match is the root element, which has no parent box to be
@@ -1509,6 +1553,19 @@ impl LayoutTree {
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
         let background_image_data = resolve_background_image(&style, generated_images);
+        let (col_span, row_span) = {
+            let span_of = |attribute: &str| -> u16 {
+                let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data())
+                else {
+                    return 1;
+                };
+                element
+                    .attribute(attribute)
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                    .map_or(1, |value| value.clamp(1, 1000) as u16)
+            };
+            (span_of("colspan"), span_of("rowspan"))
+        };
 
         self.push(LayoutBox {
             node: Some(node),
@@ -1521,6 +1578,8 @@ impl LayoutTree {
             children,
             line_height,
             background_image_data,
+            col_span,
+            row_span,
         })
     }
 
@@ -1557,6 +1616,8 @@ impl LayoutTree {
                     children: Vec::new(),
                     line_height,
                     background_image_data,
+                    col_span: 1,
+                    row_span: 1,
                 });
                 out.push(id);
             }
@@ -1583,6 +1644,8 @@ impl LayoutTree {
             children: Vec::new(),
             line_height,
             background_image_data,
+            col_span: 1,
+            row_span: 1,
         });
         out.push(id);
     }
@@ -1663,6 +1726,8 @@ impl LayoutTree {
             children: Vec::new(),
             line_height,
             background_image_data: None,
+            col_span: 1,
+            row_span: 1,
         }))
     }
 
@@ -1723,6 +1788,8 @@ impl LayoutTree {
                         children: Vec::new(),
                         line_height,
                         background_image_data: None,
+                        col_span: 1,
+                        row_span: 1,
                     });
                     out.push(id);
                 }
@@ -1798,6 +1865,8 @@ impl LayoutTree {
             children,
             line_height,
             background_image_data: None,
+            col_span: 1,
+            row_span: 1,
         })
     }
 
@@ -1910,6 +1979,10 @@ impl LayoutTree {
     }
 
     fn layout_block_children(&mut self, box_id: BoxId) {
+        if self.boxes[box_id.index()].is_table() {
+            self.layout_table_children(box_id);
+            return;
+        }
         let children = self.boxes[box_id.index()].children.clone();
         // Floats are scoped to this block formatting context. Keep exclusions
         // from ancestor contexts visible, then discard local floats at end.
@@ -3415,6 +3488,7 @@ impl LayoutTree {
             BoxKind::Text(text) => self.text.text_width(text, text_style(&b.style)),
             BoxKind::Image(image) => image.width as f32,
             BoxKind::Flex => self.flex_max_content_width(&b.style, &b.children),
+            BoxKind::Table => self.table_preferred_width(id),
             _ => self.max_content_width(&b.children),
         };
         match b.style.width {
@@ -3468,6 +3542,362 @@ impl LayoutTree {
             count += 1;
         }
         if is_row { total } else { widest }
+    }
+
+    /// The cells of every row in a table, expanding row groups in order.
+    /// A cell directly under the table (or a group) forms its own row.
+    fn table_grid_rows(&self, table_id: BoxId) -> Vec<Vec<BoxId>> {
+        let mut rows = Vec::new();
+        let push_row = |rows: &mut Vec<Vec<BoxId>>, row_id: BoxId| {
+            let cells = self.boxes[row_id.index()]
+                .children
+                .iter()
+                .copied()
+                .filter(|&child| self.boxes[child.index()].is_table_cell())
+                .collect();
+            rows.push(cells);
+        };
+        for &child in &self.boxes[table_id.index()].children {
+            let child_box = &self.boxes[child.index()];
+            match child_box.kind {
+                BoxKind::TableRowGroup => {
+                    for &row in &child_box.children {
+                        if self.boxes[row.index()].is_table_cell() {
+                            rows.push(vec![row]);
+                        } else {
+                            push_row(&mut rows, row);
+                        }
+                    }
+                }
+                BoxKind::TableRow => push_row(&mut rows, child),
+                BoxKind::TableCell => rows.push(vec![child]),
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    /// Places each row's cells into grid columns, skipping slots occupied
+    /// by row spans from above. Returns placements and the column count.
+    fn table_placements(&self, rows: &[Vec<BoxId>]) -> (Vec<Vec<(BoxId, usize)>>, usize) {
+        let mut occupied: HashSet<(usize, usize)> = HashSet::new();
+        let mut placements = Vec::with_capacity(rows.len());
+        let mut columns = 0usize;
+        for (row, cells) in rows.iter().enumerate() {
+            let mut placed = Vec::with_capacity(cells.len());
+            let mut column = 0usize;
+            for &cell in cells {
+                while occupied.contains(&(row, column)) {
+                    column += 1;
+                }
+                placed.push((cell, column));
+                let cell_box = &self.boxes[cell.index()];
+                let col_span = cell_box.col_span.max(1) as usize;
+                let row_span = cell_box.row_span.max(1) as usize;
+                for r in row..row + row_span {
+                    for c in column..column + col_span {
+                        occupied.insert((r, c));
+                    }
+                }
+                column += col_span;
+                columns = columns.max(column);
+            }
+            placements.push(placed);
+        }
+        (placements, columns)
+    }
+
+    /// Preferred (max-content) outer width of each column: the widest cell
+    /// in it, with spanned cells distributing any deficit evenly.
+    fn table_column_preferred(
+        &self,
+        _rows: &[Vec<BoxId>],
+        placements: &[Vec<(BoxId, usize)>],
+        columns: usize,
+    ) -> Vec<f32> {
+        let mut preferred = vec![0.0f32; columns];
+        for placed in placements {
+            for &(cell, column) in placed {
+                let cell_box = &self.boxes[cell.index()];
+                let extra = UsedEdges::from_style(&cell_box.style, 0.0).horizontal_extra();
+                let outer = self.preferred_content_width(cell) + extra;
+                let span = cell_box.col_span.max(1) as usize;
+                if span == 1 {
+                    if column < columns {
+                        preferred[column] = preferred[column].max(outer);
+                    }
+                } else if column + span <= columns {
+                    let spanned: f32 = preferred[column..column + span].iter().sum();
+                    if outer > spanned {
+                        let share = (outer - spanned) / span as f32;
+                        for slot in &mut preferred[column..column + span] {
+                            *slot += share;
+                        }
+                    }
+                }
+            }
+        }
+        preferred
+    }
+
+    /// The table's preferred content width: the sum of its column widths.
+    fn table_preferred_width(&self, table_id: BoxId) -> f32 {
+        let rows = self.table_grid_rows(table_id);
+        let (placements, columns) = self.table_placements(&rows);
+        self.table_column_preferred(&rows, &placements, columns)
+            .iter()
+            .sum()
+    }
+
+    /// Column widths for a definite table content width: extra space is
+    /// distributed proportionally to the preferred widths, and a shortfall
+    /// shrinks them proportionally.
+    fn table_column_widths(
+        &self,
+        rows: &[Vec<BoxId>],
+        placements: &[Vec<(BoxId, usize)>],
+        columns: usize,
+        available: f32,
+    ) -> Vec<f32> {
+        if columns == 0 {
+            return Vec::new();
+        }
+        let preferred = self.table_column_preferred(rows, placements, columns);
+        let total: f32 = preferred.iter().sum();
+        if total <= 0.0 {
+            return vec![available / columns as f32; columns];
+        }
+        let scale = available / total;
+        preferred.iter().map(|width| width * scale).collect()
+    }
+
+    /// Lays out one cell at a definite outer width; returns its border-box
+    /// height. Cell margins do not apply in table layout.
+    fn layout_table_cell(&mut self, cell: BoxId, outer_x: f32, outer_w: f32, y: f32) -> f32 {
+        let style = self.boxes[cell.index()].style.clone();
+        let edges = UsedEdges::from_style(&style, outer_w);
+        let content_width = (outer_w - edges.horizontal_extra()).max(0.0);
+        {
+            let b = &mut self.boxes[cell.index()];
+            b.margin = Edges::ZERO;
+            b.padding = edges.padding;
+            b.border = edges.border;
+            b.content.width = content_width;
+            b.content.x = outer_x + edges.border.left + edges.padding.left;
+            b.content.y = y + edges.border.top + edges.padding.top;
+        }
+        self.layout_block_children(cell);
+        let b = &self.boxes[cell.index()];
+        b.content.height + edges.vertical_extra()
+    }
+
+    /// Lays out a table row at `y`; returns its height. Cells with a row
+    /// span are recorded in `spans` for height adjustment after all rows.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_table_row(
+        &mut self,
+        row_id: BoxId,
+        y: f32,
+        content_x: f32,
+        x_widths: &[f32],
+        placed: &[(BoxId, usize)],
+        row_index: usize,
+        spans: &mut Vec<(BoxId, usize, usize, f32)>,
+    ) -> f32 {
+        let mut cells: Vec<(BoxId, f32)> = Vec::new();
+        let mut row_height = 0.0f32;
+        for &(cell, column) in placed {
+            let col_span = self.boxes[cell.index()].col_span.max(1) as usize;
+            if column + col_span > x_widths.len() {
+                continue;
+            }
+            let outer_w: f32 = x_widths[column..column + col_span].iter().sum();
+            let outer_x = content_x + x_widths[..column].iter().sum::<f32>();
+            let height = self.layout_table_cell(cell, outer_x, outer_w, y);
+            row_height = row_height.max(height);
+            cells.push((cell, height));
+        }
+        for (cell, _) in cells {
+            let b = &mut self.boxes[cell.index()];
+            let vertical_extra = b.padding.vertical() + b.border.vertical();
+            if b.row_span > 1 {
+                spans.push((cell, row_index, b.row_span as usize, vertical_extra));
+            } else {
+                b.content.height = (row_height - vertical_extra).max(0.0);
+            }
+        }
+        let row_box = &mut self.boxes[row_id.index()];
+        row_box.content = Rect {
+            x: content_x,
+            y,
+            width: x_widths.iter().sum(),
+            height: row_height,
+        };
+        row_height
+    }
+
+    /// Lays out a `display: table` box whose content width and position are
+    /// already resolved: captions and other block children stack full-width,
+    /// rows are laid into the precomputed columns and stretched to the
+    /// tallest cell, and row-spanned cells grow over their rows afterwards.
+    fn layout_table_children(&mut self, table_id: BoxId) {
+        let (content_x, content_y, content_width, children) = {
+            let b = &self.boxes[table_id.index()];
+            (
+                b.content.x,
+                b.content.y,
+                b.content.width,
+                b.children.clone(),
+            )
+        };
+        let rows = self.table_grid_rows(table_id);
+        let (placements, columns) = self.table_placements(&rows);
+        let widths = self.table_column_widths(&rows, &placements, columns, content_width);
+
+        let mut cursor_y = content_y;
+        let mut row_index = 0usize;
+        let mut row_heights: Vec<f32> = Vec::new();
+        let mut spans: Vec<(BoxId, usize, usize, f32)> = Vec::new();
+
+        for child in children {
+            let kind = self.boxes[child.index()].kind.clone();
+            match kind {
+                BoxKind::TableRowGroup => {
+                    let group_y = cursor_y;
+                    for row in self.boxes[child.index()].children.clone() {
+                        if self.boxes[row.index()].is_table_cell() {
+                            let height = self.layout_stray_cell(
+                                row,
+                                cursor_y,
+                                content_x,
+                                &widths,
+                                &placements,
+                                row_index,
+                                &mut spans,
+                            );
+                            row_heights.push(height);
+                            cursor_y += height;
+                            row_index += 1;
+                        } else {
+                            let height = self.layout_table_row(
+                                row,
+                                cursor_y,
+                                content_x,
+                                &widths,
+                                placements.get(row_index).map_or(&[], Vec::as_slice),
+                                row_index,
+                                &mut spans,
+                            );
+                            row_heights.push(height);
+                            cursor_y += height;
+                            row_index += 1;
+                        }
+                    }
+                    let group = &mut self.boxes[child.index()];
+                    group.content = Rect {
+                        x: content_x,
+                        y: group_y,
+                        width: content_width,
+                        height: cursor_y - group_y,
+                    };
+                }
+                BoxKind::TableRow => {
+                    let height = self.layout_table_row(
+                        child,
+                        cursor_y,
+                        content_x,
+                        &widths,
+                        placements.get(row_index).map_or(&[], Vec::as_slice),
+                        row_index,
+                        &mut spans,
+                    );
+                    row_heights.push(height);
+                    cursor_y += height;
+                    row_index += 1;
+                }
+                BoxKind::TableCell => {
+                    let height = self.layout_stray_cell(
+                        child,
+                        cursor_y,
+                        content_x,
+                        &widths,
+                        &placements,
+                        row_index,
+                        &mut spans,
+                    );
+                    row_heights.push(height);
+                    cursor_y += height;
+                    row_index += 1;
+                }
+                _ => {
+                    // Captions and any other block-level children stack
+                    // full-width, in document order.
+                    let top_margin = self.boxes[child.index()].style.margin.top.px();
+                    let containing = Rect {
+                        x: content_x,
+                        y: cursor_y,
+                        width: content_width,
+                        height: 0.0,
+                    };
+                    self.layout_block_with_margin(child, containing, cursor_y, top_margin);
+                    let margin_box = self.boxes[child.index()].margin_box();
+                    cursor_y = margin_box.y + margin_box.height;
+                }
+            }
+        }
+
+        for (cell, start, row_span, vertical_extra) in spans {
+            let target: f32 = row_heights.iter().skip(start).take(row_span).sum::<f32>();
+            let b = &mut self.boxes[cell.index()];
+            b.content.height = (target - vertical_extra).max(0.0);
+        }
+
+        let b = &mut self.boxes[table_id.index()];
+        let auto_height = (cursor_y - b.content.y).max(0.0);
+        let height = apply_height_limits(
+            &b.style,
+            resolve_block_height(&b.style, auto_height),
+            self.viewport_height,
+        );
+        b.content.height = height;
+    }
+
+    /// Lays out a cell that appears outside a row, at its placed column.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_stray_cell(
+        &mut self,
+        cell: BoxId,
+        y: f32,
+        content_x: f32,
+        widths: &[f32],
+        placements: &[Vec<(BoxId, usize)>],
+        row_index: usize,
+        spans: &mut Vec<(BoxId, usize, usize, f32)>,
+    ) -> f32 {
+        let column = placements
+            .get(row_index)
+            .and_then(|placed| placed.first())
+            .map_or(0, |&(_, column)| column);
+        let col_span = self.boxes[cell.index()].col_span.max(1) as usize;
+        let (outer_x, outer_w) = if column + col_span <= widths.len() {
+            (
+                content_x + widths[..column].iter().sum::<f32>(),
+                widths[column..column + col_span].iter().sum(),
+            )
+        } else {
+            (content_x, widths.iter().sum())
+        };
+        let height = self.layout_table_cell(cell, outer_x, outer_w, y);
+        let b = &self.boxes[cell.index()];
+        if b.row_span > 1 {
+            spans.push((
+                cell,
+                row_index,
+                b.row_span as usize,
+                b.padding.vertical() + b.border.vertical(),
+            ));
+        }
+        height
     }
 
     fn align_inline_run(
@@ -3641,6 +4071,8 @@ impl LayoutTree {
                             children: Vec::new(),
                             line_height,
                             background_image_data: None,
+                            col_span: 1,
+                            row_span: 1,
                         })
                     });
                     self.write_text_fragment(
@@ -3786,6 +4218,12 @@ impl LayoutTree {
                 self.layout_inline_box(box_id, inline, out);
             }
             BoxKind::InlineBlock => {
+                self.layout_inline_block(box_id, inline, out);
+            }
+            // Table boxes in an inline context (inline-table, or stray
+            // rows/cells) are laid out atomically like inline-blocks; the
+            // table container itself redirects to table layout inside.
+            BoxKind::Table | BoxKind::TableRow | BoxKind::TableRowGroup | BoxKind::TableCell => {
                 self.layout_inline_block(box_id, inline, out);
             }
             BoxKind::Flex | BoxKind::Grid
@@ -4030,11 +4468,22 @@ impl LayoutTree {
                     };
                     max_line = max_line.max(inner + extras);
                 }
+                BoxKind::Table => {
+                    let inner = self.table_preferred_width(child);
+                    max_line = max_line.max(inner + extras);
+                }
                 BoxKind::Flex => {
                     let inner = self.flex_max_content_width(&b.style, &b.children);
                     max_line = max_line.max(inner + extras);
                 }
                 BoxKind::Inline | BoxKind::AnonymousBlock | BoxKind::InlineBlock => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => self.max_content_width(&b.children),
+                    };
+                    line += inner + extras;
+                }
+                BoxKind::TableRow | BoxKind::TableRowGroup | BoxKind::TableCell => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
                         _ => self.max_content_width(&b.children),

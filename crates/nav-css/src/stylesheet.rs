@@ -28,8 +28,32 @@ use crate::style::{
 const USER_AGENT_CSS: &str = r#"
 html, body, div, p, h1, h2, h3, h4, h5, h6,
 ul, ol, li, dl, dt, dd, section, article, aside, header, footer, main, nav,
-blockquote, pre, form, fieldset, hr, table, figure, figcaption {
+blockquote, pre, form, fieldset, hr, figure, figcaption, caption {
     display: block;
+}
+
+table {
+    display: table;
+}
+
+thead {
+    display: table-header-group;
+}
+
+tfoot {
+    display: table-footer-group;
+}
+
+tbody {
+    display: table-row-group;
+}
+
+tr {
+    display: table-row;
+}
+
+td, th {
+    display: table-cell;
 }
 
 head, title, meta, link, style, script, template, base, [hidden] {
@@ -1142,6 +1166,24 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::InlineFlex)
     } else if value.eq_ignore_ascii_case("inline-grid") {
         Ok(Display::InlineGrid)
+    } else if value.eq_ignore_ascii_case("table") {
+        Ok(Display::Table)
+    } else if value.eq_ignore_ascii_case("inline-table") {
+        Ok(Display::InlineTable)
+    } else if value.eq_ignore_ascii_case("table-row") {
+        Ok(Display::TableRow)
+    } else if value.eq_ignore_ascii_case("table-row-group") {
+        Ok(Display::TableRowGroup)
+    } else if value.eq_ignore_ascii_case("table-header-group") {
+        Ok(Display::TableHeaderGroup)
+    } else if value.eq_ignore_ascii_case("table-footer-group") {
+        Ok(Display::TableFooterGroup)
+    } else if value.eq_ignore_ascii_case("table-cell") {
+        Ok(Display::TableCell)
+    } else if value.eq_ignore_ascii_case("table-column") {
+        Ok(Display::TableColumn)
+    } else if value.eq_ignore_ascii_case("table-column-group") {
+        Ok(Display::TableColumnGroup)
     } else if value.eq_ignore_ascii_case("flex") {
         Ok(Display::Flex)
     } else if value.eq_ignore_ascii_case("grid") {

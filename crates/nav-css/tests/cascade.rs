@@ -3231,6 +3231,29 @@ fn parses_object_fit_position_and_aspect_ratio() {
 }
 
 #[test]
+fn applies_table_display_defaults() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let table = element(&mut document, body, "table", &[]);
+    let head = element(&mut document, table, "thead", &[]);
+    let body_group = element(&mut document, table, "tbody", &[]);
+    let row = element(&mut document, body_group, "tr", &[]);
+    let cell = element(&mut document, row, "td", &[]);
+    let header_cell = element(&mut document, row, "th", &[]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, table).display, Display::Table);
+    assert_eq!(style(&tree, head).display, Display::TableHeaderGroup);
+    assert_eq!(style(&tree, body_group).display, Display::TableRowGroup);
+    assert_eq!(style(&tree, row).display, Display::TableRow);
+    assert_eq!(style(&tree, cell).display, Display::TableCell);
+    assert_eq!(style(&tree, header_cell).display, Display::TableCell);
+}
+
+#[test]
 fn parses_box_shadows_and_dashed_borders() {
     let mut document = Document::new();
     let root = document.root();
