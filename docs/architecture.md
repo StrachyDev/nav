@@ -557,7 +557,7 @@ ne traverse pas encore un premier ou dernier enfant vide qui relierait
 plusieurs groupes de marges ; les floats restent un MVP : pas de formes, de
 contexte de formatage indépendant complet, ni de placement complexe entre
 plusieurs floats ; pas de shaping/bidi du texte,
-pas de fond inline répété par ligne, pas de style de bordure autre que `solid`,
+pas de fond inline répété par ligne, pas de style de bordure autre que `solid`/`dashed`/`dotted` (hors `outline`, toujours plein),
 et `text-align` ne déplace pas encore une boîte
 `inline-block` comme un tout (son contenu interne n'est pas ré-aligné avec
 elle). Grid reste minimal : pas de noms de lignes, `auto-fit` ne replie pas les
@@ -592,7 +592,7 @@ Responsabilité actuelle :
 - API `Page::render_layout_with_background` pour peindre un layout construit
   avec un viewport CSS non standard en conservant la couleur de canvas calculée
   pour ce même viewport ;
-- peinture des bordures `solid` côté par côté, chacune avec sa propre couleur ;
+- peinture des bordures `solid`/`dashed`/`dotted` côté par côté, chacune avec sa propre couleur ; `box-shadow` interne/externe par distance signée (flou lissé) ;
 - peinture des contours `outline: <largeur> solid <couleur>` avec `outline-offset`, hors du border box, sans effet sur la disposition et en suivant le rayon du `border-radius` ;
 - peinture des décorations de texte (`underline`, `overline`, `line-through`) propagées aux descendants et des transformations de casse appliquées à la mesure ;
 - clipping des descendants à la padding box pour `overflow`, `overflow-x` et `overflow-y` ; les valeurs `auto`/`scroll` découpent et acceptent des offsets horizontaux par conteneur ;
@@ -612,7 +612,7 @@ Limites volontaires : scroll snap limité à l'axe horizontal, enfants directs,
 alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
 vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas
 de dégradés radiaux, répétés ou en plusieurs couches, pas de SVG, pas de
-style de bordure autre que `solid` ; `object-fit` simplifié (recadrage par
+style de bordure autre que `solid`/`dashed`/`dotted` ; `object-fit` simplifié (recadrage par
 rectangle source, rayon de bordure seulement si l'image remplit la boîte),
 `scroll`/`auto` découpent le contenu et affichent une barre superposée. Le
 défilement reste limité à la molette/clavier, aux offsets horizontaux par

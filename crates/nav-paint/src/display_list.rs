@@ -50,6 +50,18 @@ pub enum DisplayItem {
         radius: nav_css::BorderRadius,
         clip: Option<Rect>,
     },
+    /// Draw a `box-shadow` layer for the border box `rect`.
+    BoxShadow {
+        rect: Rect,
+        offset_x: f32,
+        offset_y: f32,
+        blur: f32,
+        spread: f32,
+        color: Color,
+        inset: bool,
+        radius: nav_css::BorderRadius,
+        clip: Option<Rect>,
+    },
     /// Draw a rounded outline ring inside `rect`, with the given stroke width.
     Outline {
         rect: Rect,
@@ -186,6 +198,27 @@ impl DisplayList {
                     // Source pixels do not change when the destination is magnified.
                     src_rect: *src_rect,
                     image: image.clone(),
+                    radius: scale_radius(*radius),
+                    clip: scale_clip(*clip),
+                },
+                DisplayItem::BoxShadow {
+                    rect,
+                    offset_x,
+                    offset_y,
+                    blur,
+                    spread,
+                    color,
+                    inset,
+                    radius,
+                    clip,
+                } => DisplayItem::BoxShadow {
+                    rect: scale_rect(*rect),
+                    offset_x: offset_x * factor,
+                    offset_y: offset_y * factor,
+                    blur: blur * factor,
+                    spread: spread * factor,
+                    color: *color,
+                    inset: *inset,
                     radius: scale_radius(*radius),
                     clip: scale_clip(*clip),
                 },
@@ -431,6 +464,17 @@ fn paint_background(
     if rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
+    // Outer shadows paint behind the box background, last-listed first so
+    // the first shadow in the list ends up on top.
+    for shadow in layout_box
+        .style()
+        .box_shadow
+        .iter()
+        .rev()
+        .filter(|shadow| !shadow.inset)
+    {
+        push_box_shadow(list, layout_box, rect, clip, opacity, shadow);
+    }
     let color = apply_opacity(layout_box_background(layout_box), opacity);
     if color.alpha != 0 {
         list.push(DisplayItem::FillRect {
@@ -455,6 +499,41 @@ fn paint_background(
         });
     }
     paint_background_image(layout_box, list, rect, clip, x_offset, opacity);
+    // Inset shadows paint over the background (borders and content follow).
+    for shadow in layout_box
+        .style()
+        .box_shadow
+        .iter()
+        .rev()
+        .filter(|shadow| shadow.inset)
+    {
+        push_box_shadow(list, layout_box, rect, clip, opacity, shadow);
+    }
+}
+
+fn push_box_shadow(
+    list: &mut DisplayList,
+    layout_box: &LayoutBox,
+    rect: Rect,
+    clip: Option<Rect>,
+    opacity: f32,
+    shadow: &nav_css::BoxShadow,
+) {
+    let color = apply_opacity(shadow.color.unwrap_or_else(|| layout_box.color()), opacity);
+    if color.alpha == 0 {
+        return;
+    }
+    list.push(DisplayItem::BoxShadow {
+        rect,
+        offset_x: shadow.offset_x,
+        offset_y: shadow.offset_y,
+        blur: shadow.blur,
+        spread: shadow.spread,
+        color,
+        inset: shadow.inset,
+        radius: layout_box.border_radius(),
+        clip,
+    });
 }
 
 /// Returns a copy of `image` with its alpha scaled by `opacity`.
@@ -653,45 +732,93 @@ fn paint_border(
         return;
     }
 
+    let styles = layout_box.style().border_style;
     let middle_height = (rect.height - border.top - border.bottom).max(0.0);
     let middle_y = rect.y + border.top;
     if border.top > 0.0 && colors.top.alpha != 0 {
-        push_rect(
-            list, rect.x, rect.y, rect.width, border.top, colors.top, clip,
+        push_border_side(
+            list, rect.x, rect.y, rect.width, border.top, true, styles.top, colors.top, clip,
         );
     }
     if border.bottom > 0.0 && colors.bottom.alpha != 0 {
-        push_rect(
+        push_border_side(
             list,
             rect.x,
             rect.y + rect.height - border.bottom,
             rect.width,
             border.bottom,
+            true,
+            styles.bottom,
             colors.bottom,
             clip,
         );
     }
     if border.left > 0.0 && colors.left.alpha != 0 {
-        push_rect(
+        push_border_side(
             list,
             rect.x,
             middle_y,
             border.left,
             middle_height,
+            false,
+            styles.left,
             colors.left,
             clip,
         );
     }
     if border.right > 0.0 && colors.right.alpha != 0 {
-        push_rect(
+        push_border_side(
             list,
             rect.x + rect.width - border.right,
             middle_y,
             border.right,
             middle_height,
+            false,
+            styles.right,
             colors.right,
             clip,
         );
+    }
+}
+
+/// Paints one border side, segmenting dashed/dotted styles along its length.
+/// Dash and gap lengths are multiples of the border thickness, as in the
+/// usual UA rendering.
+#[allow(clippy::too_many_arguments)]
+fn push_border_side(
+    list: &mut DisplayList,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    horizontal: bool,
+    style: nav_css::BorderStyle,
+    color: Color,
+    clip: Option<Rect>,
+) {
+    let (dash, gap) = match style {
+        nav_css::BorderStyle::Dashed => (3.0, 2.0),
+        nav_css::BorderStyle::Dotted => (1.0, 1.0),
+        _ => {
+            push_rect(list, x, y, width, height, color, clip);
+            return;
+        }
+    };
+    let thickness = if horizontal { height } else { width };
+    let length = if horizontal { width } else { height };
+    if thickness <= 0.0 || length <= 0.0 {
+        return;
+    }
+    let dash_length = dash * thickness;
+    let mut pos = 0.0;
+    while pos < length {
+        let segment = dash_length.min(length - pos);
+        if horizontal {
+            push_rect(list, x + pos, y, segment, thickness, color, clip);
+        } else {
+            push_rect(list, x, y + pos, thickness, segment, color, clip);
+        }
+        pos += dash_length + gap * thickness;
     }
 }
 

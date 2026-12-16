@@ -821,6 +821,18 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
             height.to_bits().hash(hasher);
         }
     }
+    style.box_shadow.len().hash(hasher);
+    for shadow in &style.box_shadow {
+        shadow.offset_x.to_bits().hash(hasher);
+        shadow.offset_y.to_bits().hash(hasher);
+        shadow.blur.to_bits().hash(hasher);
+        shadow.spread.to_bits().hash(hasher);
+        match shadow.color {
+            Some(color) => hash_color(color, hasher),
+            None => 0u8.hash(hasher),
+        }
+        shadow.inset.hash(hasher);
+    }
     std::mem::discriminant(&style.scroll_snap_type).hash(hasher);
     std::mem::discriminant(&style.scroll_snap_align).hash(hasher);
     std::mem::discriminant(&style.text_align).hash(hasher);

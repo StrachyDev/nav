@@ -64,6 +64,28 @@ fn inside_rounded_rect(
     true
 }
 
+/// Signed distance to a rounded rectangle: negative inside, positive
+/// outside, zero on the edge. `radii` are `(top_left, top_right,
+/// bottom_right, bottom_left)`, already resolved and capped.
+fn rounded_rect_sdf(x: f32, y: f32, rect: nav_layout::Rect, radii: (f32, f32, f32, f32)) -> f32 {
+    let center_x = rect.x + rect.width / 2.0;
+    let center_y = rect.y + rect.height / 2.0;
+    let radius = if x < center_x && y < center_y {
+        radii.0
+    } else if x >= center_x && y < center_y {
+        radii.1
+    } else if x >= center_x && y >= center_y {
+        radii.2
+    } else {
+        radii.3
+    };
+    let qx = (x - center_x).abs() - (rect.width / 2.0 - radius).max(0.0);
+    let qy = (y - center_y).abs() - (rect.height / 2.0 - radius).max(0.0);
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - radius
+}
+
 /// Averages the source pixels covered by one destination pixel's footprint.
 ///
 /// `center_x`/`center_y` are in source-pixel coordinates. A footprint of at
@@ -421,6 +443,107 @@ impl Canvas {
                     footprint_y,
                 );
                 self.blend_pixel(px, py, color);
+            }
+        }
+    }
+
+    /// Draws one `box-shadow` layer for the border box `rect`.
+    ///
+    /// The shadow shape is the rounded border box, grown or shrunk by
+    /// `spread` and translated by the offsets. Outside shadows show the
+    /// shape blurred outward; inset shadows show its complement inside the
+    /// box. Blur is a smooth falloff over the signed distance to the shape.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_box_shadow(
+        &mut self,
+        rect: nav_layout::Rect,
+        offset_x: f32,
+        offset_y: f32,
+        blur: f32,
+        spread: f32,
+        color: Color,
+        inset: bool,
+        radius: nav_css::BorderRadius,
+        clip: Option<nav_layout::Rect>,
+    ) {
+        if color.alpha == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let grow = if inset { -spread } else { spread };
+        let shape = nav_layout::Rect {
+            x: rect.x + offset_x - grow,
+            y: rect.y + offset_y - grow,
+            width: (rect.width + 2.0 * grow).max(0.0),
+            height: (rect.height + 2.0 * grow).max(0.0),
+        };
+        let resolve = |value: f32| {
+            let resolved = if value < 0.0 {
+                -value * rect.width.min(rect.height)
+            } else {
+                value
+            };
+            (resolved + grow)
+                .clamp(0.0, shape.width.min(shape.height) / 2.0)
+                .max(0.0)
+        };
+        let radii = (
+            resolve(radius.top_left),
+            resolve(radius.top_right),
+            resolve(radius.bottom_right),
+            resolve(radius.bottom_left),
+        );
+        // Pixels that can receive shadow: the shape blurred outward, or the
+        // box itself for inset shadows.
+        let bounds = if inset {
+            rect
+        } else {
+            nav_layout::Rect {
+                x: shape.x - blur,
+                y: shape.y - blur,
+                width: shape.width + 2.0 * blur,
+                height: shape.height + 2.0 * blur,
+            }
+        };
+        let mut x0 = bounds.x.floor() as i32;
+        let mut y0 = bounds.y.floor() as i32;
+        let mut x1 = (bounds.x + bounds.width).ceil() as i32;
+        let mut y1 = (bounds.y + bounds.height).ceil() as i32;
+        if let Some(clip) = clip {
+            x0 = x0.max(clip.x.floor() as i32);
+            y0 = y0.max(clip.y.floor() as i32);
+            x1 = x1.min((clip.x + clip.width).ceil() as i32);
+            y1 = y1.min((clip.y + clip.height).ceil() as i32);
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let x0 = x0.max(0) as u32;
+        let y0 = y0.max(0) as u32;
+        let x1 = (x1.max(0) as u32).min(self.width);
+        let y1 = (y1.max(0) as u32).min(self.height);
+        let falloff = |distance: f32| -> f32 {
+            if blur <= 0.0 {
+                return if distance <= 0.0 { 1.0 } else { 0.0 };
+            }
+            let t = (0.5 - distance / blur).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let center_x = px as f32 + 0.5;
+                let center_y = py as f32 + 0.5;
+                let mut factor = falloff(rounded_rect_sdf(center_x, center_y, shape, radii));
+                if inset {
+                    factor = 1.0 - factor;
+                }
+                if factor <= 0.0 {
+                    continue;
+                }
+                let alpha = ((color.alpha as f32) * factor).round().clamp(0.0, 255.0) as u8;
+                if alpha == 0 {
+                    continue;
+                }
+                self.blend_pixel(px, py, Color { alpha, ..color });
             }
         }
     }
@@ -826,6 +949,33 @@ pub fn render_to_canvas_scrolled(
                     },
                     *src_rect,
                     image,
+                    *radius,
+                    clip,
+                );
+            }
+            DisplayItem::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur,
+                spread,
+                color,
+                inset,
+                radius,
+                clip,
+            } => {
+                let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
+                canvas.draw_box_shadow(
+                    nav_layout::Rect {
+                        y: rect.y - scroll_y as f32,
+                        ..*rect
+                    },
+                    *offset_x,
+                    *offset_y,
+                    *blur,
+                    *spread,
+                    *color,
+                    *inset,
                     *radius,
                     clip,
                 );

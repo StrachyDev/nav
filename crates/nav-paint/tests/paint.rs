@@ -271,6 +271,119 @@ fn paints_children_in_z_index_stacking_order() {
 }
 
 #[test]
+fn renders_box_shadow_behind_the_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:20px;height:20px;background-color:#ff0000;box-shadow:10px 10px 0 #000000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    let shadow_at = list
+        .items()
+        .iter()
+        .position(|item| matches!(item, DisplayItem::BoxShadow { .. }));
+    let background_at = list.items().iter().position(
+        |item| matches!(item, DisplayItem::FillRect { color, .. } if *color == Color::RED),
+    );
+    assert!(
+        shadow_at < background_at,
+        "outer shadow paints before the box background: {shadow_at:?} !< {background_at:?}"
+    );
+
+    let canvas = render_to_canvas(&list, 40, 40, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 40 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    assert_eq!(pixel(5, 5), Color::RED, "box background covers the shadow");
+    assert_eq!(pixel(25, 25), Color::BLACK, "shadow shows outside the box");
+    assert_eq!(pixel(5, 25), Color::WHITE, "no shadow left of the shape");
+    assert_eq!(pixel(25, 5), Color::WHITE, "no shadow above the shape");
+}
+
+#[test]
+fn renders_inset_box_shadow_inside_the_box() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:20px;height:20px;background-color:#00ff00;box-shadow:inset 5px 0 0 #000000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 20, 20, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 20 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    assert_eq!(
+        pixel(2, 10),
+        Color::BLACK,
+        "inset strip along the left edge"
+    );
+    assert_eq!(
+        pixel(10, 10),
+        Color::rgb(0, 255, 0),
+        "background shows past the strip"
+    );
+}
+
+#[test]
+fn paints_dashed_borders_with_gaps() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:40px;height:20px;margin:0;border:4px dashed #ff0000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+    let canvas = render_to_canvas(&list, 48, 28, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 48 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    // Dashes are 3x and gaps 2x the 4px border thickness along each side.
+    assert_eq!(pixel(2, 2), Color::RED, "top dash");
+    assert_eq!(pixel(16, 2), Color::WHITE, "top gap");
+    assert_eq!(pixel(2, 10), Color::RED, "left dash");
+    assert_eq!(pixel(2, 20), Color::WHITE, "left gap");
+}
+
+#[test]
 fn renders_text_pixels() {
     let mut document = Document::new();
     let root = document.root();

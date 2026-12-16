@@ -3229,3 +3229,58 @@ fn parses_object_fit_position_and_aspect_ratio() {
         }
     );
 }
+
+#[test]
+fn parses_box_shadows_and_dashed_borders() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let shadowed = element(&mut document, body, "div", &[("id", "shadowed")]);
+    let plain = element(&mut document, body, "div", &[("id", "plain")]);
+    let dashed = element(&mut document, body, "div", &[("id", "dashed")]);
+
+    let sheets = [StyleSheet::parse(
+        "#shadowed { box-shadow: 2px 3px 4px 5px #112233, inset -1px 0 6px rgb(0 0 0 / 50%); } \
+         #plain { box-shadow: none; } \
+         #dashed { border: 4px dashed #ff0000; border-bottom-style: dotted; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let shadows = &tree.get(shadowed).expect("shadowed style").box_shadow;
+    assert_eq!(shadows.len(), 2);
+    assert_eq!(
+        shadows[0],
+        nav_css::BoxShadow {
+            offset_x: 2.0,
+            offset_y: 3.0,
+            blur: 4.0,
+            spread: 5.0,
+            color: Some(Color::rgb(0x11, 0x22, 0x33)),
+            inset: false,
+        }
+    );
+    assert_eq!(shadows[1].offset_x, -1.0);
+    assert_eq!(shadows[1].offset_y, 0.0);
+    assert_eq!(shadows[1].blur, 6.0);
+    assert_eq!(shadows[1].spread, 0.0);
+    assert_eq!(
+        shadows[1].color,
+        Some(Color {
+            red: 0,
+            green: 0,
+            blue: 0,
+            alpha: 128,
+        })
+    );
+    assert!(shadows[1].inset);
+
+    assert!(tree.get(plain).expect("plain style").box_shadow.is_empty());
+
+    let dashed_style = tree.get(dashed).expect("dashed style");
+    assert_eq!(dashed_style.border_style.top, BorderStyle::Dashed);
+    assert_eq!(dashed_style.border_style.bottom, BorderStyle::Dotted);
+    // Dashed/dotted borders occupy their width in layout, like solid ones.
+    assert_eq!(dashed_style.border_edges().top, 4.0);
+    assert_eq!(dashed_style.border_edges().bottom, 4.0);
+}

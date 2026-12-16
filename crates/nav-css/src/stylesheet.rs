@@ -15,10 +15,10 @@ use nav_dom::{Document, HTML_NAMESPACE, Node, NodeData, NodeId};
 use crate::selector::Selector;
 use crate::style::{
     AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
-    BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxSizing, CalcLength, Clear, Color,
-    Content, ContentAtom, CounterChange, CounterStyle, CustomDeclaration, Declaration, Dimension,
-    Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight,
-    GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
+    BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,
+    Color, Content, ContentAtom, CounterChange, CounterStyle, CustomDeclaration, Declaration,
+    Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle,
+    FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
     LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
     MinHeight, ObjectFit, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side,
     TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
@@ -1084,6 +1084,8 @@ fn parse_declaration(
         )?)]
     } else if name.eq_ignore_ascii_case("aspect-ratio") {
         vec![Declaration::AspectRatio(parse_aspect_ratio(input)?)]
+    } else if name.eq_ignore_ascii_case("box-shadow") {
+        vec![Declaration::BoxShadow(parse_box_shadow(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -1395,6 +1397,65 @@ fn parse_background_position(input: &mut Parser<'_>) -> Result<BackgroundPositio
     }
     drain_rest_of_value(input);
     Ok(position_from_components(&components))
+}
+
+/// Parses `box-shadow`: `none` or a comma-separated list of shadows, each
+/// with two to four lengths (offset, offset, blur, spread), an optional
+/// color, and an optional `inset` keyword, in any order.
+fn parse_box_shadow(input: &mut Parser<'_>) -> Result<Vec<BoxShadow>, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Vec::new());
+    }
+    let mut shadows = Vec::new();
+    loop {
+        let mut lengths: Vec<f32> = Vec::new();
+        let mut color: Option<Color> = None;
+        let mut inset = false;
+        let mut saw_comma = false;
+        while !input.is_exhausted() {
+            if input.try_parse(|input| input.expect_comma()).is_ok() {
+                saw_comma = true;
+                break;
+            }
+            if input
+                .try_parse(|input| input.expect_ident_matching("inset"))
+                .is_ok()
+            {
+                inset = true;
+                continue;
+            }
+            if let Ok(parsed) = input.try_parse(parse_color) {
+                color = Some(parsed);
+                continue;
+            }
+            lengths.push(parse_length(input)?);
+            if lengths.len() > 4 {
+                return Err(ParseError::unexpected_token());
+            }
+        }
+        if lengths.len() < 2 {
+            return Err(ParseError::unexpected_token());
+        }
+        let blur = lengths.get(2).copied().unwrap_or(0.0);
+        if blur < 0.0 {
+            return Err(ParseError::unexpected_token());
+        }
+        shadows.push(BoxShadow {
+            offset_x: lengths[0],
+            offset_y: lengths[1],
+            blur,
+            spread: lengths.get(3).copied().unwrap_or(0.0),
+            color,
+            inset,
+        });
+        if !saw_comma {
+            break;
+        }
+    }
+    Ok(shadows)
 }
 
 /// Parses `object-fit`.
@@ -2562,6 +2623,8 @@ fn parse_border_style(input: &mut Parser<'_>) -> Result<BorderStyle, ParseError<
     match name.as_str() {
         "none" | "hidden" => Ok(BorderStyle::None),
         "solid" => Ok(BorderStyle::Solid),
+        "dashed" => Ok(BorderStyle::Dashed),
+        "dotted" => Ok(BorderStyle::Dotted),
         _ => Err(ParseError::unexpected_token()),
     }
 }

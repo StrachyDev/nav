@@ -80,6 +80,29 @@ fn dump(list: &DisplayList) -> String {
                     format_clip(*clip)
                 ));
             }
+            DisplayItem::BoxShadow {
+                rect,
+                offset_x,
+                offset_y,
+                blur,
+                spread,
+                color,
+                inset,
+                clip,
+                ..
+            } => {
+                output.push_str(&format!(
+                    "box-shadow rect={} offset=({}, {}) blur={} spread={} color={} inset={} clip={}\n",
+                    format_rect(*rect),
+                    number(*offset_x),
+                    number(*offset_y),
+                    number(*blur),
+                    number(*spread),
+                    format_color(*color),
+                    inset,
+                    format_clip(*clip)
+                ));
+            }
             DisplayItem::Outline {
                 rect,
                 width,

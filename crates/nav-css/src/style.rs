@@ -162,6 +162,21 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
+/// One `box-shadow` layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Blur radius; zero is a hard-edged shadow.
+    pub blur: f32,
+    /// Spread distance: positive grows the shadow shape, negative shrinks it.
+    pub spread: f32,
+    /// Shadow color; `None` resolves to the element's `color` at paint time.
+    pub color: Option<Color>,
+    /// Whether the shadow is cast inside the box instead of outside it.
+    pub inset: bool,
+}
+
 /// How a box is positioned in the layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
@@ -524,12 +539,14 @@ impl TextDecoration {
     }
 }
 
-/// The border line style. Only solid borders are painted.
+/// The border line style.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BorderStyle {
     #[default]
     None,
     Solid,
+    Dashed,
+    Dotted,
 }
 
 /// A physical side of a box.
@@ -1150,6 +1167,8 @@ pub struct ComputedStyle {
     /// The preferred `aspect-ratio` as `(width, height)`; `None` is `auto`
     /// (the natural ratio for replaced elements).
     pub aspect_ratio: Option<(f32, f32)>,
+    /// The `box-shadow` layers, first listed on top.
+    pub box_shadow: Vec<BoxShadow>,
     pub scroll_snap_type: ScrollSnapType,
     pub scroll_snap_align: ScrollSnapAlign,
     pub text_align: TextAlign,
@@ -1247,6 +1266,7 @@ impl ComputedStyle {
                 y: Dimension::Percent(50.0),
             },
             aspect_ratio: None,
+            box_shadow: Vec::new(),
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: TextAlign::Left,
@@ -1340,6 +1360,7 @@ impl ComputedStyle {
                 y: Dimension::Percent(50.0),
             },
             aspect_ratio: None,
+            box_shadow: Vec::new(),
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: parent.text_align,
@@ -1385,7 +1406,7 @@ impl ComputedStyle {
     /// Returns the effective border widths, or zero on sides not painted.
     pub fn border_edges(&self) -> Edges {
         let width = |style: BorderStyle, width: f32| {
-            if style == BorderStyle::Solid {
+            if style != BorderStyle::None {
                 width
             } else {
                 0.0
@@ -1530,6 +1551,7 @@ impl ComputedStyle {
             Declaration::ObjectFit(value) => self.object_fit = *value,
             Declaration::ObjectPosition(value) => self.object_position = *value,
             Declaration::AspectRatio(value) => self.aspect_ratio = *value,
+            Declaration::BoxShadow(value) => self.box_shadow = value.clone(),
             Declaration::ScrollSnapType(value) => self.scroll_snap_type = *value,
             Declaration::ScrollSnapAlign(value) => self.scroll_snap_align = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
@@ -1718,6 +1740,7 @@ pub(crate) enum Declaration {
     ObjectFit(ObjectFit),
     ObjectPosition(BackgroundPosition),
     AspectRatio(Option<(f32, f32)>),
+    BoxShadow(Vec<BoxShadow>),
     ScrollSnapType(ScrollSnapType),
     ScrollSnapAlign(ScrollSnapAlign),
     TextAlign(TextAlign),
