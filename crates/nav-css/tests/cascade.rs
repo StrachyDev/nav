@@ -3182,3 +3182,50 @@ fn parses_z_index_values() {
     assert_eq!(tree.get(sunk).expect("sunk style").z_index, Some(-3));
     assert_eq!(tree.get(reset).expect("reset style").z_index, None);
 }
+
+#[test]
+fn parses_object_fit_position_and_aspect_ratio() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let fitted = element(&mut document, body, "img", &[("id", "fitted")]);
+    let bare = element(&mut document, body, "div", &[("id", "bare")]);
+    let automatic = element(&mut document, body, "div", &[("id", "automatic")]);
+
+    let sheets = [StyleSheet::parse(
+        "#fitted { object-fit: cover; object-position: right bottom; aspect-ratio: 16 / 9; } \
+         #bare { aspect-ratio: 1.5; } \
+         #automatic { aspect-ratio: auto; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    let fitted = tree.get(fitted).expect("fitted style");
+    assert_eq!(fitted.object_fit, nav_css::ObjectFit::Cover);
+    assert_eq!(
+        fitted.object_position,
+        nav_css::BackgroundPosition {
+            x: Dimension::Percent(100.0),
+            y: Dimension::Percent(100.0),
+        }
+    );
+    assert_eq!(fitted.aspect_ratio, Some((16.0, 9.0)));
+    assert_eq!(
+        tree.get(bare).expect("bare style").aspect_ratio,
+        Some((1.5, 1.0))
+    );
+    assert_eq!(
+        tree.get(automatic).expect("automatic style").aspect_ratio,
+        None
+    );
+    // object-position defaults to center, unlike background-position.
+    assert_eq!(
+        tree.get(automatic)
+            .expect("automatic style")
+            .object_position,
+        nav_css::BackgroundPosition {
+            x: Dimension::Percent(50.0),
+            y: Dimension::Percent(50.0),
+        }
+    );
+}

@@ -4742,3 +4742,54 @@ fn background_image_url_resolves_onto_the_element_box() {
         .expect("missing box");
     assert_eq!(missing_box.background_image_data(), None);
 }
+
+#[test]
+fn aspect_ratio_drives_automatic_sizes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let image = element(
+        &mut document,
+        body,
+        "img",
+        &[(
+            "style",
+            "display:block;margin:0;width:40px;aspect-ratio:1/1",
+        )],
+    );
+    let video_placeholder = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:160px;aspect-ratio:16/9")],
+    );
+    let fixed_both = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:100px;height:10px;aspect-ratio:16/9")],
+    );
+    let source = Arc::new(ImageData {
+        width: 40,
+        height: 20,
+        pixels: Arc::from(vec![0u8; 40 * 20 * 4]),
+    });
+    let images = HashMap::from([(image, source)]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    // The natural 2:1 ratio is overridden by the preferred 1:1.
+    let image_box = find_box_for_node(&layout, image).expect("image box");
+    assert_eq!(image_box.content().width, 40.0);
+    assert_eq!(image_box.content().height, 40.0);
+
+    let placeholder_box = find_box_for_node(&layout, video_placeholder).expect("placeholder box");
+    assert_eq!(placeholder_box.content().width, 160.0);
+    assert_eq!(placeholder_box.content().height, 90.0);
+
+    // Both dimensions specified: the ratio does not apply.
+    let fixed_box = find_box_for_node(&layout, fixed_both).expect("fixed box");
+    assert_eq!(fixed_box.content().height, 10.0);
+}

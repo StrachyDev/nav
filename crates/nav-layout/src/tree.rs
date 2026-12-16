@@ -2086,9 +2086,25 @@ impl LayoutTree {
         let mut auto_height = (cursor_y - b.content.y).max(0.0);
         // A line clamp caps the box at N used line heights even when its
         // children are blockified (as `display:-webkit-box` does).
+        let clamped = b.style.line_clamp.is_some();
         if let Some(lines) = b.style.line_clamp {
             let line_height = used_line_height(&self.text, &b.style);
             auto_height = auto_height.min(lines as f32 * line_height);
+        }
+        // With an automatic height, a preferred aspect ratio derives the
+        // height from the (already resolved) width instead of the content.
+        // A specified height still wins inside `resolve_block_height`.
+        if !clamped
+            && let Some((ratio_w, ratio_h)) =
+                b.style.aspect_ratio.filter(|(w, h)| *w > 0.0 && *h > 0.0)
+        {
+            let extra_h = b.padding.horizontal() + b.border.horizontal();
+            let extra_v = b.padding.vertical() + b.border.vertical();
+            auto_height = match b.style.box_sizing {
+                BoxSizing::ContentBox => b.content.width * ratio_h / ratio_w,
+                BoxSizing::BorderBox => (b.content.width + extra_h) * ratio_h / ratio_w - extra_v,
+            }
+            .max(0.0);
         }
         let height = apply_height_limits(
             &b.style,
@@ -3299,11 +3315,12 @@ impl LayoutTree {
                     BoxKind::Image(image) => (image.width as f32, image.height as f32),
                     _ => (1.0, 1.0),
                 };
+                let (ratio_w, ratio_h) = style.aspect_ratio.unwrap_or((intrinsic_w, intrinsic_h));
                 if is_row {
                     let width =
                         clamp_width(&style, main, container.width, edges.horizontal_extra());
                     let height = if style.height == Dimension::Auto {
-                        intrinsic_h * width / intrinsic_w
+                        ratio_h * width / ratio_w
                     } else {
                         b.content.height
                     };
@@ -3312,7 +3329,7 @@ impl LayoutTree {
                 } else {
                     let height = main.max(0.0);
                     let width = if style.width == Dimension::Auto {
-                        intrinsic_w * height / intrinsic_h
+                        ratio_w * height / ratio_h
                     } else {
                         b.content.width
                     };
@@ -4064,24 +4081,27 @@ impl LayoutTree {
                 }
             }
         };
+        // The preferred ratio drives whichever size is automatic: an
+        // explicit `aspect-ratio`, or the natural ratio by default.
+        let (ratio_w, ratio_h) = style.aspect_ratio.unwrap_or((intrinsic_w, intrinsic_h));
         let mut height = match specified_h {
             Some(value) => match style.box_sizing {
                 BoxSizing::ContentBox => value.max(0.0),
                 BoxSizing::BorderBox => (value - extra_v).max(0.0),
             },
-            None => intrinsic_h * (width / intrinsic_w),
+            None => ratio_h * (width / ratio_w),
         };
         if specified_w.is_none() && specified_h.is_some() {
-            width = intrinsic_w * (height / intrinsic_h);
+            width = ratio_w * (height / ratio_h);
             if !inline {
                 width = width.min(content_available);
-                height = intrinsic_h * (width / intrinsic_w);
+                height = ratio_h * (width / ratio_w);
             }
         }
 
         width = clamp_width(&style, width, containing.width, extra_h);
         if specified_h.is_none() {
-            height = intrinsic_h * (width / intrinsic_w);
+            height = ratio_h * (width / ratio_w);
         }
         let max_height = match style.max_height {
             MaxHeight::None => None,

@@ -42,6 +42,10 @@ pub enum DisplayItem {
     /// Draw a decoded image scaled into a rectangle.
     Image {
         rect: Rect,
+        /// Region of the source image (in source pixels) shown in `rect`;
+        /// the full image unless `object-fit` crops it. Not scaled by
+        /// [`DisplayList::scaled`], which only magnifies the destination.
+        src_rect: Rect,
         image: nav_layout::ImageData,
         radius: nav_css::BorderRadius,
         clip: Option<Rect>,
@@ -173,11 +177,14 @@ impl DisplayList {
                 },
                 DisplayItem::Image {
                     rect,
+                    src_rect,
                     image,
                     radius,
                     clip,
                 } => DisplayItem::Image {
                     rect: scale_rect(*rect),
+                    // Source pixels do not change when the destination is magnified.
+                    src_rect: *src_rect,
                     image: image.clone(),
                     radius: scale_radius(*radius),
                     clip: scale_clip(*clip),
@@ -603,6 +610,12 @@ fn paint_background_image(
                     width: tile_width,
                     height: tile_height,
                 },
+                src_rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: image.width as f32,
+                    height: image.height as f32,
+                },
                 image: image.clone(),
                 radius,
                 clip: merged_clip,
@@ -761,6 +774,70 @@ fn push_rect(
     });
 }
 
+/// Computes the visible destination rectangle and the matching source
+/// rectangle for `object-fit`/`object-position` inside the content box.
+/// The concrete (pre-crop) image is sized per the fit, anchored by the
+/// position (percentages of the free space), then intersected with the box.
+fn object_fit_rects(
+    layout_box: &LayoutBox,
+    image: &nav_layout::ImageData,
+    rect: Rect,
+) -> Option<(Rect, Rect)> {
+    let intrinsic_w = image.width as f32;
+    let intrinsic_h = image.height as f32;
+    let (concrete_w, concrete_h) = match layout_box.style().object_fit {
+        nav_css::ObjectFit::Fill => (rect.width, rect.height),
+        nav_css::ObjectFit::Contain => {
+            let scale = (rect.width / intrinsic_w).min(rect.height / intrinsic_h);
+            (intrinsic_w * scale, intrinsic_h * scale)
+        }
+        nav_css::ObjectFit::Cover => {
+            let scale = (rect.width / intrinsic_w).max(rect.height / intrinsic_h);
+            (intrinsic_w * scale, intrinsic_h * scale)
+        }
+        nav_css::ObjectFit::None => (intrinsic_w, intrinsic_h),
+        nav_css::ObjectFit::ScaleDown => {
+            let scale = (rect.width / intrinsic_w)
+                .min(rect.height / intrinsic_h)
+                .min(1.0);
+            (intrinsic_w * scale, intrinsic_h * scale)
+        }
+    };
+    if concrete_w <= 0.0 || concrete_h <= 0.0 {
+        return None;
+    }
+    let position = layout_box.style().object_position;
+    let origin_x = rect.x + position.x.resolve(rect.width - concrete_w).unwrap_or(0.0);
+    let origin_y = rect.y + position.y.resolve(rect.height - concrete_h).unwrap_or(0.0);
+    let visible_x = rect.x.max(origin_x);
+    let visible_y = rect.y.max(origin_y);
+    let visible_w = (rect.x + rect.width).min(origin_x + concrete_w) - visible_x;
+    let visible_h = (rect.y + rect.height).min(origin_y + concrete_h) - visible_y;
+    if visible_w <= 0.0 || visible_h <= 0.0 {
+        return None;
+    }
+    let scale_x = concrete_w / intrinsic_w;
+    let scale_y = concrete_h / intrinsic_h;
+    let src_x = ((visible_x - origin_x) / scale_x).clamp(0.0, intrinsic_w);
+    let src_y = ((visible_y - origin_y) / scale_y).clamp(0.0, intrinsic_h);
+    let src_w = (visible_w / scale_x).min(intrinsic_w - src_x).max(0.0);
+    let src_h = (visible_h / scale_y).min(intrinsic_h - src_y).max(0.0);
+    Some((
+        Rect {
+            x: visible_x,
+            y: visible_y,
+            width: visible_w,
+            height: visible_h,
+        },
+        Rect {
+            x: src_x,
+            y: src_y,
+            width: src_w,
+            height: src_h,
+        },
+    ))
+}
+
 fn paint_image(
     layout_box: &LayoutBox,
     list: &mut DisplayList,
@@ -775,10 +852,24 @@ fn paint_image(
     if rect.width <= 0.0 || rect.height <= 0.0 || image.width == 0 || image.height == 0 {
         return;
     }
+    let Some((visible, src_rect)) = object_fit_rects(layout_box, image, rect) else {
+        return;
+    };
+    // The border radius describes the content box; only a tile that fills
+    // it exactly can reuse it (a cropped or letterboxed tile cannot).
+    let fills_box = visible.x == rect.x
+        && visible.y == rect.y
+        && visible.width == rect.width
+        && visible.height == rect.height;
     list.push(DisplayItem::Image {
-        rect,
+        rect: visible,
+        src_rect,
         image: faded_image(image, opacity),
-        radius: layout_box.border_radius(),
+        radius: if fills_box {
+            layout_box.border_radius()
+        } else {
+            nav_css::BorderRadius::default()
+        },
         clip,
     });
 }

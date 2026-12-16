@@ -351,7 +351,38 @@ impl Canvas {
         radius: nav_css::BorderRadius,
         clip: Option<nav_layout::Rect>,
     ) {
-        if image.width == 0 || image.height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        self.draw_image_cropped(
+            rect,
+            nav_layout::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: image.width as f32,
+                height: image.height as f32,
+            },
+            image,
+            radius,
+            clip,
+        );
+    }
+
+    /// Draws the `src_rect` region (in source pixels) of a decoded image,
+    /// scaled into `rect`; see [`Canvas::draw_image`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_image_cropped(
+        &mut self,
+        rect: nav_layout::Rect,
+        src_rect: nav_layout::Rect,
+        image: &nav_layout::ImageData,
+        radius: nav_css::BorderRadius,
+        clip: Option<nav_layout::Rect>,
+    ) {
+        if image.width == 0
+            || image.height == 0
+            || rect.width <= 0.0
+            || rect.height <= 0.0
+            || src_rect.width <= 0.0
+            || src_rect.height <= 0.0
+        {
             return;
         }
         let mut x0 = rect.x.floor() as i32;
@@ -371,8 +402,8 @@ impl Canvas {
         let y0 = y0.max(0) as u32;
         let x1 = (x1.max(0) as u32).min(self.width);
         let y1 = (y1.max(0) as u32).min(self.height);
-        let scale_x = image.width as f32 / rect.width;
-        let scale_y = image.height as f32 / rect.height;
+        let scale_x = src_rect.width / rect.width;
+        let scale_y = src_rect.height / rect.height;
         let footprint_x = scale_x.max(1.0);
         let footprint_y = scale_y.max(1.0);
         for py in y0..y1 {
@@ -384,8 +415,8 @@ impl Canvas {
                 }
                 let color = sample_image_area(
                     image,
-                    local_x * scale_x,
-                    local_y * scale_y,
+                    src_rect.x + local_x * scale_x,
+                    src_rect.y + local_y * scale_y,
                     footprint_x,
                     footprint_y,
                 );
@@ -782,16 +813,18 @@ pub fn render_to_canvas_scrolled(
             }
             DisplayItem::Image {
                 rect,
+                src_rect,
                 image,
                 radius,
                 clip,
             } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
-                canvas.draw_image(
+                canvas.draw_image_cropped(
                     nav_layout::Rect {
                         y: rect.y - scroll_y as f32,
                         ..*rect
                     },
+                    *src_rect,
                     image,
                     *radius,
                     clip,

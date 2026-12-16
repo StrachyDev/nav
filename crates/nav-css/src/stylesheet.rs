@@ -20,8 +20,9 @@ use crate::style::{
     Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight,
     GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
     LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
-    MinHeight, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign,
-    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, apply_math,
+    MinHeight, ObjectFit, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side,
+    TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -1075,6 +1076,14 @@ fn parse_declaration(
             Some(parse_integer(input)?)
         };
         vec![Declaration::ZIndex(value)]
+    } else if name.eq_ignore_ascii_case("object-fit") {
+        vec![Declaration::ObjectFit(parse_object_fit(input)?)]
+    } else if name.eq_ignore_ascii_case("object-position") {
+        vec![Declaration::ObjectPosition(parse_background_position(
+            input,
+        )?)]
+    } else if name.eq_ignore_ascii_case("aspect-ratio") {
+        vec![Declaration::AspectRatio(parse_aspect_ratio(input)?)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());
@@ -1386,6 +1395,53 @@ fn parse_background_position(input: &mut Parser<'_>) -> Result<BackgroundPositio
     }
     drain_rest_of_value(input);
     Ok(position_from_components(&components))
+}
+
+/// Parses `object-fit`.
+fn parse_object_fit(input: &mut Parser<'_>) -> Result<ObjectFit, ParseError<()>> {
+    let keyword = input.expect_ident()?.to_ascii_lowercase();
+    match keyword.as_str() {
+        "fill" => Ok(ObjectFit::Fill),
+        "contain" => Ok(ObjectFit::Contain),
+        "cover" => Ok(ObjectFit::Cover),
+        "none" => Ok(ObjectFit::None),
+        "scale-down" => Ok(ObjectFit::ScaleDown),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_positive_number(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    match input.next()? {
+        Token::Number { value, .. } if *value > 0.0 => Ok(*value),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// Parses `aspect-ratio`: `auto`, a ratio (`16/9` or a bare number), or
+/// `auto` followed by a ratio.
+fn parse_aspect_ratio(input: &mut Parser<'_>) -> Result<Option<(f32, f32)>, ParseError<()>> {
+    let first = if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        match input.try_parse(parse_positive_number) {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        }
+    } else {
+        parse_positive_number(input)?
+    };
+    let has_slash = input
+        .try_parse(|input| match input.next()? {
+            Token::Delim('/') => Ok::<(), ParseError<()>>(()),
+            _ => Err(ParseError::unexpected_token()),
+        })
+        .is_ok();
+    if has_slash {
+        Ok(Some((first, parse_positive_number(input)?)))
+    } else {
+        Ok(Some((first, 1.0)))
+    }
 }
 
 /// Parses the `background` shorthand subset: an optional color, one image

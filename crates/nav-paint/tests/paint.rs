@@ -575,6 +575,113 @@ fn paints_scaled_images() {
 }
 
 #[test]
+fn paints_object_fit_cover_and_contain() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cover_wrap = element(&mut document, body, "div", &[]);
+    let covered = element(
+        &mut document,
+        cover_wrap,
+        "img",
+        &[(
+            "style",
+            "display:block;width:40px;height:20px;margin:0;object-fit:cover",
+        )],
+    );
+    let contain_wrap = element(&mut document, body, "div", &[]);
+    let contained = element(
+        &mut document,
+        contain_wrap,
+        "img",
+        &[(
+            "style",
+            "display:block;width:40px;height:40px;margin:0;object-fit:contain",
+        )],
+    );
+    // Sources are half red (left), half blue (right): 20x20 for cover,
+    // 20x10 (wide) for contain so it letterboxes in the 40x40 box.
+    let source = |width: u32, height: u32| {
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let index = ((y * width + x) * 4) as usize;
+                if x < width / 2 {
+                    pixels[index] = 255;
+                } else {
+                    pixels[index + 2] = 255;
+                }
+                pixels[index + 3] = 255;
+            }
+        }
+        Arc::new(ImageData {
+            width,
+            height,
+            pixels: Arc::from(pixels),
+        })
+    };
+    let images = HashMap::from([(covered, source(20, 20)), (contained, source(20, 10))]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_images(&document, &styles, 40.0, &images);
+    let list = build_display_list(&layout);
+
+    let images: Vec<(&nav_layout::Rect, &nav_layout::Rect)> = list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Image { rect, src_rect, .. } => Some((rect, src_rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 2, "one item per image: {images:?}");
+    // Cover: 40x40 concrete centered on the 40x20 box crops the middle
+    // horizontal band of the source (y 5..15).
+    assert_eq!(
+        (images[0].0.width, images[0].0.height),
+        (40.0, 20.0),
+        "cover fills the box"
+    );
+    assert_eq!(
+        (
+            images[0].1.x,
+            images[0].1.y,
+            images[0].1.width,
+            images[0].1.height
+        ),
+        (0.0, 5.0, 20.0, 10.0),
+        "cover source crop"
+    );
+    // Contain: 40x20 image letterboxed in the 40x40 box shows everything.
+    assert_eq!(
+        (
+            images[1].0.y - images[0].0.height,
+            images[1].0.width,
+            images[1].0.height
+        ),
+        (10.0, 40.0, 20.0),
+        "contain destination is centered"
+    );
+    assert_eq!(
+        (images[1].1.width, images[1].1.height),
+        (20.0, 10.0),
+        "contain source is whole"
+    );
+
+    let canvas = render_to_canvas(&list, 40, 60, Color::WHITE);
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 40 + x) * 4;
+        let p = canvas.pixels();
+        Color::rgb(p[i], p[i + 1], p[i + 2])
+    };
+    assert_eq!(pixel(1, 10), Color::RED, "cover shows the red half");
+    assert_eq!(pixel(38, 10), Color::BLUE, "cover shows the blue half");
+    assert_eq!(pixel(1, 21), Color::WHITE, "letterbox band stays empty");
+    assert_eq!(pixel(38, 49), Color::BLUE, "contain shows the blue half");
+}
+
+#[test]
 fn paints_text_with_the_layout_engine() {
     let mut document = Document::new();
     let root = document.root();

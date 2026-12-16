@@ -241,9 +241,11 @@ Responsabilité actuelle :
   document (`::before` avant les enfants, `::after` après eux) ;
 - spécificité, ordre de source, `!important` et priorité des styles inline ;
 - propriétés `display`, `position` avec `top`/`right`/`bottom`/`left`, `float` (`left`/`right`/`none`) et `clear` (`left`/`right`/`both`/`none`), `color`,
-  `background-color`, `background-image` limité à un `linear-gradient()`
-  (direction `to ...` ou angle, arrêts en pourcentage) et le raccourci
-  `background` pour une couleur unie ou un dégradé,
+  `background-color`, `background-image` (`linear-gradient()` ou `url()`,
+  première couche seulement) avec `background-size`, `background-position`,
+  `background-repeat`, le raccourci `background` (couleur, image, position,
+  taille après `/`, répétition), `object-fit`, `object-position`,
+  `aspect-ratio` et `z-index`,
   `border-radius` avec rayons px et pourcentages, `font-size`, `font-weight`,
   `font-style`,
   `min-height`/`max-height` en px ou `vh`, `line-height`, `width`,
@@ -609,8 +611,9 @@ Responsabilité actuelle :
 Limites volontaires : scroll snap limité à l'axe horizontal, enfants directs,
 alignements start/center/end et seuil de proximité fixe de 24 px ; pas de snap
 vertical ni de `scroll-margin`/`scroll-padding`. Pas de shaping/bidi, pas
-d'images de fond via `url()`, pas de dégradés radiaux, répétés ou en plusieurs
-couches, pas de SVG, pas de style de bordure autre que `solid`,
+de dégradés radiaux, répétés ou en plusieurs couches, pas de SVG, pas de
+style de bordure autre que `solid` ; `object-fit` simplifié (recadrage par
+rectangle source, rayon de bordure seulement si l'image remplit la boîte),
 `scroll`/`auto` découpent le contenu et affichent une barre superposée. Le
 défilement reste limité à la molette/clavier, aux offsets horizontaux par
 conteneur, au glisser du pouce et au clic sur la piste, sans blending complexe

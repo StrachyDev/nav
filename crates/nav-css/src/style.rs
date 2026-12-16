@@ -145,6 +145,23 @@ impl Default for BackgroundPosition {
     }
 }
 
+/// How a replaced element's content is fitted into its content box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretch the content to fill the box, distorting it.
+    #[default]
+    Fill,
+    /// Scale up or down to fit inside the box, preserving the ratio
+    /// (letterboxed, anchored by `object-position`).
+    Contain,
+    /// Scale to cover the box, preserving the ratio and cropping overflow.
+    Cover,
+    /// Keep the natural size, anchored by `object-position` and cropped.
+    None,
+    /// Like `none` when the content fits, otherwise like `contain`.
+    ScaleDown,
+}
+
 /// How a box is positioned in the layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
@@ -1126,6 +1143,13 @@ pub struct ComputedStyle {
     /// The `z-index` value; `None` is `auto`. Only positioned boxes (and
     /// flex/grid items) participate in stacking order with a value set.
     pub z_index: Option<i32>,
+    /// How a replaced element's content fills its content box.
+    pub object_fit: ObjectFit,
+    /// Where fitted replaced content is anchored (default `50% 50%`).
+    pub object_position: BackgroundPosition,
+    /// The preferred `aspect-ratio` as `(width, height)`; `None` is `auto`
+    /// (the natural ratio for replaced elements).
+    pub aspect_ratio: Option<(f32, f32)>,
     pub scroll_snap_type: ScrollSnapType,
     pub scroll_snap_align: ScrollSnapAlign,
     pub text_align: TextAlign,
@@ -1217,6 +1241,12 @@ impl ComputedStyle {
             opacity: 1.0,
             visibility: Visibility::Visible,
             z_index: None,
+            object_fit: ObjectFit::Fill,
+            object_position: BackgroundPosition {
+                x: Dimension::Percent(50.0),
+                y: Dimension::Percent(50.0),
+            },
+            aspect_ratio: None,
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: TextAlign::Left,
@@ -1304,6 +1334,12 @@ impl ComputedStyle {
             opacity: 1.0,
             visibility: parent.visibility,
             z_index: None,
+            object_fit: ObjectFit::Fill,
+            object_position: BackgroundPosition {
+                x: Dimension::Percent(50.0),
+                y: Dimension::Percent(50.0),
+            },
+            aspect_ratio: None,
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::None,
             text_align: parent.text_align,
@@ -1491,6 +1527,9 @@ impl ComputedStyle {
             Declaration::Opacity(value) => self.opacity = value.clamp(0.0, 1.0),
             Declaration::Visibility(value) => self.visibility = *value,
             Declaration::ZIndex(value) => self.z_index = *value,
+            Declaration::ObjectFit(value) => self.object_fit = *value,
+            Declaration::ObjectPosition(value) => self.object_position = *value,
+            Declaration::AspectRatio(value) => self.aspect_ratio = *value,
             Declaration::ScrollSnapType(value) => self.scroll_snap_type = *value,
             Declaration::ScrollSnapAlign(value) => self.scroll_snap_align = *value,
             Declaration::TextAlign(value) => self.text_align = *value,
@@ -1676,6 +1715,9 @@ pub(crate) enum Declaration {
     Opacity(f32),
     Visibility(Visibility),
     ZIndex(Option<i32>),
+    ObjectFit(ObjectFit),
+    ObjectPosition(BackgroundPosition),
+    AspectRatio(Option<(f32, f32)>),
     ScrollSnapType(ScrollSnapType),
     ScrollSnapAlign(ScrollSnapAlign),
     TextAlign(TextAlign),

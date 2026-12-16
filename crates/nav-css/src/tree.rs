@@ -810,6 +810,17 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
     style.opacity.to_bits().hash(hasher);
     std::mem::discriminant(&style.visibility).hash(hasher);
     style.z_index.hash(hasher);
+    std::mem::discriminant(&style.object_fit).hash(hasher);
+    hash_dimension(style.object_position.x, hasher);
+    hash_dimension(style.object_position.y, hasher);
+    match style.aspect_ratio {
+        None => 0u8.hash(hasher),
+        Some((width, height)) => {
+            1u8.hash(hasher);
+            width.to_bits().hash(hasher);
+            height.to_bits().hash(hasher);
+        }
+    }
     std::mem::discriminant(&style.scroll_snap_type).hash(hasher);
     std::mem::discriminant(&style.scroll_snap_align).hash(hasher);
     std::mem::discriminant(&style.text_align).hash(hasher);
