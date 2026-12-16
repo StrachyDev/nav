@@ -566,8 +566,10 @@ les zones de `grid-template-areas` doivent être rectangulaires et
 les items de largeur définie (et le texte, dimensionné à son contenu) dans leur
 cellule ; un bloc à largeur automatique reste étiré. Le positionnement résout les boîtes absolues contre l'ancêtre positionné
 le plus proche, applique les décalages de `position: relative` après coup et
-approxime une taille shrink-to-fit pour les largeurs automatiques, mais il ne
-gère pas encore `z-index`.
+approxime une taille shrink-to-fit pour les largeurs automatiques. La peinture
+applique un ordre d'empilement simplifié pour `z-index` (enfants directs :
+négatifs, flux normal, positionnés `auto`/`0`, positifs croissants) ;
+`position: sticky` est traité comme `relative`.
 Flexbox couvre le sous-ensemble `row`/`column`, retour à la ligne, `justify-content`, `align-items`, `align-self`, `flex-grow`/`flex-shrink`/`flex-basis`, le raccourci `flex`, `gap`, les marges automatiques et `order`, mais pas `align-content`, l'alignement sur la ligne de base ni la prise en compte des tailles min-content lors de la compression.
 
 ### `nav-paint`

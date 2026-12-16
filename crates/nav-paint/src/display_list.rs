@@ -260,6 +260,42 @@ fn apply_opacity(color: Color, opacity: f32) -> Color {
     }
 }
 
+/// Returns a box's children in stacking order: negative `z-index` first,
+/// then normal flow, then positioned boxes with `z-index: auto` or `0`,
+/// then positive `z-index` ascending, each group in tree order.
+///
+/// This is a simplification of the CSS painting order: each child's subtree
+/// is painted atomically, so a positioned descendant cannot escape its
+/// parent's layer the way it could in a full stacking-context walk. A
+/// `z-index` value only counts on positioned boxes and on flex/grid items,
+/// and is ignored otherwise. `z-index` does not affect layout.
+fn stacking_order(layout: &LayoutTree, parent: &LayoutBox) -> Vec<nav_layout::BoxId> {
+    let items_are_flex_or_grid = parent.is_flex() || parent.is_grid();
+    let mut keyed: Vec<(u8, i32, nav_layout::BoxId)> = parent
+        .children()
+        .iter()
+        .map(|&child_id| {
+            let Some(child) = layout.get(child_id) else {
+                return (1, 0, child_id);
+            };
+            let positioned = child.style().position.is_positioned();
+            let z_index = child.z_index();
+            let participates = z_index.is_some() && (positioned || items_are_flex_or_grid);
+            let (layer, z) = match (participates, z_index) {
+                (true, Some(z)) if z < 0 => (0, z),
+                (true, Some(z)) if z > 0 => (3, z),
+                (true, _) => (2, 0),
+                (false, _) if positioned => (2, 0),
+                (false, _) => (1, 0),
+            };
+            (layer, z, child_id)
+        })
+        .collect();
+    // Stable sort: tree order breaks ties within each layer.
+    keyed.sort_by_key(|&(layer, z, _)| (layer, z));
+    keyed.into_iter().map(|(_, _, child_id)| child_id).collect()
+}
+
 fn paint_box(
     layout: &LayoutTree,
     id: nav_layout::BoxId,
@@ -331,7 +367,7 @@ fn paint_box(
         decoration_color,
         opacity,
     };
-    for &child in layout_box.children() {
+    for child in stacking_order(layout, layout_box) {
         paint_box(layout, child, list, child_context);
     }
 }

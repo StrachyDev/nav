@@ -207,6 +207,70 @@ fn renders_background_image_with_cover_sizing() {
 }
 
 #[test]
+fn paints_children_in_z_index_stacking_order() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let wrapper = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;background-color:#000000")],
+    );
+    let child = |document: &mut Document, style: &str| {
+        element(
+            document,
+            wrapper,
+            "div",
+            &[("style", &format!("height:10px;{style}"))],
+        )
+    };
+    // Document order is deliberately not painting order.
+    child(
+        &mut document,
+        "position:relative;z-index:2;background-color:#ff0000",
+    );
+    child(&mut document, "background-color:#00ff00");
+    child(
+        &mut document,
+        "position:absolute;width:10px;z-index:-1;background-color:#0000ff",
+    );
+    child(&mut document, "position:relative;background-color:#ff00ff");
+    child(
+        &mut document,
+        "position:relative;z-index:1;background-color:#ffff00",
+    );
+    // z-index on a static box does not participate, so this stays in flow order.
+    child(&mut document, "z-index:99;background-color:#00ffff");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 100.0);
+    let list = build_display_list(&layout);
+
+    let colors: Vec<Color> = list
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::FillRect { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            Color::rgb(0, 0, 0),     // wrapper background
+            Color::rgb(0, 0, 255),   // z-index: -1
+            Color::rgb(0, 255, 0),   // normal flow
+            Color::rgb(0, 255, 255), // normal flow (static z-index ignored)
+            Color::rgb(255, 0, 255), // positioned, z-index: auto
+            Color::rgb(255, 255, 0), // z-index: 1
+            Color::rgb(255, 0, 0),   // z-index: 2
+        ]
+    );
+}
+
+#[test]
 fn renders_text_pixels() {
     let mut document = Document::new();
     let root = document.root();

@@ -807,6 +807,9 @@ fn hash_style(style: &ComputedStyle, hasher: &mut impl Hasher) {
     std::mem::discriminant(&style.overflow).hash(hasher);
     std::mem::discriminant(&style.overflow_x).hash(hasher);
     std::mem::discriminant(&style.overflow_y).hash(hasher);
+    style.opacity.to_bits().hash(hasher);
+    std::mem::discriminant(&style.visibility).hash(hasher);
+    style.z_index.hash(hasher);
     std::mem::discriminant(&style.scroll_snap_type).hash(hasher);
     std::mem::discriminant(&style.scroll_snap_align).hash(hasher);
     std::mem::discriminant(&style.text_align).hash(hasher);

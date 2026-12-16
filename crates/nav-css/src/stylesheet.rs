@@ -1065,6 +1065,16 @@ fn parse_declaration(
             _ => return Err(ParseError::unexpected_token()),
         };
         vec![Declaration::Visibility(visibility)]
+    } else if name.eq_ignore_ascii_case("z-index") {
+        let value = if input
+            .try_parse(|input| input.expect_ident_matching("auto"))
+            .is_ok()
+        {
+            None
+        } else {
+            Some(parse_integer(input)?)
+        };
+        vec![Declaration::ZIndex(value)]
     } else {
         while input.next().is_ok() {}
         return Ok(Vec::new());

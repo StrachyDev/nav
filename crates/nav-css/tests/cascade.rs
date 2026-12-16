@@ -3159,3 +3159,26 @@ fn parses_opacity_and_visibility() {
     );
     assert!((tree.get(faded).expect("faded style").opacity - 0.5).abs() < 0.001);
 }
+
+#[test]
+fn parses_z_index_values() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let plain = element(&mut document, body, "div", &[("id", "plain")]);
+    let raised = element(&mut document, body, "div", &[("id", "raised")]);
+    let sunk = element(&mut document, body, "div", &[("id", "sunk")]);
+    let reset = element(&mut document, body, "div", &[("id", "reset")]);
+
+    let sheets = [StyleSheet::parse(
+        "#raised { z-index: 42; } #sunk { z-index: -3; } \
+         #reset { z-index: 7; z-index: auto; }",
+    )];
+    let tree = StyleTree::compute(&document, &sheets);
+
+    assert_eq!(tree.get(plain).expect("plain style").z_index, None);
+    assert_eq!(tree.get(raised).expect("raised style").z_index, Some(42));
+    assert_eq!(tree.get(sunk).expect("sunk style").z_index, Some(-3));
+    assert_eq!(tree.get(reset).expect("reset style").z_index, None);
+}

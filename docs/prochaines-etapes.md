@@ -397,7 +397,9 @@ Reste à faire, par ordre d'utilité :
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes
   fixes contre le viewport, les décalages de `relative` sont appliqués après la
   disposition et les largeurs automatiques utilisent une approximation
-  shrink-to-fit ; pas de `z-index`.
+  shrink-to-fit ; `z-index`/`position: sticky` sont simplifiés (ordre
+  d'empilement entre enfants directs seulement, `sticky` traité comme
+  `relative`).
 - Flexbox : sous-ensemble volontairement partiel (pas d'`align-content` ni
   d'alignement sur la ligne de base) ; `flex-basis` et le raccourci `flex`
   fixent la taille de base, `flex-grow` distribue l'espace libre, `flex-shrink`

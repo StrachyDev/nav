@@ -193,6 +193,11 @@ impl LayoutBox {
         &self.style
     }
 
+    /// The `z-index` value; `None` is `auto`.
+    pub fn z_index(&self) -> Option<i32> {
+        self.style.z_index
+    }
+
     pub fn font_size(&self) -> f32 {
         self.style.font_size
     }
