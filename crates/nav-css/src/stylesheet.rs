@@ -2535,6 +2535,22 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
     {
         return Ok(Dimension::MaxContent);
     }
+    if input
+        .try_parse(|input| input.expect_ident_matching("fit-content"))
+        .is_ok()
+    {
+        return Ok(Dimension::MaxContent);
+    }
+    if input
+        .try_parse(|input| input.expect_function_matching("fit-content"))
+        .is_ok()
+    {
+        // Approximate fit-content(<len-percentage>) as max-content for now.
+        return input.parse_nested_block(|input| {
+            let _ = parse_dimension(input)?;
+            Ok(Dimension::MaxContent)
+        });
+    }
     if let Ok(percent) = input.try_parse(|input| input.expect_percentage()) {
         return Ok(Dimension::Percent(percent * 100.0));
     }

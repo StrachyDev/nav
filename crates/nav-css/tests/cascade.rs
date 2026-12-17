@@ -3588,3 +3588,26 @@ fn parses_intrinsic_width_keywords() {
     assert_eq!(style(&tree, max).width, Dimension::MaxContent);
     assert_eq!(style(&tree, maxw).max_width, Dimension::MaxContent);
 }
+#[test]
+fn parses_fit_content_width_as_intrinsic() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let a = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:fit-content")],
+    );
+    let b = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:fit-content(200px)")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, a).width, Dimension::MaxContent);
+    assert_eq!(style(&tree, b).width, Dimension::MaxContent);
+}
