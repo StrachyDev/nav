@@ -1033,9 +1033,12 @@ fn flex_container_height(style: &ComputedStyle, auto_height: f32, containing_wid
             };
             (value - extra).max(0.0)
         }
-        Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } | Dimension::Auto => {
-            auto_height
-        }
+        Dimension::Percent(_)
+        | Dimension::Calc(_)
+        | Dimension::Math { .. }
+        | Dimension::Auto
+        | Dimension::MinContent
+        | Dimension::MaxContent => auto_height,
     }
 }
 
@@ -1109,9 +1112,12 @@ fn collapse_margins(first: f32, second: f32) -> f32 {
 fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
     let height = match style.height {
         Dimension::Px(value) => value,
-        Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } | Dimension::Auto => {
-            auto_height
-        }
+        Dimension::Percent(_)
+        | Dimension::Calc(_)
+        | Dimension::Math { .. }
+        | Dimension::Auto
+        | Dimension::MinContent
+        | Dimension::MaxContent => auto_height,
     };
     height.max(0.0)
 }
@@ -2082,14 +2088,20 @@ impl LayoutTree {
             && style.width == Dimension::Auto
             && (style.left.resolve(containing.width).is_none()
                 || style.right.resolve(containing.width).is_none());
+        let intrinsic = matches!(style.width, Dimension::MinContent | Dimension::MaxContent);
         let auto_width = if shrink_to_fit
             || (style.float != FloatSide::None && style.width == Dimension::Auto)
+            || intrinsic
         {
             self.preferred_content_width(box_id).min(available)
         } else {
             available
         };
-        let width = resolve_content_width(&style, containing.width, available, auto_width);
+        let width = if intrinsic {
+            clamp_width(&style, auto_width, containing.width, extra)
+        } else {
+            resolve_content_width(&style, containing.width, available, auto_width)
+        };
 
         // Automatic horizontal margins absorb the free space left in the
         // containing block. If both are automatic they share it equally, which
@@ -3540,7 +3552,7 @@ impl LayoutTree {
                 }
                 style.flex_basis.resolve(container.width)?.max(0.0)
             }
-            Dimension::Auto => return None,
+            Dimension::MinContent | Dimension::MaxContent | Dimension::Auto => return None,
         };
         let content = if style.box_sizing == BoxSizing::BorderBox {
             (basis - extra).max(0.0)

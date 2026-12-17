@@ -3558,3 +3558,33 @@ fn supports_rule_applies_supported_declarations_and_skips_unsupported() {
     assert_eq!(style(&tree, supported).color, Color::rgb(1, 2, 3));
     assert_eq!(style(&tree, unsupported).color, Color::BLACK);
 }
+#[test]
+fn parses_intrinsic_width_keywords() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let min = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:min-content")],
+    );
+    let max = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:max-content")],
+    );
+    let maxw = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "max-width:max-content")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, min).width, Dimension::MinContent);
+    assert_eq!(style(&tree, max).width, Dimension::MaxContent);
+    assert_eq!(style(&tree, maxw).max_width, Dimension::MaxContent);
+}

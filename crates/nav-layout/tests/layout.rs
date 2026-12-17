@@ -5149,3 +5149,40 @@ fn word_spacing_adds_space_between_words() {
         "word spacing should widen text: normal={normal} spaced={spaced}"
     );
 }
+#[test]
+fn max_content_width_shrinks_block_to_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:max-content;margin:0;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, div, "hello world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let div_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(div))
+        .unwrap();
+    // "hello world" is 11 chars * 8px = 88px in bitmap metrics; should be much less than 800.
+    assert!(
+        div_box.content().width < 200.0,
+        "max-content should shrink: {:?}",
+        div_box.content()
+    );
+    assert!(
+        div_box.content().width > 40.0,
+        "max-content should fit content: {:?}",
+        div_box.content()
+    );
+}

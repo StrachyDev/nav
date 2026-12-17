@@ -2523,6 +2523,18 @@ fn parse_dimension(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>> 
     {
         return Ok(Dimension::Auto);
     }
+    if input
+        .try_parse(|input| input.expect_ident_matching("min-content"))
+        .is_ok()
+    {
+        return Ok(Dimension::MinContent);
+    }
+    if input
+        .try_parse(|input| input.expect_ident_matching("max-content"))
+        .is_ok()
+    {
+        return Ok(Dimension::MaxContent);
+    }
     if let Ok(percent) = input.try_parse(|input| input.expect_percentage()) {
         return Ok(Dimension::Percent(percent * 100.0));
     }
@@ -2533,7 +2545,11 @@ fn parse_non_negative_dimension(input: &mut Parser<'_>) -> Result<Dimension, Par
     let dimension = parse_dimension(input)?;
     let valid = match dimension {
         Dimension::Px(value) | Dimension::Percent(value) => value >= 0.0,
-        Dimension::Calc(_) | Dimension::Math { .. } | Dimension::Auto => true,
+        Dimension::Calc(_)
+        | Dimension::Math { .. }
+        | Dimension::Auto
+        | Dimension::MinContent
+        | Dimension::MaxContent => true,
     };
     if valid {
         Ok(dimension)
@@ -3531,7 +3547,10 @@ fn parse_flex_basis(input: &mut Parser<'_>) -> Result<Dimension, ParseError<()>>
     let valid = match basis {
         Dimension::Px(value) | Dimension::Percent(value) => value >= 0.0,
         Dimension::Calc(value) => value.px >= 0.0 || value.percent > 0.0,
-        Dimension::Math { .. } | Dimension::Auto => true,
+        Dimension::Math { .. }
+        | Dimension::Auto
+        | Dimension::MinContent
+        | Dimension::MaxContent => true,
     };
     if valid {
         Ok(basis)

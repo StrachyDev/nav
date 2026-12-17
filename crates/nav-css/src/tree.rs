@@ -901,6 +901,8 @@ fn hash_dimension(value: Dimension, hasher: &mut impl Hasher) {
                 arg.percent.to_bits().hash(hasher);
             }
         }
+        Dimension::MinContent => 5u8.hash(hasher),
+        Dimension::MaxContent => 6u8.hash(hasher),
     }
 }
 

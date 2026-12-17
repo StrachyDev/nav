@@ -924,6 +924,10 @@ pub enum MathOp {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dimension {
     Auto,
+    /// Intrinsic minimum content size.
+    MinContent,
+    /// Intrinsic maximum content size.
+    MaxContent,
     Px(f32),
     Percent(f32),
     /// A `calc()` result combining absolute pixels and a percentage.
@@ -971,7 +975,7 @@ impl Dimension {
                 }
                 Some(apply_math(op, &values[..args.len()]))
             }
-            Self::Auto => None,
+            Self::Auto | Self::MinContent | Self::MaxContent => None,
         }
     }
 
@@ -983,7 +987,7 @@ impl Dimension {
             Self::Math { args, count, .. } => args[..count as usize]
                 .iter()
                 .any(|value| value.percent.abs() > f32::EPSILON),
-            Self::Auto | Self::Px(_) => false,
+            Self::Auto | Self::MinContent | Self::MaxContent | Self::Px(_) => false,
         }
     }
 
