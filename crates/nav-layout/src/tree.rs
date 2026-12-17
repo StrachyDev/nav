@@ -1508,10 +1508,18 @@ impl LayoutTree {
         let Some(layout_box) = self.boxes.get(id.index()) else {
             return;
         };
-        let sticky = scroll.map_or(0.0, |(scroll_y, height)| {
-            self.sticky_dy(id, scroll_y, height)
+        let (scroll_dy, fixed) = scroll.map_or((0.0, false), |(scroll_y, height)| {
+            if layout_box.style().position == nav_css::Position::Fixed {
+                (scroll_y, true)
+            } else {
+                (self.sticky_dy(id, scroll_y, height), false)
+            }
         });
-        let total_dy = y_offset + sticky;
+        let total_dy = if fixed {
+            scroll_dy
+        } else {
+            y_offset + scroll_dy
+        };
         let border = layout_box.border_box();
         let shifted = Rect {
             x: border.x + x_offset,

@@ -286,6 +286,29 @@ fn sticky_header_stays_visible_when_scrolled() {
 }
 
 #[test]
+fn fixed_bar_stays_at_viewport_position_when_scrolled() {
+    let page = PageLoader::offline().load_html(
+        Url::parse("https://example.com/").expect("URL"),
+        "<body style=\"margin:0;background:#ffffff\">\
+         <div style=\"position:fixed;top:0;left:0;width:100px;height:20px;background:#ff0000\"></div>\
+         <div style=\"height:400px\"></div></body>",
+    );
+    let none = HashMap::new();
+    let layout = page.layout_with_viewport(100.0, 100.0);
+    let pixel = |canvas: &nav_engine::Canvas, x: u32, y: u32| {
+        let index = ((y * canvas.width() + x) * 4) as usize;
+        canvas.pixels()[index..index + 3].to_vec()
+    };
+
+    let top = page.render_layout_with_scroll_offsets(&layout, 100, 100, 0.0, &none);
+    assert_eq!(pixel(&top, 5, 5), vec![255, 0, 0]);
+
+    let scrolled = page.render_layout_with_scroll_offsets(&layout, 100, 100, 60.0, &none);
+    assert_eq!(pixel(&scrolled, 5, 5), vec![255, 0, 0]);
+    assert_eq!(pixel(&scrolled, 5, 25), vec![255, 255, 255]);
+}
+
+#[test]
 fn web_pages_cannot_load_local_files() {
     let directory = test_dir("loader-file-isolation");
     let image_path = directory.join("secret.png");

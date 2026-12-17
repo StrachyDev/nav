@@ -545,7 +545,8 @@ Responsabilité actuelle :
   sur `bottom`/`right`, une boîte sans décalage garde sa position statique, les
   décalages de `position: relative` sont appliqués après la disposition et une
   largeur automatique sans encarts opposés utilise une approximation
-  shrink-to-fit ;
+  shrink-to-fit ; les boîtes `fixed` sont recadrées au viewport au moment de la
+  peinture/du hit-testing pour rester visibles pendant le défilement ;
 - marges automatiques horizontales : l'espace libre est réparti entre les côtés
   `auto` (centrage quand les deux le sont), y compris après une limitation par
   `max-width` ; les marges automatiques verticales valent zéro dans le flux

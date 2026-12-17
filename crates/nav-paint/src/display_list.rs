@@ -261,7 +261,7 @@ pub fn build_display_list_with_scroll(
 }
 
 /// Builds a display list with horizontal scroll offsets and with `position:
-/// sticky` boxes shifted for the current vertical scroll.
+/// sticky` / `fixed` boxes shifted for the current vertical scroll.
 pub fn build_display_list_sticky(
     layout: &LayoutTree,
     scroll_x: &HashMap<nav_dom::NodeId, f32>,
@@ -373,13 +373,22 @@ fn paint_box(
     let Some(box_ref) = layout.get(id) else {
         return;
     };
-    // Sticky boxes keep their normal-flow position in the layout tree; shift
-    // a copy here so all painted rectangles (and the overflow clip derived
-    // from them) move with the current scroll. Descendants inherit the shift.
-    let sticky = context.scroll.map_or(0.0, |(scroll_y, height)| {
-        layout.sticky_dy(id, scroll_y, height)
+    // Sticky and fixed boxes keep their viewport-independent layout position;
+    // shift a copy here so painted rectangles (and overflow clips) follow the
+    // current scroll. Fixed boxes are anchored to the viewport, so they ignore
+    // any inherited scroll offset. Descendants inherit the resolved shift.
+    let (scroll_dy, fixed) = context.scroll.map_or((0.0, false), |(scroll_y, height)| {
+        if box_ref.style().position == nav_css::Position::Fixed {
+            (scroll_y, true)
+        } else {
+            (layout.sticky_dy(id, scroll_y, height), false)
+        }
     });
-    let total_dy = context.y_offset + sticky;
+    let total_dy = if fixed {
+        scroll_dy
+    } else {
+        context.y_offset + scroll_dy
+    };
     let shifted = box_ref.translated_by(total_dy);
     let layout_box = &shifted;
 
