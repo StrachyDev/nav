@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use nav_html::ParsedDocument;
-use nav_net::{FetchError, Fetcher, Resource, Url, decode_html, decode_text};
+use nav_net::{FetchError, Fetcher, Request, Resource, Url, decode_html, decode_text};
 use nav_text::TextEngine;
 
 use crate::{DEFAULT_VIEWPORT_WIDTH, Page, Source};
@@ -54,12 +54,29 @@ impl PageLoader {
     /// document, as other browsers do. Other types are reported as
     /// [`LoadError::UnsupportedType`].
     pub fn load(&self, url: &Url) -> Result<Page, LoadError> {
-        self.load_with_viewport(url, DEFAULT_VIEWPORT_WIDTH)
+        self.load_request(&Request::get(url.clone()))
+    }
+
+    /// Fetches `request` and builds a page from it.
+    ///
+    /// A form submission uses this instead of [`Self::load`] so its method,
+    /// headers and body reach the network.
+    pub fn load_request(&self, request: &Request) -> Result<Page, LoadError> {
+        self.load_request_with_viewport(request, DEFAULT_VIEWPORT_WIDTH)
     }
 
     /// Fetches `url` and computes styles for `viewport_width`.
     pub fn load_with_viewport(&self, url: &Url, viewport_width: f32) -> Result<Page, LoadError> {
-        let resource = self.fetcher.fetch(url)?;
+        self.load_request_with_viewport(&Request::get(url.clone()), viewport_width)
+    }
+
+    /// Fetches `request` and computes styles for `viewport_width`.
+    pub fn load_request_with_viewport(
+        &self,
+        request: &Request,
+        viewport_width: f32,
+    ) -> Result<Page, LoadError> {
+        let resource = self.fetcher.fetch_request(request)?;
         let html = document_html(&resource)?;
         Ok(self.load_html_with_viewport(resource.url().clone(), html, viewport_width))
     }
@@ -91,7 +108,12 @@ impl PageLoader {
     /// This lets a host parse the document once and run its scripts before
     /// handing the same tree to [`Page::from_parsed`].
     pub fn fetch_source(&self, url: &Url) -> Result<Source, LoadError> {
-        let resource = self.fetcher.fetch(url)?;
+        self.fetch_source_request(&Request::get(url.clone()))
+    }
+
+    /// Fetches `request` and returns its decoded source, without parsing it.
+    pub fn fetch_source_request(&self, request: &Request) -> Result<Source, LoadError> {
+        let resource = self.fetcher.fetch_request(request)?;
         let html = document_html(&resource)?;
         Ok(Source::from_text(resource.url().clone(), html))
     }

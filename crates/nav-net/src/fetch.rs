@@ -29,6 +29,47 @@ const ACCEPT: &str =
 /// Largest body read into memory for one resource.
 const DEFAULT_BODY_LIMIT: u64 = 32 * 1024 * 1024;
 
+/// The method of a resource request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// A resource request: an URL with the method, headers and body to send.
+///
+/// Only `http:` and `https:` use the method and body; other schemes are read
+/// the same way as with [`Fetcher::fetch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub url: Url,
+    pub method: Method,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    /// Creates a GET request for `url`.
+    pub fn get(url: Url) -> Self {
+        Self {
+            url,
+            method: Method::Get,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    /// Creates a POST request carrying `body` with `content_type`.
+    pub fn post(url: Url, content_type: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            url,
+            method: Method::Post,
+            headers: vec![("Content-Type".to_owned(), content_type.into())],
+            body: body.into(),
+        }
+    }
+}
+
 /// Loads resources by URL.
 ///
 /// An online fetcher shares one connection pool between clones, so it is
@@ -89,6 +130,15 @@ impl Fetcher {
     /// HTTP error statuses (404, 500, ...) are not errors: their body is
     /// returned so the page the server sent can be displayed.
     pub fn fetch(&self, url: &Url) -> Result<Resource, FetchError> {
+        self.fetch_request(&Request::get(url.clone()))
+    }
+
+    /// Fetches `request`, returning its bytes with their metadata.
+    ///
+    /// Like [`Self::fetch`], HTTP error statuses are returned as resources so
+    /// the page a server sent can be displayed.
+    pub fn fetch_request(&self, request: &Request) -> Result<Resource, FetchError> {
+        let url = &request.url;
         match url.scheme() {
             "file" => self.fetch_file(url),
             "data" => decode_data_url(url).ok_or_else(|| FetchError::InvalidDataUrl(url.clone())),
@@ -98,7 +148,7 @@ impl Fetcher {
                 content_type: Some("text/html; charset=utf-8".to_owned()),
                 body: Vec::new(),
             }),
-            "http" | "https" => self.fetch_http(url),
+            "http" | "https" => self.fetch_http(request),
             scheme => Err(FetchError::UnsupportedScheme(scheme.to_owned())),
         }
     }
@@ -130,29 +180,34 @@ impl Fetcher {
         })
     }
 
-    fn fetch_http(&self, url: &Url) -> Result<Resource, FetchError> {
+    fn fetch_http(&self, request: &Request) -> Result<Resource, FetchError> {
+        let url = &request.url;
         let Some(agent) = &self.agent else {
             return Err(FetchError::Offline(url.clone()));
         };
-        let network_error = |error: ureq::Error| match error {
-            ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge {
-                url: url.clone(),
-                limit: self.body_limit,
-            },
-            error => FetchError::Network {
-                url: url.clone(),
-                message: error.to_string(),
-            },
-        };
-
         // Fragments never travel over the wire.
         let mut request_url = url.clone();
         request_url.set_fragment(None);
-        let mut response = agent
-            .get(request_url.as_str())
-            .header("Accept", ACCEPT)
-            .call()
-            .map_err(network_error)?;
+        let mut response = match request.method {
+            Method::Get => {
+                let mut builder = agent.get(request_url.as_str()).header("Accept", ACCEPT);
+                for (name, value) in &request.headers {
+                    builder = builder.header(name, value);
+                }
+                builder
+                    .call()
+                    .map_err(|error| network_error(url, self.body_limit, error))?
+            }
+            Method::Post => {
+                let mut builder = agent.post(request_url.as_str()).header("Accept", ACCEPT);
+                for (name, value) in &request.headers {
+                    builder = builder.header(name, value);
+                }
+                builder
+                    .send(&request.body)
+                    .map_err(|error| network_error(url, self.body_limit, error))?
+            }
+        };
 
         let status = response.status().as_u16();
         let content_type = response
@@ -170,7 +225,7 @@ impl Fetcher {
             .with_config()
             .limit(self.body_limit)
             .read_to_vec()
-            .map_err(network_error)?;
+            .map_err(|error| network_error(url, self.body_limit, error))?;
 
         Ok(Resource {
             url: final_url,
@@ -328,6 +383,20 @@ impl std::error::Error for FetchError {
             Self::Io { error, .. } => Some(error),
             _ => None,
         }
+    }
+}
+
+/// Maps a transport failure to the error the caller sees.
+fn network_error(url: &Url, limit: u64, error: ureq::Error) -> FetchError {
+    match error {
+        ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge {
+            url: url.clone(),
+            limit,
+        },
+        error => FetchError::Network {
+            url: url.clone(),
+            message: error.to_string(),
+        },
     }
 }
 

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use nav_browser::{Browser, ScriptedPage};
 use nav_engine::{
-    Canvas, LayoutTree, NodeId, Page, Rect, ScrollSnapType, ScrollableArea, Scrollbar, TextEngine,
-    Url, file_url, horizontal_scrollbar, parse_address, vertical_scrollbar,
+    Canvas, FormSubmission, LayoutTree, Method, NodeId, Page, Rect, ScrollSnapType, ScrollableArea,
+    Scrollbar, TextEngine, Url, file_url, horizontal_scrollbar, parse_address, vertical_scrollbar,
 };
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -53,10 +53,42 @@ pub enum UserEvent {
     },
 }
 
+/// What a navigation loads: an URL, or the result of a form submission.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Url(Url),
+    Form(FormSubmission),
+}
+
+impl Target {
+    /// The document URL shown in the address bar and used for history.
+    fn url(&self) -> &Url {
+        match self {
+            Self::Url(url) => url,
+            Self::Form(submission) => &submission.url,
+        }
+    }
+
+    /// The request a loading thread sends to the browser.
+    fn into_request(self) -> nav_engine::Request {
+        match self {
+            Self::Url(url) => nav_engine::Request::get(url),
+            Self::Form(submission) if submission.method == Method::Get => {
+                nav_engine::Request::get(submission.url)
+            }
+            Self::Form(submission) => nav_engine::Request::post(
+                submission.url,
+                submission.content_type.unwrap_or_default(),
+                submission.body,
+            ),
+        }
+    }
+}
+
 /// A navigation in progress.
 #[derive(Clone, Debug)]
 pub struct Request {
-    url: Url,
+    target: Target,
     kind: NavigationKind,
 }
 
@@ -169,7 +201,7 @@ pub struct ViewerApp {
     modifiers: ModifiersState,
     scroll_drag: Option<ScrollDrag>,
     hovered_link: Option<Url>,
-    pressed_link: Option<Url>,
+    pressed_link: Option<Target>,
     cursor_icon: CursorIcon,
     status: Option<(String, Instant)>,
 
@@ -319,21 +351,36 @@ impl ViewerApp {
     // ----- navigation -------------------------------------------------
 
     fn navigate(&mut self, url: Url, kind: NavigationKind) {
+        self.navigate_target(Target::Url(url), kind);
+    }
+
+    /// Navigates to the result of a submitted form.
+    fn navigate_form(&mut self, submission: FormSubmission) {
+        self.navigate_target(Target::Form(submission), NavigationKind::Push);
+    }
+
+    fn navigate_target(&mut self, target: Target, kind: NavigationKind) {
         // Commit a field the person was typing before leaving the page.
         self.blur_form_field();
+        let url = target.url();
         if !matches!(url.scheme(), "http" | "https" | "file" | "data" | "about") {
             self.show_status(format!("Liens « {}: » non pris en charge", url.scheme()));
             return;
         }
 
-        // Fragment-only changes scroll within the current document.
-        if same_document(self.page().url(), &url) && self.loading.is_none() {
+        // Fragment-only changes scroll within the current document. A form
+        // always goes through the network, even when its action names this
+        // same document.
+        if matches!(target, Target::Url(_))
+            && same_document(self.page().url(), url)
+            && self.loading.is_none()
+        {
             match kind {
                 NavigationKind::Push if url.fragment().is_some() => {
                     self.history.save_scroll(self.scroll_y);
                     self.history.push(url.clone());
                     self.scroll_to_fragment(url.fragment().unwrap_or_default());
-                    self.show_url(&url);
+                    self.show_url(url);
                     return;
                 }
                 NavigationKind::Traverse(index) => {
@@ -349,11 +396,11 @@ impl ViewerApp {
             }
         }
 
-        let request = Request { url, kind };
-        if request.url.as_str() == START_URL {
+        let request = Request { target, kind };
+        if request.target.url().as_str() == START_URL {
             let page = self
                 .browser
-                .load_html(request.url.clone(), start_page())
+                .load_html(request.target.url().clone(), start_page())
                 .expect("the start page cannot fail to load");
             self.finish_load(request, Ok(page));
             return;
@@ -366,13 +413,13 @@ impl ViewerApp {
             started: Instant::now(),
         });
         if !self.address.is_focused() {
-            self.address.set_text(address_text(&request.url));
+            self.address.set_text(address_text(request.target.url()));
         }
         let browser = self.browser.clone();
         let proxy = self.proxy.clone();
         thread::spawn(move || {
             let outcome = browser
-                .load(&request.url)
+                .load_request(&request.target.clone().into_request())
                 .map_err(|error| error.to_string());
             // The window may be gone; nothing to do then.
             let _ = proxy.send_event(UserEvent::Loaded {
@@ -388,33 +435,48 @@ impl ViewerApp {
         self.loading = None;
         let page = outcome.unwrap_or_else(|reason| {
             eprintln!("nav-viewer: {reason}");
+            let failed = request.target.url();
             self.browser
-                .load_html(
-                    request.url.clone(),
-                    error_page(request.url.as_str(), &reason),
-                )
+                .load_html(failed.clone(), error_page(failed.as_str(), &reason))
                 .expect("an in-memory error page cannot fail to load")
         });
         let url = page.page().url().clone();
 
+        // Keep the request's method and body, but the URL after redirects.
+        let submission = match &request.target {
+            Target::Form(form) => {
+                let mut form = form.clone();
+                form.url = url.clone();
+                Some(form)
+            }
+            Target::Url(_) => None,
+        };
+        let same_page = self.history.current().is_some_and(|entry| entry.url == url);
         self.history.save_scroll(self.scroll_y);
         let restore = match request.kind {
             NavigationKind::Push => {
                 // Following a link to the page already shown replaces it.
-                if self.history.current().is_some_and(|entry| entry.url == url) {
-                    self.history.replace_url(url.clone());
-                } else {
-                    self.history.push(url.clone());
+                match submission {
+                    Some(form) if same_page => self.history.replace_submission(form),
+                    Some(form) => self.history.push_submission(form),
+                    None if same_page => self.history.replace_url(url.clone()),
+                    None => self.history.push(url.clone()),
                 }
                 None
             }
             NavigationKind::Reload => {
-                self.history.replace_url(url.clone());
+                match submission {
+                    Some(form) => self.history.replace_submission(form),
+                    None => self.history.replace_url(url.clone()),
+                }
                 Some(self.scroll_y)
             }
             NavigationKind::Traverse(index) => {
                 self.history.go_to(index);
-                self.history.replace_url(url.clone());
+                match submission {
+                    Some(form) => self.history.replace_submission(form),
+                    None => self.history.replace_url(url.clone()),
+                }
                 self.history.current().map(|entry| entry.scroll_y)
             }
         };
@@ -583,14 +645,27 @@ impl ViewerApp {
         if let Some(index) = self.history.offset(delta)
             && let Some(entry) = self.history.get(index)
         {
-            let url = entry.url.clone();
-            self.navigate(url, NavigationKind::Traverse(index));
+            // Replaying a POST history entry sends its body again.
+            let target = match &entry.submission {
+                Some(form) => Target::Form(form.clone()),
+                None => Target::Url(entry.url.clone()),
+            };
+            self.navigate_target(target, NavigationKind::Traverse(index));
         }
     }
 
     fn reload(&mut self) {
-        let url = self.page().url().clone();
-        self.navigate(url, NavigationKind::Reload);
+        let submission = self
+            .history
+            .current()
+            .and_then(|entry| entry.submission.clone());
+        match submission {
+            Some(form) => self.navigate_target(Target::Form(form), NavigationKind::Reload),
+            None => {
+                let url = self.page().url().clone();
+                self.navigate(url, NavigationKind::Reload);
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -825,12 +900,15 @@ impl ViewerApp {
 
     // ----- pointer ------------------------------------------------------
 
-    fn link_under_cursor(&self) -> Option<Url> {
+    fn link_under_cursor(&self) -> Option<Target> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
+        if let Some(url) = self.page().link_at(layout, x, y, &self.scroll_x) {
+            return Some(Target::Url(url));
+        }
         self.page()
-            .link_at(layout, x, y, &self.scroll_x)
-            .or_else(|| self.page().form_at(layout, x, y, &self.scroll_x))
+            .form_submission_at(layout, x, y, &self.scroll_x)
+            .map(Target::Form)
     }
 
     /// Returns the editable form control under the pointer, if any.
@@ -869,10 +947,10 @@ impl ViewerApp {
                 let value = self.form_field.text().to_owned();
                 self.page.page_mut().set_control_value(node, &value);
                 self.form_field.blur();
-                let target = self.page().form_for_control(node);
+                let submission = self.page().form_submission_for_control(node);
                 self.invalidate_page();
-                if let Some(url) = target {
-                    self.navigate(url, NavigationKind::Push);
+                if let Some(submission) = submission {
+                    self.navigate_form(submission);
                 }
             }
             Key::Named(NamedKey::Escape | NamedKey::Tab) => self.blur_form_field(),
@@ -944,9 +1022,10 @@ impl ViewerApp {
                 window.set_cursor(icon);
             }
         }
-        if hover != self.chrome_hover || link != self.hovered_link {
+        let link_url = link.as_ref().map(Target::url);
+        if hover != self.chrome_hover || link_url != self.hovered_link.as_ref() {
             self.chrome_hover = hover;
-            self.hovered_link = link;
+            self.hovered_link = link_url.cloned();
             self.request_redraw();
         }
     }
@@ -1034,12 +1113,13 @@ impl ViewerApp {
         if let Some(pressed) = self.pressed_link.take() {
             if self.link_under_cursor().as_ref() == Some(&pressed) {
                 self.click_page_at_cursor();
+                let url = pressed.url();
                 // A web page may not open local files; typing the path still works.
-                if pressed.scheme() == "file" && self.page().url().scheme() != "file" {
+                if url.scheme() == "file" && self.page().url().scheme() != "file" {
                     self.show_status("Lien vers un fichier local bloqué".to_owned());
                     return;
                 }
-                self.navigate(pressed, NavigationKind::Push);
+                self.navigate_target(pressed, NavigationKind::Push);
             }
         } else {
             self.click_page_at_cursor();

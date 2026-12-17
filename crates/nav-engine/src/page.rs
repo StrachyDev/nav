@@ -22,7 +22,7 @@ use nav_text::TextEngine;
 
 use crate::forms;
 use crate::subresources::{SubresourceRequest, fetch_subresources};
-use crate::{Source, SourceError};
+use crate::{FormSubmission, Source, SourceError};
 
 /// A page that has been read, parsed and styled, with its compiled stylesheet
 /// program and images loaded.
@@ -250,14 +250,42 @@ impl Page {
         }
     }
 
-    /// Returns the GET form submission target triggered by `control`.
+    /// Returns the GET form submission triggered by `control`.
     ///
     /// The control's own name and value are included when it is a submit
     /// button; other successful controls are serialized in tree order.
     pub fn form_for_control(&self, control: NodeId) -> Option<Url> {
+        let submission = self.form_submission_for_control(control)?;
+        (submission.method == nav_net::Method::Get).then_some(submission.url)
+    }
+
+    /// Returns the form submission of the submit control under `(x, y)`, in
+    /// document coordinates, for both GET and POST forms.
+    ///
+    /// Like [`Self::form_at`], this walks up from the topmost box so clicking
+    /// a label inside a button still submits.
+    pub fn form_submission_at(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+    ) -> Option<FormSubmission> {
+        let mut current = layout.hit_test(x, y, scroll_x)?;
+        loop {
+            if forms::is_submit_control(self.document(), current) {
+                return self.form_submission_for_control(current);
+            }
+            current = self.document().node(current)?.parent()?;
+        }
+    }
+
+    /// Returns the form submission triggered by `control`, for both GET and
+    /// POST forms.
+    pub fn form_submission_for_control(&self, control: NodeId) -> Option<FormSubmission> {
         let form = forms::owner(self.document(), control)?;
         let submitter = forms::is_submit_control(self.document(), control).then_some(control);
-        forms::submission_url(self.document(), self.base_url(), form, submitter)
+        forms::submission(self.document(), self.base_url(), form, submitter)
     }
 
     /// Whether `node` is a text-like form control whose value can be edited.

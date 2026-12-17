@@ -2,14 +2,28 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Serialization of `application/x-www-form-urlencoded` GET submissions.
+//! Serialization of HTML form submissions.
 //!
-//! A form submission is a normal navigation whose URL carries the form's
-//! successful controls as a query. Everything here reads the DOM directly so
-//! the engine does not need a scripting realm for the common case.
+//! A GET submission is a normal navigation whose URL carries the form's
+//! successful controls as a query; a POST submission carries them in a
+//! request body. Everything here reads the DOM directly so the engine does
+//! not need a scripting realm for the common case.
 
 use nav_dom::{Document, Element, NodeData, NodeId};
-use nav_net::Url;
+use nav_net::{Method, Url};
+
+/// A form submission ready for a browser to perform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormSubmission {
+    /// The final navigation target, with the query for GET submissions.
+    pub url: Url,
+    /// GET or POST.
+    pub method: Method,
+    /// The body's media type, when there is a body.
+    pub content_type: Option<String>,
+    /// Encoded successful controls, empty for GET.
+    pub body: Vec<u8>,
+}
 
 /// Returns the form containing `node`, if any.
 pub(super) fn owner(document: &Document, node: NodeId) -> Option<NodeId> {
@@ -64,41 +78,137 @@ pub(super) fn control_value(document: &Document, node: NodeId) -> String {
     text
 }
 
-/// Builds the GET navigation for `form`, including `submitter` when it is a
-/// successful submit control of that form.
-pub(super) fn submission_url(
+/// Builds the submission for `form`, including `submitter` when it is one of
+/// the form's successful submit controls.
+pub(super) fn submission(
     document: &Document,
     base_url: &Url,
     form: NodeId,
     submitter: Option<NodeId>,
-) -> Option<Url> {
+) -> Option<FormSubmission> {
     let form_element = element(document, form)?;
     if !form_element.name().eq_ignore_ascii_case("form") {
         return None;
     }
-    let method = form_element
-        .attribute("method")
-        .unwrap_or("get")
+
+    // A submit control may override the form's method, encoding and action.
+    let overrides = submitter
+        .filter(|node| owner(document, *node) == Some(form))
+        .and_then(|node| element(document, node));
+    let method = match form_attribute(overrides, form_element, "formmethod", "method")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "post" => Method::Post,
+        _ => Method::Get,
+    };
+    let enctype = form_attribute(overrides, form_element, "formenctype", "enctype")
+        .split(';')
+        .next()
+        .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if method != "get" {
-        return None;
-    }
 
-    let action = form_element.attribute("action").unwrap_or("").trim();
-    let mut url = base_url.join(action).ok()?;
+    let mut url = base_url
+        .join(form_attribute(
+            overrides,
+            form_element,
+            "formaction",
+            "action",
+        ))
+        .ok()?;
     let mut pairs: Vec<(String, String)> = Vec::new();
     collect_controls(document, form, submitter, &mut pairs);
-    if pairs.is_empty() {
-        url.set_query(None);
-    } else {
-        url.query_pairs_mut().clear().extend_pairs(
-            pairs
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-        );
+
+    let (body, content_type) = match method {
+        Method::Get => {
+            if pairs.is_empty() {
+                url.set_query(None);
+            } else {
+                url.query_pairs_mut().clear().extend_pairs(
+                    pairs
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str())),
+                );
+            }
+            (Vec::new(), None)
+        }
+        Method::Post => match enctype.as_str() {
+            "text/plain" => (plain_body(&pairs), Some("text/plain".to_owned())),
+            "multipart/form-data" => (
+                multipart_body(&pairs),
+                Some(format!(
+                    "multipart/form-data; boundary={MULTIPART_BOUNDARY}"
+                )),
+            ),
+            _ => (
+                urlencoded_body(&pairs).into_bytes(),
+                Some("application/x-www-form-urlencoded".to_owned()),
+            ),
+        },
+    };
+
+    Some(FormSubmission {
+        url,
+        method,
+        content_type,
+        body,
+    })
+}
+
+/// Reads a form attribute, preferring the submit control's override.
+fn form_attribute<'a>(
+    overrides: Option<&'a Element>,
+    form: &'a Element,
+    override_name: &str,
+    name: &str,
+) -> &'a str {
+    overrides
+        .and_then(|control| control.attribute(override_name))
+        .or_else(|| form.attribute(name))
+        .unwrap_or("")
+        .trim()
+}
+
+const MULTIPART_BOUNDARY: &str = "----NavFormBoundary7MA4YWxk";
+
+fn urlencoded_body(pairs: &[(String, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    serializer.extend_pairs(
+        pairs
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
+    serializer.finish()
+}
+
+/// `text/plain` keeps names and values verbatim, separated by CRLF.
+fn plain_body(pairs: &[(String, String)]) -> Vec<u8> {
+    let mut body = String::new();
+    for (name, value) in pairs {
+        body.push_str(name);
+        body.push('=');
+        body.push_str(value);
+        body.push_str("\r\n");
     }
-    Some(url)
+    body.into_bytes()
+}
+
+fn multipart_body(pairs: &[(String, String)]) -> Vec<u8> {
+    let mut body = String::new();
+    for (name, value) in pairs {
+        body.push_str("--");
+        body.push_str(MULTIPART_BOUNDARY);
+        body.push_str("\r\nContent-Disposition: form-data; name=\"");
+        body.push_str(&name.replace('\\', "\\\\").replace('"', "\\\""));
+        body.push_str("\"\r\n\r\n");
+        body.push_str(value);
+        body.push_str("\r\n");
+    }
+    body.push_str("--");
+    body.push_str(MULTIPART_BOUNDARY);
+    body.push_str("--\r\n");
+    body.into_bytes()
 }
 
 fn element(document: &Document, node: NodeId) -> Option<&Element> {

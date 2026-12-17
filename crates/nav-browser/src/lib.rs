@@ -34,7 +34,9 @@ use std::fmt;
 use std::path::Path;
 
 use nav_dom::NodeId;
-use nav_engine::{DEFAULT_VIEWPORT_WIDTH, LoadError, Page, PageLoader, Source, SourceError};
+use nav_engine::{
+    DEFAULT_VIEWPORT_WIDTH, LoadError, Page, PageLoader, Request, Source, SourceError,
+};
 use nav_html::{ParseOptions, ParsedDocument, QuirksMode, parse_with_options};
 use nav_js::Limits;
 use nav_net::Url;
@@ -276,7 +278,15 @@ impl Browser {
 
     /// Fetches `url`, parses it, runs its scripts, and builds the page.
     pub fn load(&self, url: &Url) -> Result<ScriptedPage, BrowserError> {
-        let source = self.loader.fetch_source(url)?;
+        self.load_request(&Request::get(url.clone()))
+    }
+
+    /// Fetches `request`, parses it, runs its scripts, and builds the page.
+    ///
+    /// A submitted form reaches the browser this way so a POST body and its
+    /// content type are sent with the document request.
+    pub fn load_request(&self, request: &Request) -> Result<ScriptedPage, BrowserError> {
+        let source = self.loader.fetch_source_request(request)?;
         self.load_source(source)
     }
 

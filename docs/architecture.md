@@ -164,10 +164,14 @@ Responsabilité actuelle :
   arbre de disposition et rasteriser à la demande, éventuellement zoomé ;
   refuser les ressources `file:` d'un document qui n'est pas lui-même `file:` ;
   répondre aux questions de l'interface : titre, lien sous un point
-  (`link_at`, via `LayoutTree::hit_test`), cible d'un formulaire `GET`
-   (`form_at`/`form_for_control`, sérialisation des contrôles réussis avec
-   `query_pairs_mut`), position d'un `#fragment` ; le viewer conserve la valeur
-   des champs texte dans le DOM via `set_control_value`.
+  (`link_at`, via `LayoutTree::hit_test`), soumission de formulaire `GET` ou
+   `POST` (`form_submission_at`/`form_submission_for_control`, sérialisation des
+   contrôles réussis dans l'URL ou dans un corps `FormSubmission`, avec
+   `formmethod`/`formenctype`/`formaction` sur le bouton), position d'un
+   `#fragment` ; le viewer conserve la valeur des champs texte dans le DOM via
+   `set_control_value`. `nav-net::Fetcher::fetch_request` envoie la méthode,
+   les en-têtes et le corps ; `PageLoader` et `Browser` ont leurs variantes
+   `*_request`, et l'historique du viewer rejoue les `POST`.
 
 Responsabilités futures :
 
@@ -1209,7 +1213,7 @@ celles des dépendances actuelles et futures sont documentées dans
    avant d'attaquer l'incrémental.
 4. Étudier `wgpu` dans un spike isolé.
 5. Interaction et réseau : faits (navigation, liens, historique, formulaires
-   `GET`). Suivants naturels : dessin des contrôles, `POST`, cookies, onglets,
+   `GET` et `POST`). Suivants naturels : dessin des contrôles, cookies, onglets,
    cache HTTP, puis invalidation fine pour éviter de recalculer toute la page.
 
 ## Non-objectifs actuels
@@ -1218,7 +1222,7 @@ celles des dépendances actuelles et futures sont documentées dans
   sans modules, `document.write`, `defer`/`async`, ni invalidation fine ;
 - moteur CSS complet ;
 - rendu GPU ;
-- dessin des contrôles et `POST`, cookies, cache HTTP et HTTP/2 ;
+- dessin des contrôles, envoi de fichiers, cookies, cache HTTP et HTTP/2 ;
 - abstractions de plateforme ;
 - optimisation prématurée de la mémoire ou du CPU ;
 - compatibilité avec l'ensemble du Web.

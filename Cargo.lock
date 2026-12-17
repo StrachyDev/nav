@@ -1441,6 +1441,7 @@ dependencies = [
  "nav-net",
  "nav-paint",
  "nav-text",
+ "url",
 ]
 
 [[package]]

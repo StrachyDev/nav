@@ -16,6 +16,7 @@ nav-net = { path = "../nav-net" }
 nav-paint = { path = "../nav-paint" }
 nav-text = { path = "../nav-text" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
+url = "2.5.9"
 
 [dev-dependencies]
 divan = "0.1.21"

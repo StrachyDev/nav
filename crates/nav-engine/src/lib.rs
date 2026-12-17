@@ -17,6 +17,7 @@ mod page;
 mod source;
 mod subresources;
 
+pub use forms::FormSubmission;
 pub use loader::{LoadError, PageLoader};
 pub use nav_css::{
     BorderRadius, BorderStyle, Color, ComputedStyle, DEFAULT_VIEWPORT_WIDTH, Dimension, Display,
@@ -27,7 +28,9 @@ pub use nav_css::{Clear, FloatSide};
 pub use nav_dom::{Document, NodeData, NodeId};
 pub use nav_html::{ParseOptions, ParsedDocument, QuirksMode};
 pub use nav_layout::{BoxId, ImageData, LayoutBox, LayoutTree, Rect, ScrollableArea};
-pub use nav_net::{AddressError, FetchError, Fetcher, Url, file_url, parse_address, search_url};
+pub use nav_net::{
+    AddressError, FetchError, Fetcher, Method, Request, Url, file_url, parse_address, search_url,
+};
 pub use nav_paint::{
     Canvas, DisplayItem, DisplayList, Scrollbar, build_display_list, horizontal_scrollbar,
     render_to_canvas, vertical_scrollbar,

@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nav_engine::{Color, Display, Document, NodeData, NodeId, Page, QuirksMode, SourceError};
+use nav_engine::{
+    Color, Display, Document, Method, NodeData, NodeId, Page, QuirksMode, SourceError,
+};
 
 fn test_dir(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -539,6 +541,109 @@ fn typed_field_value_is_used_by_form_submission() {
 }
 
 #[test]
+fn serializes_post_forms_into_a_body() {
+    let directory = test_dir("page-post-form");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"submit.html?fixed=1\" method=\"POST\">\
+         <input name=\"q\" value=\"rust &amp; web\">\
+         <input type=\"hidden\" name=\"page\" value=\"1\">\
+         <input type=\"checkbox\" name=\"safe\" checked>\
+         <input type=\"checkbox\" name=\"off\">\
+         <input name=\"disabled\" value=\"no\" disabled>\
+         <textarea name=\"note\">hello world</textarea>\
+         <button type=\"submit\" name=\"go\" value=\"yes\">Go</button>\
+         </form></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let submit = find_control(page.document(), "go").expect("submit button");
+    let submission = page
+        .form_submission_for_control(submit)
+        .expect("POST submission");
+    assert_eq!(submission.method, Method::Post);
+    assert_eq!(
+        submission.url.path(),
+        path.with_file_name("submit.html").to_str().expect("path")
+    );
+    assert_eq!(submission.url.query(), Some("fixed=1"));
+    assert_eq!(
+        submission.content_type.as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(
+        String::from_utf8(submission.body).expect("utf-8 body"),
+        "q=rust+%26+web&page=1&safe=on&note=hello+world&go=yes"
+    );
+    // The URL-only API stays GET-only.
+    assert_eq!(page.form_for_control(submit), None);
+}
+
+#[test]
+fn submit_control_overrides_the_form() {
+    let directory = test_dir("page-post-form-override");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"get.html\"><input name=\"q\" value=\"a b\">\
+         <button formmethod=\"post\" formenctype=\"text/plain\" \
+         formaction=\"plain.html\" name=\"go\" value=\"yes\">Go</button></form>\
+         </body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let submit = find_control(page.document(), "go").expect("submit button");
+    let submission = page
+        .form_submission_for_control(submit)
+        .expect("overridden submission");
+    assert_eq!(submission.method, Method::Post);
+    assert_eq!(submission.url.path().rsplit('/').next(), Some("plain.html"));
+    assert_eq!(submission.content_type.as_deref(), Some("text/plain"));
+    assert_eq!(
+        String::from_utf8(submission.body).expect("utf-8 body"),
+        "q=a b\r\ngo=yes\r\n"
+    );
+}
+
+#[test]
+fn serializes_multipart_post_forms() {
+    let directory = test_dir("page-post-form-multipart");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"upload.html\" method=\"post\" enctype=\"multipart/form-data\">\
+         <input name=\"q\" value=\"a&amp;b\"></form></body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let field = find_control(page.document(), "q").expect("query field");
+    let submission = page
+        .form_submission_for_control(field)
+        .expect("multipart submission");
+    assert_eq!(submission.method, Method::Post);
+    assert!(
+        submission
+            .content_type
+            .as_deref()
+            .is_some_and(|value| value.starts_with("multipart/form-data; boundary="))
+    );
+    let body = String::from_utf8(submission.body).expect("utf-8 body");
+    assert!(body.contains("--"), "{body}");
+    assert!(
+        body.contains("Content-Disposition: form-data; name=\"q\""),
+        "{body}"
+    );
+    assert!(body.contains("a&b\r\n"), "{body}");
+}
+
+#[test]
 fn ignores_unsupported_forms_and_disabled_controls() {
     let directory = test_dir("page-get-form-limits");
     let path = directory.join("form.html");
@@ -626,4 +731,46 @@ fn finds_get_submit_controls_by_hit_testing() {
         ),
         None
     );
+}
+
+#[test]
+fn finds_post_submit_controls_by_hit_testing() {
+    let directory = test_dir("page-post-form-hit-test");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body style=\"margin:0\">\
+         <form action=\"post.html\" method=\"post\"><button \
+         style=\"display:block;width:100px;height:20px\">Go</button></form>\
+         </body></html>",
+    )
+    .expect("write fixture");
+
+    let page = Page::load(&path).expect("load page");
+    let layout = page.layout(300.0);
+    let button = layout
+        .boxes()
+        .iter()
+        .find(|candidate| {
+            candidate.node().is_some_and(|node| {
+                page.document()
+                    .node(node)
+                    .map(|node| node.data())
+                    .is_some_and(|data| {
+                        matches!(data, NodeData::Element(element) if element.name().eq_ignore_ascii_case("button"))
+                    })
+            }) && candidate.content().width > 0.0
+        })
+        .expect("button box");
+    let rect = button.content();
+    let submission = page
+        .form_submission_at(
+            &layout,
+            rect.x + rect.width / 2.0,
+            rect.y + rect.height / 2.0,
+            &HashMap::new(),
+        )
+        .expect("submission at the button");
+    assert_eq!(submission.method, Method::Post);
+    assert_eq!(submission.url.path().rsplit('/').next(), Some("post.html"));
 }

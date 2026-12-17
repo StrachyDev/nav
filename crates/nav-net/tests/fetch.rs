@@ -3,12 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-use nav_net::{FetchError, Fetcher, Url, file_url};
+use nav_net::{FetchError, Fetcher, Request, Url, file_url};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nav-net-{name}-{}", std::process::id()));
@@ -48,6 +49,66 @@ fn serve(routes: Vec<(&'static str, String)>, requests: usize) -> Url {
         }
     });
     Url::parse(&format!("http://{address}/")).expect("server URL")
+}
+
+/// One request received by [`serve_capture`].
+#[derive(Debug, PartialEq, Eq)]
+struct Captured {
+    method: String,
+    path: String,
+    content_type: Option<String>,
+    body: String,
+}
+
+/// Serves a canned response while recording what the client sent.
+fn serve_capture(requests: usize) -> (Url, Arc<Mutex<Vec<Captured>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    thread::spawn(move || {
+        for stream in listener.incoming().take(requests) {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            let mut words = request_line.split_whitespace();
+            let method = words.next().unwrap_or("").to_owned();
+            let path = words.next().unwrap_or("/").to_owned();
+            let mut content_length = 0usize;
+            let mut content_type = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim_end().is_empty() {
+                    break;
+                }
+                let Some((name, value)) = line.trim_end().split_once(':') else {
+                    continue;
+                };
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "content-length" => content_length = value.trim().parse().unwrap_or(0),
+                    "content-type" => content_type = Some(value.trim().to_owned()),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut body);
+            sink.lock().expect("capture lock").push(Captured {
+                method,
+                path,
+                content_type,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+            let response = ok("text/html", "<p>ok</p>");
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (
+        Url::parse(&format!("http://{address}/")).expect("server URL"),
+        captured,
+    )
 }
 
 fn ok(content_type: &str, body: &str) -> String {
@@ -170,6 +231,33 @@ fn http_errors_still_return_their_body() {
     assert_eq!(resource.status(), 404);
     assert!(!resource.is_success());
     assert_eq!(resource.body(), b"not found");
+}
+
+#[test]
+fn posts_a_body_with_its_content_type() {
+    let (url, captured) = serve_capture(1);
+    let request = Request::post(url, "application/x-www-form-urlencoded", "name=Nav&lang=fr");
+    let resource = Fetcher::new().fetch_request(&request).expect("POST");
+    assert_eq!(resource.body(), b"<p>ok</p>");
+
+    let log = captured.lock().expect("capture lock");
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].method, "POST");
+    assert_eq!(log[0].path, "/");
+    assert_eq!(
+        log[0].content_type.as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(log[0].body, "name=Nav&lang=fr");
+}
+
+#[test]
+fn offline_fetchers_refuse_post_requests() {
+    let url = Url::parse("https://example.com/submit").expect("URL");
+    let error = Fetcher::offline()
+        .fetch_request(&Request::post(url, "text/plain", "hello"))
+        .expect_err("offline");
+    assert!(matches!(error, FetchError::Offline(_)));
 }
 
 #[test]

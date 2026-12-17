@@ -4,12 +4,15 @@
 
 //! Session history: the back/forward list of one window.
 
-use nav_engine::Url;
+use nav_engine::{FormSubmission, Url};
 
 /// One visited document state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub url: Url,
+    /// The form submission that produced this entry, replayed on reload or
+    /// back/forward. `None` for an ordinary URL navigation.
+    pub submission: Option<FormSubmission>,
     /// Vertical scroll position to restore when coming back.
     pub scroll_y: f32,
 }
@@ -36,18 +39,54 @@ impl History {
 
     /// Adds `url` after the current entry, dropping the forward entries.
     pub fn push(&mut self, url: Url) {
+        self.push_entry(Entry {
+            url,
+            submission: None,
+            scroll_y: 0.0,
+        });
+    }
+
+    /// Adds a submitted form after the current entry, keeping its body so a
+    /// reload or a back/forward can replay it.
+    pub fn push_submission(&mut self, submission: FormSubmission) {
+        let url = submission.url.clone();
+        self.push_entry(Entry {
+            url,
+            submission: Some(submission),
+            scroll_y: 0.0,
+        });
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
         if !self.entries.is_empty() {
             self.entries.truncate(self.index + 1);
         }
-        self.entries.push(Entry { url, scroll_y: 0.0 });
+        self.entries.push(entry);
         self.index = self.entries.len() - 1;
     }
 
     /// Replaces the URL of the current entry, for redirects and reloads.
     pub fn replace_url(&mut self, url: Url) {
+        self.replace_entry(url, None);
+    }
+
+    /// Replaces the current entry with a form submission, for redirects.
+    pub fn replace_submission(&mut self, submission: FormSubmission) {
+        let url = submission.url.clone();
+        self.replace_entry(url, Some(submission));
+    }
+
+    fn replace_entry(&mut self, url: Url, submission: Option<FormSubmission>) {
         match self.entries.get_mut(self.index) {
-            Some(entry) => entry.url = url,
-            None => self.push(url),
+            Some(entry) => {
+                entry.url = url;
+                entry.submission = submission;
+            }
+            None => self.push_entry(Entry {
+                url,
+                submission,
+                scroll_y: 0.0,
+            }),
         }
     }
 
@@ -133,6 +172,30 @@ mod tests {
         assert_eq!(history.current().expect("b").scroll_y, 0.0);
         history.go_to(0);
         assert_eq!(history.current().expect("a").scroll_y, 240.0);
+    }
+
+    #[test]
+    fn replays_a_submission_on_back_and_forward() {
+        let mut history = History::default();
+        history.push(url("a"));
+        let submission = FormSubmission {
+            url: url("result"),
+            method: nav_engine::Method::Post,
+            content_type: Some("application/x-www-form-urlencoded".to_owned()),
+            body: b"name=Nav".to_vec(),
+        };
+        history.push_submission(submission.clone());
+
+        let entry = history.current().expect("submitted entry");
+        assert_eq!(entry.submission.as_ref(), Some(&submission));
+        let back = history.offset(-1).expect("back");
+        history.go_to(back);
+        assert_eq!(history.current().expect("back entry").submission, None);
+        history.go_to(1);
+        assert_eq!(
+            history.current().expect("forward entry").submission,
+            Some(submission)
+        );
     }
 
     #[test]
