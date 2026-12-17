@@ -5223,3 +5223,48 @@ fn min_content_width_wraps_to_longest_word() {
         div_box.content()
     );
 }
+#[test]
+fn flex_basis_max_content_uses_intrinsic_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;margin:0;width:400px")],
+    );
+    let item = element(
+        &mut document,
+        flex,
+        "div",
+        &[(
+            "style",
+            "flex:0 0 max-content;margin:0;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, item, "hello world");
+    let other = element(
+        &mut document,
+        flex,
+        "div",
+        &[("style", "flex:1 0 0px;margin:0")],
+    );
+    let _ = other;
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let item_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(item))
+        .unwrap();
+    assert!(
+        item_box.border_box().width < 150.0,
+        "max-content basis should shrink: {:?}",
+        item_box.border_box()
+    );
+    assert!(item_box.border_box().width > 40.0);
+}

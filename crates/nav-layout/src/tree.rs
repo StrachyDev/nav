@@ -3196,7 +3196,7 @@ impl LayoutTree {
                 let style = &self.boxes[child.index()].style;
                 (
                     style.align_self.resolve(style.align_items),
-                    self.initial_flex_basis(style, content, is_row),
+                    self.initial_flex_basis(child, style, content, is_row),
                 )
             };
             let stretch = !is_row && align == AlignItems::Stretch;
@@ -3561,6 +3561,7 @@ impl LayoutTree {
     /// their percentage basis falls back to the item's content size.
     fn initial_flex_basis(
         &self,
+        box_id: BoxId,
         style: &ComputedStyle,
         container: Rect,
         is_row: bool,
@@ -3591,7 +3592,17 @@ impl LayoutTree {
                 }
                 style.flex_basis.resolve(container.width)?.max(0.0)
             }
-            Dimension::MinContent | Dimension::MaxContent | Dimension::Auto => return None,
+            Dimension::MinContent | Dimension::MaxContent => {
+                if !is_row {
+                    return None;
+                }
+                let children = &self.boxes[box_id.index()].children;
+                match style.flex_basis {
+                    Dimension::MinContent => self.min_content_width(children),
+                    _ => self.max_content_width(children),
+                }
+            }
+            Dimension::Auto => return None,
         };
         let content = if style.box_sizing == BoxSizing::BorderBox {
             (basis - extra).max(0.0)
