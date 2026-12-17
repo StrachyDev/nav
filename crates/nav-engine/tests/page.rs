@@ -774,3 +774,87 @@ fn finds_post_submit_controls_by_hit_testing() {
     assert_eq!(submission.method, Method::Post);
     assert_eq!(submission.url.path().rsplit('/').next(), Some("post.html"));
 }
+
+#[test]
+fn toggles_checkbox_and_radio_controls() {
+    let directory = test_dir("page-toggle-checkable");
+    let path = directory.join("form.html");
+    fs::write(
+        &path,
+        "<!doctype html><html><body>\
+         <form action=\"/go\">\
+         <input type=\"checkbox\" name=\"c\" id=\"c\">\
+         <input type=\"radio\" name=\"r\" value=\"a\" id=\"a\" checked>\
+         <input type=\"radio\" name=\"r\" value=\"b\" id=\"b\">\
+         <button>Go</button></form></body></html>",
+    )
+    .expect("write fixture");
+
+    let mut page = Page::load(&path).expect("load page");
+    let checkbox = find_by_id(page.document(), "c").expect("checkbox");
+    let radio_b = find_by_id(page.document(), "b").expect("radio b");
+
+    assert!(page.is_checkable_control(checkbox));
+    assert!(page.toggle_checkable(checkbox));
+    assert!(
+        page.form_for_control(find_button(page.document()))
+            .unwrap()
+            .query()
+            .unwrap()
+            .contains("c=on")
+    );
+    assert!(page.toggle_checkable(checkbox));
+    assert!(
+        !page
+            .form_for_control(find_button(page.document()))
+            .unwrap()
+            .query()
+            .unwrap_or("")
+            .contains("c=")
+    );
+
+    assert!(page.toggle_checkable(radio_b));
+    let q = page
+        .form_for_control(find_button(page.document()))
+        .unwrap()
+        .query()
+        .unwrap()
+        .to_owned();
+    assert!(q.contains("r=b"));
+    assert!(!q.contains("r=a"));
+    // clicking selected radio keeps it selected
+    assert!(page.toggle_checkable(radio_b));
+    let q2 = page
+        .form_for_control(find_button(page.document()))
+        .unwrap()
+        .query()
+        .unwrap()
+        .to_owned();
+    assert!(q2.contains("r=b"));
+}
+
+fn find_by_id(document: &Document, id: &str) -> Option<NodeId> {
+    let mut stack = vec![document.root()];
+    while let Some(node) = stack.pop() {
+        if let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data())
+            && element.attribute("id") == Some(id)
+        {
+            return Some(node);
+        }
+        stack.extend(document.children(node));
+    }
+    None
+}
+
+fn find_button(document: &Document) -> NodeId {
+    let mut stack = vec![document.root()];
+    while let Some(node) = stack.pop() {
+        if let Some(NodeData::Element(element)) = document.node(node).map(|n| n.data())
+            && element.name().eq_ignore_ascii_case("button")
+        {
+            return node;
+        }
+        stack.extend(document.children(node));
+    }
+    panic!("button");
+}

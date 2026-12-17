@@ -55,6 +55,115 @@ pub(super) fn is_text_control(document: &Document, node: NodeId) -> bool {
     )
 }
 
+/// Whether `node` is a checkbox or radio button.
+pub(super) fn is_checkable_control(document: &Document, node: NodeId) -> bool {
+    let Some(element) = element(document, node) else {
+        return false;
+    };
+    element.name().eq_ignore_ascii_case("input")
+        && matches!(input_type(element).as_str(), "checkbox" | "radio")
+}
+
+/// Toggles a checkbox or radio button in place. Radio buttons clear other
+/// buttons with the same name in the same form (or document when ownerless).
+pub(super) fn toggle_checkable(document: &mut Document, node: NodeId) -> bool {
+    let Some(element) = element_ref(document, node) else {
+        return false;
+    };
+    if !element.name().eq_ignore_ascii_case("input") || element.attribute("disabled").is_some() {
+        return false;
+    }
+    if is_disabled_by_fieldset(document, node) {
+        return false;
+    }
+    let kind = input_type(element);
+    match kind.as_str() {
+        "checkbox" => {
+            let checked = element.attribute("checked").is_some();
+            if checked {
+                let _ = document.remove_attribute(node, "checked");
+            } else {
+                let _ = document.set_attribute(node, "checked", "");
+            }
+            true
+        }
+        "radio" => {
+            if element.attribute("checked").is_some() {
+                return true;
+            }
+            let name = element.attribute("name").unwrap_or("").to_owned();
+            let owner = owner(document, node);
+            let group: Vec<NodeId> = radio_group(document, document.root(), owner, &name);
+            for other in group {
+                let _ = document.remove_attribute(other, "checked");
+            }
+            let _ = document.set_attribute(node, "checked", "");
+            true
+        }
+        _ => false,
+    }
+}
+
+fn is_disabled_by_fieldset(document: &Document, node: NodeId) -> bool {
+    let mut current = document.node(node).and_then(|node| node.parent());
+    while let Some(id) = current {
+        if let Some(element) = element_ref(document, id) {
+            if element.name().eq_ignore_ascii_case("fieldset")
+                && element.attribute("disabled").is_some()
+            {
+                return true;
+            }
+            if element.name().eq_ignore_ascii_case("form") {
+                break;
+            }
+        }
+        current = document.node(id).and_then(|node| node.parent());
+    }
+    false
+}
+
+fn radio_group(
+    document: &Document,
+    parent: NodeId,
+    owner_form: Option<NodeId>,
+    name: &str,
+) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    collect_radio_group(document, parent, owner_form, name, &mut out);
+    out
+}
+
+fn collect_radio_group(
+    document: &Document,
+    parent: NodeId,
+    owner_form: Option<NodeId>,
+    name: &str,
+    out: &mut Vec<NodeId>,
+) {
+    for child in document.children(parent) {
+        let Some(element) = element_ref(document, child) else {
+            continue;
+        };
+        if element.name().eq_ignore_ascii_case("input")
+            && input_type(element) == "radio"
+            && element.attribute("disabled").is_none()
+            && !is_disabled_by_fieldset(document, child)
+            && element.attribute("name").unwrap_or("") == name
+            && owner(document, child) == owner_form
+        {
+            out.push(child);
+        }
+        collect_radio_group(document, child, owner_form, name, out);
+    }
+}
+
+fn element_ref(document: &Document, node: NodeId) -> Option<&Element> {
+    match document.node(node).map(|node| node.data()) {
+        Some(NodeData::Element(element)) => Some(element),
+        _ => None,
+    }
+}
+
 /// Whether `node` submits its form when clicked.
 pub(super) fn is_submit_control(document: &Document, node: NodeId) -> bool {
     let Some(element) = element(document, node) else {

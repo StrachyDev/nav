@@ -391,6 +391,7 @@ fn paint_box(
             opacity,
         );
         paint_image(layout_box, list, content_clip, context.x_offset, opacity);
+        paint_form_control(layout_box, list, context.clip, context.x_offset, opacity);
     }
 
     let child_offset = context.x_offset
@@ -963,6 +964,74 @@ fn object_fit_rects(
             height: src_h,
         },
     ))
+}
+
+fn paint_form_control(
+    layout_box: &LayoutBox,
+    list: &mut DisplayList,
+    clip: Option<Rect>,
+    x_offset: f32,
+    opacity: f32,
+) {
+    let Some(control) = layout_box.form_control() else {
+        return;
+    };
+    let rect = translate_x(layout_box.border_box(), x_offset);
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let color = apply_opacity(layout_box.color(), opacity);
+    match control {
+        nav_layout::FormControl::Checkbox { checked } => {
+            if !checked {
+                return;
+            }
+            // A filled inner box is unambiguous at small sizes.
+            let inset = (rect.width.min(rect.height) * 0.22).max(2.0);
+            let mark = Rect {
+                x: rect.x + inset,
+                y: rect.y + inset,
+                width: (rect.width - inset * 2.0).max(0.0),
+                height: (rect.height - inset * 2.0).max(0.0),
+            };
+            if mark.width > 0.0 && mark.height > 0.0 {
+                list.push(DisplayItem::FillRect {
+                    rect: mark,
+                    color,
+                    radius: nav_css::BorderRadius::default(),
+                    clip,
+                });
+            }
+        }
+        nav_layout::FormControl::Radio { checked } => {
+            if !checked {
+                return;
+            }
+            let inset = (rect.width.min(rect.height) * 0.28).max(2.0);
+            let dot = Rect {
+                x: rect.x + inset,
+                y: rect.y + inset,
+                width: (rect.width - inset * 2.0).max(0.0),
+                height: (rect.height - inset * 2.0).max(0.0),
+            };
+            if dot.width <= 0.0 || dot.height <= 0.0 {
+                return;
+            }
+            let r = dot.width.min(dot.height) / 2.0;
+            let radius = nav_css::BorderRadius {
+                top_left: r,
+                top_right: r,
+                bottom_right: r,
+                bottom_left: r,
+            };
+            list.push(DisplayItem::FillRect {
+                rect: dot,
+                color,
+                radius,
+                clip,
+            });
+        }
+    }
 }
 
 fn paint_image(

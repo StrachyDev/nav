@@ -293,6 +293,21 @@ impl Page {
         forms::is_text_control(self.document(), node)
     }
 
+    /// Whether `node` is a checkbox or radio button.
+    pub fn is_checkable_control(&self, node: NodeId) -> bool {
+        forms::is_checkable_control(self.document(), node)
+    }
+
+    /// Toggles a checkbox or radio button. Returns whether the document
+    /// changed.
+    pub fn toggle_checkable(&mut self, node: NodeId) -> bool {
+        let changed = forms::toggle_checkable(self.parsed.document_mut(), node);
+        if changed {
+            self.restyle();
+        }
+        changed
+    }
+
     /// Returns the current value of a form control.
     pub fn control_value(&self, node: NodeId) -> String {
         forms::control_value(self.document(), node)

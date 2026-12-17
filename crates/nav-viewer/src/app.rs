@@ -202,6 +202,7 @@ pub struct ViewerApp {
     scroll_drag: Option<ScrollDrag>,
     hovered_link: Option<Url>,
     pressed_link: Option<Target>,
+    pressed_checkable: Option<NodeId>,
     cursor_icon: CursorIcon,
     status: Option<(String, Instant)>,
 
@@ -268,6 +269,7 @@ impl ViewerApp {
             scroll_drag: None,
             hovered_link: None,
             pressed_link: None,
+            pressed_checkable: None,
             cursor_icon: CursorIcon::Default,
             status: None,
             window: None,
@@ -919,6 +921,19 @@ impl ViewerApp {
         self.page().is_text_control(node).then_some(node)
     }
 
+    /// Returns a checkable control under the pointer, if any.
+    fn checkable_under_cursor(&self) -> Option<NodeId> {
+        let layout = self.layout.as_ref()?;
+        let (x, y) = self.document_point()?;
+        let mut node = layout.hit_test(x, y, &self.scroll_x)?;
+        loop {
+            if self.page().is_checkable_control(node) {
+                return Some(node);
+            }
+            node = self.page().document().node(node)?.parent()?;
+        }
+    }
+
     /// Writes the editor's text back to the focused control and clears focus.
     fn blur_form_field(&mut self) {
         let Some(node) = self.focused_control.take() else {
@@ -927,6 +942,17 @@ impl ViewerApp {
         let value = self.form_field.text().to_owned();
         self.page.page_mut().set_control_value(node, &value);
         self.form_field.blur();
+        self.invalidate_page();
+    }
+
+    /// Writes the current editor text back to the focused control without
+    /// clearing focus, so typed text becomes visible in the page.
+    fn sync_form_field(&mut self) {
+        let Some(node) = self.focused_control else {
+            return;
+        };
+        let value = self.form_field.text().to_owned();
+        self.page.page_mut().set_control_value(node, &value);
         self.invalidate_page();
     }
 
@@ -991,6 +1017,7 @@ impl ViewerApp {
             },
         }
         if self.focused_control.is_some() {
+            self.sync_form_field();
             self.show_status(format!("Saisie : {}", self.form_field.text()));
         }
         self.request_redraw();
@@ -1007,7 +1034,7 @@ impl ViewerApp {
             (
                 None,
                 self.link_under_cursor(),
-                self.control_under_cursor().is_some(),
+                self.control_under_cursor().is_some() || self.checkable_under_cursor().is_some(),
             )
         };
         let icon = match (hover, &link, text_field) {
@@ -1072,6 +1099,13 @@ impl ViewerApp {
         if self.begin_scroll(x, y) {
             return;
         }
+        let checkable = self.checkable_under_cursor();
+        if let Some(node) = checkable {
+            self.blur_form_field();
+            self.pressed_link = None;
+            self.pressed_checkable = Some(node);
+            return;
+        }
         let target = self.link_under_cursor();
         let control = self.control_under_cursor();
         if let Some(node) = control {
@@ -1087,6 +1121,7 @@ impl ViewerApp {
         }
         self.blur_form_field();
         self.pressed_link = target;
+        self.pressed_checkable = None;
     }
 
     fn mouse_released(&mut self) {
@@ -1108,6 +1143,17 @@ impl ViewerApp {
                 }
             }
             self.request_redraw();
+            return;
+        }
+        if let Some(node) = self.pressed_checkable.take() {
+            if self.checkable_under_cursor() == Some(node) {
+                self.click_page_at_cursor();
+                if self.page.page_mut().toggle_checkable(node) {
+                    self.invalidate_page();
+                    self.update_hover();
+                }
+                self.report_scripts(false);
+            }
             return;
         }
         if let Some(pressed) = self.pressed_link.take() {
@@ -1351,6 +1397,41 @@ impl ViewerApp {
         self.scroll_x_version += 1;
     }
 
+    fn paint_focused_control(&self, canvas: &mut Canvas, layout: &LayoutTree) {
+        let Some(node) = self.focused_control else {
+            return;
+        };
+        let Some(layout_box) = layout.boxes().iter().find(|b| b.node() == Some(node)) else {
+            return;
+        };
+        let content = layout_box.content();
+        let font_size = layout_box.font_size() * self.zoom;
+        let line_height = layout_box.line_height() * self.zoom;
+        let face = layout_box.text_face();
+        let style = nav_engine::TextStyle::new(font_size)
+            .with_line_height(line_height)
+            .with_letter_spacing(layout_box.letter_spacing() * self.zoom)
+            .with_face(face);
+        let engine = layout.text_engine();
+        let text = self.form_field.text();
+        let mut caret = self.form_field.caret().min(text.len());
+        while caret > 0 && !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let prefix = &text[..caret];
+        let prefix_width = prefix
+            .chars()
+            .map(|ch| engine.advance(ch, style))
+            .sum::<f32>();
+        let metrics = engine.line_metrics(style);
+        let natural_height = metrics.ascent + metrics.descent;
+        let half_leading = ((line_height - natural_height) / 2.0).max(0.0);
+        let x = (content.x * self.zoom + prefix_width).round() as i32;
+        let y = ((content.y - self.scroll_y) * self.zoom + half_leading).round() as i32;
+        let h = natural_height.max(font_size).round().max(1.0) as i32;
+        canvas.fill_rect(x, y, 1, h, layout_box.color());
+    }
+
     fn render(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
@@ -1416,6 +1497,11 @@ impl ViewerApp {
             render_status(&self.ui_text, &message, size.width / 2, chrome_layout.scale)
         });
 
+        let mut page_canvas = page_canvas.cloned();
+        if let (Some(canvas), Some(layout)) = (page_canvas.as_mut(), self.layout.as_ref()) {
+            self.paint_focused_control(canvas, layout);
+        }
+
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
@@ -1433,7 +1519,7 @@ impl ViewerApp {
                 layout: &chrome_layout,
                 state: &state,
                 chrome: &chrome_canvas,
-                page: page_canvas,
+                page: page_canvas.as_ref(),
                 status: status.as_ref(),
             },
         );

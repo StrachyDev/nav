@@ -27,6 +27,13 @@ impl BoxId {
     }
 }
 
+/// Visual form-control state needed at paint time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormControl {
+    Checkbox { checked: bool },
+    Radio { checked: bool },
+}
+
 /// A laid-out box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutBox {
@@ -47,6 +54,8 @@ pub struct LayoutBox {
     /// Table placement spans from `colspan`/`rowspan` (1 outside tables).
     col_span: u16,
     row_span: u16,
+    /// Native control kind, when this box represents a form control.
+    form_control: Option<FormControl>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +238,11 @@ impl LayoutBox {
     /// The `z-index` value; `None` is `auto`.
     pub fn z_index(&self) -> Option<i32> {
         self.style.z_index
+    }
+
+    /// Returns the form-control kind, if this box is a painted control.
+    pub fn form_control(&self) -> Option<FormControl> {
+        self.form_control
     }
 
     pub fn font_size(&self) -> f32 {
@@ -1475,6 +1489,7 @@ impl LayoutTree {
                 background_image_data,
                 col_span: 1,
                 row_span: 1,
+                form_control: None,
             });
         }
 
@@ -1553,6 +1568,7 @@ impl LayoutTree {
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
         let background_image_data = resolve_background_image(&style, generated_images);
+        let form_control = form_control_for(document, node);
         let (col_span, row_span) = {
             let span_of = |attribute: &str| -> u16 {
                 let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data())
@@ -1580,6 +1596,7 @@ impl LayoutTree {
             background_image_data,
             col_span,
             row_span,
+            form_control,
         })
     }
 
@@ -1618,6 +1635,7 @@ impl LayoutTree {
                     background_image_data,
                     col_span: 1,
                     row_span: 1,
+                    form_control: None,
                 });
                 out.push(id);
             }
@@ -1646,6 +1664,7 @@ impl LayoutTree {
             background_image_data,
             col_span: 1,
             row_span: 1,
+            form_control: None,
         });
         out.push(id);
     }
@@ -1728,6 +1747,7 @@ impl LayoutTree {
             background_image_data: None,
             col_span: 1,
             row_span: 1,
+            form_control: None,
         }))
     }
 
@@ -1790,6 +1810,7 @@ impl LayoutTree {
                         background_image_data: None,
                         col_span: 1,
                         row_span: 1,
+                        form_control: None,
                     });
                     out.push(id);
                 }
@@ -1867,6 +1888,7 @@ impl LayoutTree {
             background_image_data: None,
             col_span: 1,
             row_span: 1,
+            form_control: None,
         })
     }
 
@@ -4104,6 +4126,7 @@ impl LayoutTree {
                             background_image_data: None,
                             col_span: 1,
                             row_span: 1,
+                            form_control: None,
                         })
                     });
                     self.write_text_fragment(
@@ -4829,6 +4852,29 @@ fn tokenize_text(text: &str) -> Vec<String> {
 }
 
 /// Returns whether `node` is an HTML `<br>` element.
+fn form_control_for(document: &Document, node: NodeId) -> Option<FormControl> {
+    let Some(NodeData::Element(element)) = document.node(node).map(|node| node.data()) else {
+        return None;
+    };
+    if !element.name().eq_ignore_ascii_case("input") {
+        return None;
+    }
+    let kind = element
+        .attribute("type")
+        .unwrap_or("text")
+        .trim()
+        .to_ascii_lowercase();
+    match kind.as_str() {
+        "checkbox" => Some(FormControl::Checkbox {
+            checked: element.attribute("checked").is_some(),
+        }),
+        "radio" => Some(FormControl::Radio {
+            checked: element.attribute("checked").is_some(),
+        }),
+        _ => None,
+    }
+}
+
 fn is_line_break(document: &Document, node: NodeId) -> bool {
     matches!(
         document.node(node).map(|node| node.data()),
