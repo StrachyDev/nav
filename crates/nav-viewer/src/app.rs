@@ -917,8 +917,50 @@ impl ViewerApp {
     fn control_under_cursor(&self) -> Option<NodeId> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        let node = layout.hit_test(x, y, &self.scroll_x)?;
-        self.page().is_text_control(node).then_some(node)
+        let mut node = layout.hit_test(x, y, &self.scroll_x)?;
+        loop {
+            if self.page().is_text_control(node) {
+                return Some(node);
+            }
+            node = self.page().document().node(node)?.parent()?;
+        }
+    }
+
+    fn caret_in_control(&self, node: NodeId, x: f32, _y: f32) -> Option<usize> {
+        let layout = self.layout.as_ref()?;
+        // Prefer the synthetic text box; fall back to the control box itself.
+        let layout_box = layout
+            .boxes()
+            .iter()
+            .find(|b| {
+                b.text().is_some()
+                    && b.node()
+                        .and_then(|n| self.page().document().node(n).and_then(|n| n.parent()))
+                        == Some(node)
+            })
+            .or_else(|| layout.boxes().iter().find(|b| b.node() == Some(node)))?;
+        let content = layout_box.content();
+        let font_size = layout_box.font_size();
+        let line_height = layout_box.line_height();
+        let face = layout_box.text_face();
+        let style = nav_engine::TextStyle::new(font_size)
+            .with_line_height(line_height)
+            .with_letter_spacing(layout_box.letter_spacing())
+            .with_face(face);
+        let engine = layout.text_engine();
+        let local_x = (x - content.x).max(0.0);
+        let mut cursor = 0.0f32;
+        let text = self.form_field.text();
+        for (idx, ch) in text.char_indices() {
+            let adv = engine.advance(ch, style);
+            let mid = cursor + adv / 2.0;
+            if local_x < mid {
+                return Some(idx);
+            }
+            cursor += adv;
+            let _ = idx;
+        }
+        Some(text.len())
     }
 
     /// Returns a checkable control under the pointer, if any.
@@ -1109,11 +1151,16 @@ impl ViewerApp {
         let target = self.link_under_cursor();
         let control = self.control_under_cursor();
         if let Some(node) = control {
-            self.blur_form_field();
-            let value = self.page().control_value(node);
-            self.focused_control = Some(node);
-            self.form_field.set_text(value);
-            self.form_field.focus_and_select_all();
+            if self.focused_control != Some(node) {
+                self.blur_form_field();
+                let value = self.page().control_value(node);
+                self.focused_control = Some(node);
+                self.form_field.set_text(value);
+            }
+            let caret = self
+                .caret_in_control(node, x, y)
+                .unwrap_or(self.form_field.text().len());
+            self.form_field.set_caret(caret, self.modifiers.shift_key());
             self.address.blur();
             self.show_status("Champ de formulaire : saisissez votre texte".to_owned());
             self.request_redraw();
