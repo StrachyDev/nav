@@ -8,7 +8,7 @@ use nav_css::{
     FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
     MaxHeight, MinHeight, Overflow, Padding, Position, PseudoElement, ScrollSnapAlign,
     ScrollSnapType, StyleProgram, StyleSheet, StyleTree, TextAlign, TextDecoration, TextTransform,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, stylesheets_from_document,
+    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, OverflowWrap, stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1890,6 +1890,37 @@ fn parses_sticky_position() {
     assert_eq!(style(&tree, sticky).bottom, Dimension::Percent(5.0));
     assert!(!style(&tree, sticky).position.is_out_of_flow());
     assert!(style(&tree, sticky).position.is_positioned());
+}
+
+#[test]
+fn parses_overflow_wrap_and_word_break() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let anywhere = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow-wrap:anywhere")],
+    );
+    let word_wrap = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "word-wrap:break-word")],
+    );
+    let break_all = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "word-break:break-all")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, anywhere).overflow_wrap, OverflowWrap::Anywhere);
+    assert_eq!(style(&tree, word_wrap).overflow_wrap, OverflowWrap::BreakWord);
+    assert_eq!(style(&tree, break_all).overflow_wrap, OverflowWrap::BreakAll);
 }
 
 #[test]

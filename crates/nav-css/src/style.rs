@@ -719,6 +719,20 @@ pub enum WhiteSpace {
     PreLine,
 }
 
+/// How unbreakable words may be split to prevent overflow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    /// Break at word boundaries when possible, but also inside a word when it
+    /// would otherwise overflow its line box.
+    Anywhere,
+    /// Legacy alias for `anywhere` (emergency wrapping).
+    BreakWord,
+    /// Break between any characters (from `word-break: break-all`).
+    BreakAll,
+}
+
 /// Whether `width` refers to the content box or the border box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoxSizing {
@@ -1219,6 +1233,7 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub box_sizing: BoxSizing,
     pub white_space: WhiteSpace,
+    pub overflow_wrap: OverflowWrap,
     pub vertical_align: VerticalAlign,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
@@ -1319,6 +1334,7 @@ impl ComputedStyle {
             text_align: TextAlign::Left,
             box_sizing: BoxSizing::ContentBox,
             white_space: WhiteSpace::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             vertical_align: VerticalAlign::Baseline,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -1415,6 +1431,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             box_sizing: BoxSizing::ContentBox,
             white_space: parent.white_space,
+            overflow_wrap: parent.overflow_wrap,
             vertical_align: VerticalAlign::Baseline,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -1608,6 +1625,7 @@ impl ComputedStyle {
             Declaration::TextAlign(value) => self.text_align = *value,
             Declaration::BoxSizing(value) => self.box_sizing = *value,
             Declaration::WhiteSpace(value) => self.white_space = *value,
+            Declaration::OverflowWrap(value) => self.overflow_wrap = *value,
             Declaration::VerticalAlign(value) => self.vertical_align = *value,
             Declaration::FlexDirection(value) => self.flex_direction = *value,
             Declaration::FlexWrap(value) => self.flex_wrap = *value,
@@ -1799,6 +1817,7 @@ pub(crate) enum Declaration {
     TextAlign(TextAlign),
     BoxSizing(BoxSizing),
     WhiteSpace(WhiteSpace),
+    OverflowWrap(OverflowWrap),
     VerticalAlign(VerticalAlign),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),

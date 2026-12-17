@@ -4229,6 +4229,7 @@ impl LayoutTree {
         let line_h = used_line_height(&text_engine, &style);
         inline.ensure_band_for(line_h);
         let wraps = !matches!(style.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+        let break_all = wraps && matches!(style.overflow_wrap, nav_css::OverflowWrap::BreakAll);
         let preserve_newlines = matches!(
             style.white_space,
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
@@ -4370,12 +4371,15 @@ impl LayoutTree {
 
             // A word joined by non-breaking spaces must never be split, even
             // when it is wider than its container. Let it overflow instead.
+            // `word-break: break-all` also breaks tokens that do not fit the
+            // current line once we've moved to the start of a line.
             let unbreakable = token.chars().any(|ch| ch == '\u{a0}' || ch == '\u{202f}');
             if wraps
                 && !unbreakable
                 && inline.max_width > 0.0
-                && token_width > inline.max_width
                 && inline.x <= inline.start_x
+                && (token_width > inline.max_width
+                    || (break_all && token_width > limit + Self::LINE_BREAK_EPSILON))
             {
                 for ch in token.chars() {
                     let advance = text_engine.advance(ch, text_style);

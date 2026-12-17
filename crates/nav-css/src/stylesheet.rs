@@ -22,6 +22,7 @@ use crate::style::{
     LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
     MinHeight, ObjectFit, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side,
     TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    OverflowWrap,
     apply_math,
 };
 
@@ -1043,6 +1044,14 @@ fn parse_declaration(
         vec![Declaration::BoxSizing(parse_box_sizing(input)?)]
     } else if name.eq_ignore_ascii_case("white-space") {
         vec![Declaration::WhiteSpace(parse_white_space(input)?)]
+    } else if name.eq_ignore_ascii_case("overflow-wrap") || name.eq_ignore_ascii_case("word-wrap") {
+        vec![Declaration::OverflowWrap(parse_overflow_wrap(input)?)]
+    } else if name.eq_ignore_ascii_case("word-break") {
+        if let Some(value) = parse_word_break(input)? {
+            vec![Declaration::OverflowWrap(value)]
+        } else {
+            return Ok(Vec::new());
+        }
     } else if name.eq_ignore_ascii_case("vertical-align") {
         vec![Declaration::VerticalAlign(parse_vertical_align(input)?)]
     } else if name.eq_ignore_ascii_case("flex-direction") {
@@ -2829,6 +2838,26 @@ fn parse_white_space(input: &mut Parser<'_>) -> Result<WhiteSpace, ParseError<()
         "pre" => Ok(WhiteSpace::Pre),
         "pre-wrap" => Ok(WhiteSpace::PreWrap),
         "pre-line" => Ok(WhiteSpace::PreLine),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_overflow_wrap(input: &mut Parser<'_>) -> Result<OverflowWrap, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "normal" => Ok(OverflowWrap::Normal),
+        "anywhere" => Ok(OverflowWrap::Anywhere),
+        "break-word" => Ok(OverflowWrap::BreakWord),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_word_break(input: &mut Parser<'_>) -> Result<Option<OverflowWrap>, ParseError<()>> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    match name.as_str() {
+        "normal" | "keep-all" => Ok(None),
+        "break-all" => Ok(Some(OverflowWrap::BreakAll)),
+        "break-word" => Ok(Some(OverflowWrap::Anywhere)),
         _ => Err(ParseError::unexpected_token()),
     }
 }
