@@ -194,9 +194,19 @@ impl MediaCondition {
 /// flattens its rules into compact arenas and owns the source text.
 ///
 /// [`StyleProgram`]: crate::StyleProgram
+/// A parsed `@font-face` rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFaceRule {
+    pub family: String,
+    pub sources: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: bool,
+}
+
 pub struct StyleSheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<StyleRule>,
+    pub(crate) font_faces: Vec<FontFaceRule>,
     pub(crate) source: Arc<str>,
 }
 
@@ -206,6 +216,7 @@ impl fmt::Debug for StyleSheet {
             .debug_struct("StyleSheet")
             .field("origin", &self.origin)
             .field("rules", &self.rules)
+            .field("font_faces", &self.font_faces)
             .field("source_len", &self.source.len())
             .finish()
     }
@@ -222,20 +233,27 @@ impl StyleSheet {
         Self::parse_owned_with_origin(css, Origin::Author)
     }
 
+    /// Parsed `@font-face` rules.
+    pub fn font_faces(&self) -> &[FontFaceRule] {
+        &self.font_faces
+    }
+
     fn parse_with_origin(css: &str, origin: Origin) -> Self {
-        let rules = parse_rules(css);
+        let (rules, font_faces) = parse_rules(css);
         Self {
             origin,
             rules,
+            font_faces,
             source: Arc::from(css),
         }
     }
 
     fn parse_owned_with_origin(css: String, origin: Origin) -> Self {
-        let rules = parse_rules(&css);
+        let (rules, font_faces) = parse_rules(&css);
         Self {
             origin,
             rules,
+            font_faces,
             source: Arc::from(css),
         }
     }
@@ -246,7 +264,7 @@ impl StyleSheet {
     }
 }
 
-fn parse_rules(css: &str) -> Vec<StyleRule> {
+fn parse_rules(css: &str) -> (Vec<StyleRule>, Vec<FontFaceRule>) {
     let mut parser = Parser::new(css);
     let mut rule_parser = RuleParser::default();
     let mut rules = Vec::new();
@@ -258,7 +276,7 @@ fn parse_rules(css: &str) -> Vec<StyleRule> {
         rules.append(&mut found);
     }
     rules.retain(|rule| !rule.declarations.is_empty());
-    rules
+    (rules, rule_parser.font_faces)
 }
 
 /// Returns the shared user-agent stylesheet.
@@ -404,6 +422,8 @@ fn parse_declaration_block(input: &mut Parser<'_>) -> Vec<ParsedDeclaration> {
 struct RuleParser {
     /// Media conditions inherited from enclosing `@media` blocks.
     media: Vec<MediaCondition>,
+    /// Collected top-level `@font-face` rules.
+    font_faces: Vec<FontFaceRule>,
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +432,8 @@ enum AtRulePrelude {
     Media(MediaCondition),
     /// `@supports` with an evaluated condition.
     Supports(bool),
+    /// `@font-face` declaration block.
+    FontFace,
     /// Other grouping rules are traversed; their contents are kept.
     Passthrough,
 }
@@ -456,6 +478,10 @@ impl<'i> AtRuleParser<'i> for RuleParser {
             let supported = parse_supports_condition(input).unwrap_or(false);
             return Ok(AtRulePrelude::Supports(supported));
         }
+        if name.eq_ignore_ascii_case("font-face") {
+            while input.next().is_ok() {}
+            return Ok(AtRulePrelude::FontFace);
+        }
         // Keep the contents of grouping rules we don't model yet (`@layer`,
         // `@container`, `@starting-style`, ...).
         while input.next().is_ok() {}
@@ -473,8 +499,15 @@ impl<'i> AtRuleParser<'i> for RuleParser {
             while input.next().is_ok() {}
             return Ok(Vec::new());
         }
+        if matches!(prelude, AtRulePrelude::FontFace) {
+            if let Some(face) = parse_font_face_block(input) {
+                self.font_faces.push(face);
+            }
+            return Ok(Vec::new());
+        }
         let mut nested = RuleParser {
             media: self.media.clone(),
+            font_faces: Vec::new(),
         };
         if let AtRulePrelude::Media(condition) = prelude {
             nested.media.push(condition);
@@ -488,6 +521,8 @@ impl<'i> AtRuleParser<'i> for RuleParser {
             };
             rules.append(&mut found);
         }
+        // Keep nested @font-face rules (rare, but harmless).
+        self.font_faces.extend(nested.font_faces);
         Ok(rules)
     }
 
@@ -499,7 +534,9 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         match prelude {
             // `@layer a, b;`, `@import ...;`-like statements: nothing to emit.
             AtRulePrelude::Passthrough => Ok(Vec::new()),
-            AtRulePrelude::Media(_) | AtRulePrelude::Supports(_) => Err(()),
+            AtRulePrelude::Media(_) | AtRulePrelude::Supports(_) | AtRulePrelude::FontFace => {
+                Err(())
+            }
         }
     }
 }
@@ -588,6 +625,216 @@ fn parse_supports_declaration(input: &mut Parser<'_>) -> Result<bool, ParseError
         return Ok(false);
     }
     Ok(true)
+}
+
+fn parse_font_face_block(input: &mut Parser<'_>) -> Option<FontFaceRule> {
+    let mut family: Option<String> = None;
+    let mut sources: Vec<String> = Vec::new();
+    let mut weight: Option<u16> = None;
+    let mut italic = false;
+
+    for item in RuleBodyParser::new(input, &mut FontFaceBodyParser) {
+        let Ok(decl) = item else {
+            continue;
+        };
+        match decl {
+            FontFaceDecl::Family(v) => family = Some(v),
+            FontFaceDecl::Src(mut v) => sources.append(&mut v),
+            FontFaceDecl::Weight(v) => weight = Some(v),
+            FontFaceDecl::StyleItalic(v) => italic = v,
+        }
+    }
+
+    let family = family?;
+    if sources.is_empty() {
+        return None;
+    }
+    Some(FontFaceRule {
+        family,
+        sources,
+        weight,
+        italic,
+    })
+}
+
+enum FontFaceDecl {
+    Family(String),
+    Src(Vec<String>),
+    Weight(u16),
+    StyleItalic(bool),
+}
+
+struct FontFaceBodyParser;
+
+impl<'i> AtRuleParser<'i> for FontFaceBodyParser {
+    type Prelude = ();
+    type AtRule = FontFaceDecl;
+    type Error = ();
+}
+
+impl<'i> QualifiedRuleParser<'i> for FontFaceBodyParser {
+    type Prelude = ();
+    type QualifiedRule = FontFaceDecl;
+    type Error = ();
+}
+
+impl<'i> DeclarationParser<'i> for FontFaceBodyParser {
+    type Declaration = FontFaceDecl;
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _start: &ParserState,
+    ) -> Result<Self::Declaration, ParseError<()>> {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "font-family" => parse_font_face_family(input).map(FontFaceDecl::Family),
+            "src" => Ok(FontFaceDecl::Src(parse_font_face_src(input))),
+            "font-weight" => parse_font_face_weight(input).map(FontFaceDecl::Weight),
+            "font-style" => parse_font_face_style(input).map(FontFaceDecl::StyleItalic),
+            _ => {
+                while input.next().is_ok() {}
+                Err(ParseError::unexpected_token())
+            }
+        }
+    }
+}
+
+impl<'i> RuleBodyItemParser<'i, FontFaceDecl, ()> for FontFaceBodyParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+fn parse_font_face_family(input: &mut Parser<'_>) -> Result<String, ParseError<()>> {
+    if let Ok(s) = input.try_parse(|input| input.expect_string().map(|s| s.to_string())) {
+        return Ok(s);
+    }
+    let ident = input.expect_ident()?.to_string();
+    let mut name = ident;
+    while let Ok(part) = input.try_parse(|input| input.expect_ident().map(|s| s.to_string())) {
+        name.push(' ');
+        name.push_str(&part);
+    }
+    Ok(name)
+}
+
+fn parse_font_face_src(input: &mut Parser<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        if let Ok(url) = input.try_parse(|input| {
+            input.expect_function_matching("url")?;
+            input.parse_nested_block(|input| {
+                if let Ok(s) = input.try_parse(|input| input.expect_string().map(|s| s.to_string()))
+                {
+                    return Ok(s);
+                }
+                // Unquoted URL: collect raw tokens.
+                let mut s = String::new();
+                while let Ok(token) = input.next_including_whitespace_and_comments() {
+                    match token {
+                        Token::WhiteSpace(_) | Token::Comment(_) => {}
+                        Token::Ident(v) => s.push_str(v),
+                        Token::QuotedString(v) => s.push_str(v),
+                        Token::Number {
+                            int_value: Some(v), ..
+                        } => s.push_str(&v.to_string()),
+                        Token::Number { value, .. } => s.push_str(&value.to_string()),
+                        Token::Delim(c) => s.push(*c),
+                        Token::Colon => s.push(':'),
+                        Token::Semicolon => s.push(';'),
+                        Token::Comma => s.push(','),
+                        Token::ParenthesisBlock
+                        | Token::SquareBracketBlock
+                        | Token::CurlyBracketBlock
+                        | Token::Function(_)
+                        | Token::BadUrl(_)
+                        | Token::BadString(_)
+                        | Token::CloseParenthesis
+                        | Token::CloseSquareBracket
+                        | Token::CloseCurlyBracket
+                        | Token::Dimension { .. }
+                        | Token::Percentage { .. } => {}
+                        _ => {}
+                    }
+                }
+                if s.is_empty() {
+                    Err(ParseError::<()>::unexpected_token())
+                } else {
+                    Ok(s)
+                }
+            })
+        }) {
+            out.push(url);
+            // consume optional format()/tech()
+            while input
+                .try_parse(|input| {
+                    input.expect_function()?;
+                    input.parse_nested_block(|input| {
+                        while input.next().is_ok() {}
+                        Ok::<_, ParseError<()>>(())
+                    })
+                })
+                .is_ok()
+            {}
+        } else if input
+            .try_parse(|input| input.expect_function_matching("local"))
+            .is_ok()
+        {
+            let _ = input.parse_nested_block(|input| {
+                while input.next().is_ok() {}
+                Ok::<_, ParseError<()>>(())
+            });
+        } else if input.next().is_err() {
+            break;
+        }
+
+        if input.try_parse(|input| input.expect_comma()).is_err() && input.is_exhausted() {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_font_face_weight(input: &mut Parser<'_>) -> Result<u16, ParseError<()>> {
+    if let Ok(ident) = input.try_parse(|input| input.expect_ident_cloned()) {
+        let name = ident.to_ascii_lowercase();
+        return match name.as_str() {
+            "normal" => Ok(400),
+            "bold" => Ok(700),
+            _ => Err(ParseError::unexpected_token()),
+        };
+    }
+    let n = input.expect_number()?;
+    if (1.0..=1000.0).contains(&n) {
+        Ok(n.round() as u16)
+    } else {
+        Err(ParseError::unexpected_token())
+    }
+}
+
+fn parse_font_face_style(input: &mut Parser<'_>) -> Result<bool, ParseError<()>> {
+    let ident = input.expect_ident()?.to_ascii_lowercase();
+    match ident.as_str() {
+        "normal" => Ok(false),
+        "italic" | "oblique" => {
+            let _ = input.try_parse(|input| input.expect_number().map(|_| ()));
+            let _ = input.try_parse(|input| {
+                let t = input.next()?;
+                match t {
+                    Token::Dimension { .. } => Ok(()),
+                    _ => Err(ParseError::<()>::unexpected_token()),
+                }
+            });
+            Ok(true)
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
 }
 
 fn parse_media_condition(input: &mut Parser<'_>) -> Result<MediaCondition, ParseError<()>> {

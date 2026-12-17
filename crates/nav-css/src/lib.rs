@@ -45,6 +45,6 @@ pub use style::{
     TextTransform, TrackBreadth, TrackSize, VerticalAlign, Visibility, WhiteSpace,
 };
 pub use stylesheet::{
-    StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
+    FontFaceRule, StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
 };
 pub use tree::{DEFAULT_VIEWPORT_WIDTH, StyleTree};

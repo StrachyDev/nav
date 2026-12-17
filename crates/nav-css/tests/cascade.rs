@@ -3611,3 +3611,18 @@ fn parses_fit_content_width_as_intrinsic() {
     assert_eq!(style(&tree, a).width, Dimension::MaxContent);
     assert_eq!(style(&tree, b).width, Dimension::MaxContent);
 }
+#[test]
+fn parses_font_face_rules() {
+    let sheet = StyleSheet::parse(
+        "@font-face { font-family: 'MyFont'; src: url('a.woff2') format('woff2'), url('a.woff'); font-weight: 700; font-style: italic; }",
+    );
+    let faces = sheet.font_faces();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].family, "MyFont");
+    assert_eq!(
+        faces[0].sources,
+        vec!["a.woff2".to_owned(), "a.woff".to_owned()]
+    );
+    assert_eq!(faces[0].weight, Some(700));
+    assert!(faces[0].italic);
+}

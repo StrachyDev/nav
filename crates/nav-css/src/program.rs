@@ -230,6 +230,7 @@ impl ProgramBuilder {
         let StyleSheet {
             origin,
             rules,
+            font_faces: _,
             source,
         } = sheet;
         let source = self.add_source(source);
