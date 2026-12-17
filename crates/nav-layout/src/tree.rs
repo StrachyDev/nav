@@ -2143,6 +2143,11 @@ impl LayoutTree {
         let content_y = self.boxes[box_id.index()].content.y;
         let content_width = self.boxes[box_id.index()].content.width;
         let text_align = self.boxes[box_id.index()].style.text_align;
+        let text_indent = self.boxes[box_id.index()]
+            .style
+            .text_indent
+            .resolve(content_width)
+            .unwrap_or(0.0);
         let mut cursor_y = self.boxes[box_id.index()].content.y;
 
         let (in_flow, out_of_flow): (Vec<BoxId>, Vec<BoxId>) = children
@@ -2185,6 +2190,11 @@ impl LayoutTree {
                         content_width,
                         text_align,
                         None,
+                        if laid_out.is_empty() {
+                            text_indent
+                        } else {
+                            0.0
+                        },
                     );
                     laid_out.extend(fragments);
                     cursor_y = end_y;
@@ -2285,6 +2295,7 @@ impl LayoutTree {
                     content_width,
                     text_align,
                     None,
+                    0.0,
                 );
                 laid_out.extend(fragments);
                 cursor_y = end_y;
@@ -2305,6 +2316,7 @@ impl LayoutTree {
                 content_width,
                 text_align,
                 max_lines,
+                text_indent,
             );
             cursor_y = end_y;
             new_children
@@ -2650,6 +2662,7 @@ impl LayoutTree {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn layout_inline_children(
         &mut self,
         children: Vec<BoxId>,
@@ -2658,6 +2671,7 @@ impl LayoutTree {
         max_width: f32,
         text_align: TextAlign,
         max_lines: Option<usize>,
+        first_line_indent: f32,
     ) -> (Vec<BoxId>, f32) {
         let mut inline = InlineLayout::new(
             start_x,
@@ -2665,6 +2679,7 @@ impl LayoutTree {
             max_width,
             max_lines,
             self.float_exclusions.clone(),
+            first_line_indent,
         );
         let mut out = Vec::new();
 
@@ -4841,6 +4856,7 @@ impl InlineLayout {
         max_width: f32,
         max_lines: Option<usize>,
         exclusions: Vec<FloatExclusion>,
+        first_line_indent: f32,
     ) -> Self {
         let mut inline = Self {
             base_x: start_x,
@@ -4857,6 +4873,10 @@ impl InlineLayout {
             band_height: 1.0,
         };
         inline.update_band();
+        if first_line_indent != 0.0 {
+            let limit = inline.limit();
+            inline.x = (inline.x + first_line_indent).clamp(inline.start_x, limit);
+        }
         inline
     }
 

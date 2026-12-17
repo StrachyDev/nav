@@ -5067,3 +5067,38 @@ fn pointer_events_none_is_skipped_but_children_can_override() {
     // Overlay is skipped, so the link behind it is hit.
     assert_eq!(layout.hit_test(50.0, 50.0, &none), Some(behind));
 }
+#[test]
+fn text_indent_offsets_only_the_first_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let p = element(
+        &mut document,
+        body,
+        "p",
+        &[(
+            "style",
+            "margin:0;text-indent:20px;width:120px;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, p, "hello world again");
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let mut lines: Vec<(String, nav_layout::Rect)> = layout
+        .boxes()
+        .iter()
+        .filter_map(|b| b.text().map(|t| (t.to_owned(), b.content())))
+        .collect();
+    lines.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+    assert!(lines.len() >= 2, "expected wrapped lines: {lines:?}");
+    assert!(
+        (lines[0].1.x - 20.0).abs() < 0.1,
+        "first line should be indented: {lines:?}"
+    );
+    assert!(
+        lines[1].1.x.abs() < 0.1,
+        "wrapped lines should not be indented: {lines:?}"
+    );
+}

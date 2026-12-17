@@ -1039,6 +1039,8 @@ fn parse_declaration(
         )?)]
     } else if name.eq_ignore_ascii_case("text-align") {
         vec![Declaration::TextAlign(parse_text_align(input)?)]
+    } else if name.eq_ignore_ascii_case("text-indent") {
+        vec![Declaration::TextIndent(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("box-sizing") {
         vec![Declaration::BoxSizing(parse_box_sizing(input)?)]
     } else if name.eq_ignore_ascii_case("white-space") {

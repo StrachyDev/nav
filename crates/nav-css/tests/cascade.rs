@@ -1894,6 +1894,20 @@ fn parses_sticky_position() {
 }
 
 #[test]
+fn parses_text_indent() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let px = element(&mut document, body, "div", &[("style", "text-indent:24px")]);
+    let percent = element(&mut document, body, "div", &[("style", "text-indent:10%")]);
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, px).text_indent, Dimension::Px(24.0));
+    assert_eq!(style(&tree, percent).text_indent, Dimension::Percent(10.0));
+}
+
+#[test]
 fn parses_overflow_wrap_and_word_break() {
     let mut document = Document::new();
     let root = document.root();
