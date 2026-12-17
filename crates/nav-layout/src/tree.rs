@@ -2093,7 +2093,14 @@ impl LayoutTree {
             || (style.float != FloatSide::None && style.width == Dimension::Auto)
             || intrinsic
         {
-            self.preferred_content_width(box_id).min(available)
+            let preferred = match style.width {
+                Dimension::MinContent => {
+                    let children = self.boxes[box_id.index()].children.clone();
+                    self.min_content_width(&children)
+                }
+                _ => self.preferred_content_width(box_id),
+            };
+            preferred.min(available)
         } else {
             available
         };
@@ -4650,9 +4657,20 @@ impl LayoutTree {
         let edges = UsedEdges::from_style(&style, inline.max_width.max(0.0));
         let containing_width = inline.max_width.max(0.0);
         let content_available = (containing_width - edges.horizontal_extra()).max(0.0);
-        let preferred = self.max_content_width(&children);
+        let preferred = match style.width {
+            Dimension::MinContent => self.min_content_width(&children),
+            _ => self.max_content_width(&children),
+        };
 
-        let width = resolve_content_width(&style, containing_width, content_available, preferred);
+        let width = match style.width {
+            Dimension::MinContent | Dimension::MaxContent => clamp_width(
+                &style,
+                preferred.min(content_available).max(0.0),
+                containing_width,
+                edges.horizontal_extra(),
+            ),
+            _ => resolve_content_width(&style, containing_width, content_available, preferred),
+        };
 
         let outer = width + edges.horizontal();
         if inline.x > inline.start_x && inline.x + outer > inline.limit() {
@@ -4684,6 +4702,105 @@ impl LayoutTree {
 
     /// Estimates the max-content width of a list of boxes without mutating the
     /// layout tree. Used by `inline-block` shrink-to-fit sizing.
+    /// Estimates the min-content width of a list of boxes without mutating the
+    /// layout tree. This is a conservative approximation: text is broken at
+    /// collapsible whitespace boundaries, and atomic boxes keep their width.
+    fn min_content_width(&self, children: &[BoxId]) -> f32 {
+        let first = children
+            .iter()
+            .position(|id| !self.is_collapsible_space(*id));
+        let last = children
+            .iter()
+            .rposition(|id| !self.is_collapsible_space(*id));
+        let (Some(first), Some(last)) = (first, last) else {
+            return 0.0;
+        };
+        let mut max_width = 0.0f32;
+        let mut line = 0.0f32;
+        for &child in &children[first..=last] {
+            let b = &self.boxes[child.index()];
+            let extras = UsedEdges::from_style(&b.style, 0.0).horizontal();
+            match &b.kind {
+                BoxKind::Text(text) => {
+                    let style = text_style(&b.style);
+                    let mut token = String::new();
+                    let flush = |token: &mut String, line: &mut f32, max_width: &mut f32| {
+                        if token.is_empty() {
+                            return;
+                        }
+                        *line += self.text.text_width(token, style);
+                        *max_width = max_width.max(*line);
+                        token.clear();
+                    };
+                    for ch in text.chars() {
+                        if ch.is_whitespace() {
+                            flush(&mut token, &mut line, &mut max_width);
+                            // whitespace allows a break: start a new potential line
+                            line = 0.0;
+                        } else {
+                            token.push(ch);
+                        }
+                    }
+                    flush(&mut token, &mut line, &mut max_width);
+                }
+                BoxKind::LineBreak => {
+                    max_width = max_width.max(line);
+                    line = 0.0;
+                }
+                BoxKind::Image(image) => {
+                    let intrinsic = image.width as f32;
+                    let width = match b.style.width {
+                        Dimension::Px(value) => value,
+                        _ => intrinsic,
+                    };
+                    line += width + extras;
+                    max_width = max_width.max(line);
+                }
+                BoxKind::Block | BoxKind::Grid => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        Dimension::MinContent => self.min_content_width(&b.children),
+                        Dimension::MaxContent => self.max_content_width(&b.children),
+                        _ => self.min_content_width(&b.children),
+                    };
+                    max_width = max_width.max(inner + extras);
+                    line = 0.0;
+                }
+                BoxKind::Table => {
+                    let inner = self.table_preferred_width(child);
+                    max_width = max_width.max(inner + extras);
+                    line = 0.0;
+                }
+                BoxKind::Flex => {
+                    let inner = self.flex_max_content_width(&b.style, &b.children);
+                    max_width = max_width.max(inner + extras);
+                    line = 0.0;
+                }
+                BoxKind::Inline | BoxKind::AnonymousBlock | BoxKind::InlineBlock => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        Dimension::MaxContent => self.max_content_width(&b.children),
+                        Dimension::MinContent => self.min_content_width(&b.children),
+                        _ => self.min_content_width(&b.children),
+                    };
+                    line += inner + extras;
+                    max_width = max_width.max(line);
+                }
+                BoxKind::TableRow | BoxKind::TableRowGroup | BoxKind::TableCell => {
+                    let inner = match b.style.width {
+                        Dimension::Px(value) => value,
+                        Dimension::MaxContent => self.max_content_width(&b.children),
+                        Dimension::MinContent => self.min_content_width(&b.children),
+                        _ => self.min_content_width(&b.children),
+                    };
+                    line += inner + extras;
+                    max_width = max_width.max(line);
+                }
+            }
+        }
+        max_width.max(line)
+    }
+
     fn max_content_width(&self, children: &[BoxId]) -> f32 {
         // Collapsible whitespace at the edges of a line contributes no width.
         // Without this, an inline image followed by a newline in the markup
@@ -4721,6 +4838,7 @@ impl LayoutTree {
                 BoxKind::Block => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
+                        Dimension::MinContent => self.min_content_width(&b.children),
                         _ => self.max_content_width(&b.children),
                     };
                     max_line = max_line.max(inner + extras);
@@ -4728,6 +4846,7 @@ impl LayoutTree {
                 BoxKind::Grid => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
+                        Dimension::MinContent => self.min_content_width(&b.children),
                         _ => self.max_content_width(&b.children),
                     };
                     max_line = max_line.max(inner + extras);
@@ -4743,6 +4862,7 @@ impl LayoutTree {
                 BoxKind::Inline | BoxKind::AnonymousBlock | BoxKind::InlineBlock => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
+                        Dimension::MinContent => self.min_content_width(&b.children),
                         _ => self.max_content_width(&b.children),
                     };
                     line += inner + extras;
@@ -4750,6 +4870,7 @@ impl LayoutTree {
                 BoxKind::TableRow | BoxKind::TableRowGroup | BoxKind::TableCell => {
                     let inner = match b.style.width {
                         Dimension::Px(value) => value,
+                        Dimension::MinContent => self.min_content_width(&b.children),
                         _ => self.max_content_width(&b.children),
                     };
                     line += inner + extras;

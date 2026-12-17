@@ -5186,3 +5186,40 @@ fn max_content_width_shrinks_block_to_content() {
         div_box.content()
     );
 }
+#[test]
+fn min_content_width_wraps_to_longest_word() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let div = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "width:min-content;margin:0;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, div, "hello world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let div_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(div))
+        .unwrap();
+    // min-content should be width of longest word ("hello"/"world" = 5*8=40px)
+    assert!(
+        div_box.content().width < 60.0,
+        "min-content should wrap to words: {:?}",
+        div_box.content()
+    );
+    assert!(
+        div_box.content().width >= 32.0,
+        "min-content should fit longest word: {:?}",
+        div_box.content()
+    );
+}
