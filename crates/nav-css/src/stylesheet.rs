@@ -410,7 +410,9 @@ struct RuleParser {
 enum AtRulePrelude {
     /// `@media` keeps its condition.
     Media(MediaCondition),
-    /// `@layer` and `@supports` are traversed; their contents are kept.
+    /// `@supports` with an evaluated condition.
+    Supports(bool),
+    /// Other grouping rules are traversed; their contents are kept.
     Passthrough,
 }
 
@@ -450,10 +452,12 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         if name.eq_ignore_ascii_case("media") {
             return parse_media_condition(input).map(AtRulePrelude::Media);
         }
-        // Keep the contents of grouping/conditional at-rules we don't model
-        // yet (`@layer`, `@supports`, `@container`, `@starting-style`, ...).
-        // This is intentionally permissive: conditions are not evaluated, but
-        // dropping the block would discard valid nested rules.
+        if name.eq_ignore_ascii_case("supports") {
+            let supported = parse_supports_condition(input).unwrap_or(false);
+            return Ok(AtRulePrelude::Supports(supported));
+        }
+        // Keep the contents of grouping rules we don't model yet (`@layer`,
+        // `@container`, `@starting-style`, ...).
         while input.next().is_ok() {}
         let _ = name;
         Ok(AtRulePrelude::Passthrough)
@@ -465,6 +469,10 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         _start: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Self::AtRule, ParseError<()>> {
+        if matches!(prelude, AtRulePrelude::Supports(false)) {
+            while input.next().is_ok() {}
+            return Ok(Vec::new());
+        }
         let mut nested = RuleParser {
             media: self.media.clone(),
         };
@@ -491,9 +499,95 @@ impl<'i> AtRuleParser<'i> for RuleParser {
         match prelude {
             // `@layer a, b;`, `@import ...;`-like statements: nothing to emit.
             AtRulePrelude::Passthrough => Ok(Vec::new()),
-            AtRulePrelude::Media(_) => Err(()),
+            AtRulePrelude::Media(_) | AtRulePrelude::Supports(_) => Err(()),
         }
     }
+}
+
+fn parse_supports_condition(input: &mut Parser<'_>) -> Result<bool, ParseError<()>> {
+    parse_supports_or(input)
+}
+
+fn parse_supports_or(input: &mut Parser<'_>) -> Result<bool, ParseError<()>> {
+    let mut value = parse_supports_in_parens(input)?;
+    let mut op: Option<String> = None;
+    loop {
+        let Ok(name) = input.try_parse(|input| input.expect_ident_cloned()) else {
+            break;
+        };
+        let name = name.to_ascii_lowercase();
+        if name != "and" && name != "or" {
+            return Err(ParseError::unexpected_token());
+        }
+        if let Some(existing) = &op {
+            if existing != &name {
+                // Mixed and/or without parentheses is invalid.
+                return Err(ParseError::unexpected_token());
+            }
+        } else {
+            op = Some(name.clone());
+        }
+        let rhs = parse_supports_in_parens(input)?;
+        value = match name.as_str() {
+            "and" => value && rhs,
+            "or" => value || rhs,
+            _ => value,
+        };
+    }
+    Ok(value)
+}
+
+fn parse_supports_in_parens(input: &mut Parser<'_>) -> Result<bool, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("not"))
+        .is_ok()
+    {
+        return Ok(!parse_supports_in_parens(input)?);
+    }
+    if input
+        .try_parse(|input| input.expect_parenthesis_block())
+        .is_ok()
+    {
+        return input.parse_nested_block(|input| {
+            if let Ok(inner) = input.try_parse(parse_supports_condition) {
+                input.expect_exhausted()?;
+                return Ok(inner);
+            }
+            parse_supports_declaration(input)
+        });
+    }
+    // General enclosed: supports(...) / unknown function.
+    if input
+        .try_parse(|input| input.expect_function().map(|_| ()))
+        .is_ok()
+    {
+        return input.parse_nested_block(|input| {
+            while input.next().is_ok() {}
+            Ok(false)
+        });
+    }
+    Err(ParseError::unexpected_token())
+}
+
+fn parse_supports_declaration(input: &mut Parser<'_>) -> Result<bool, ParseError<()>> {
+    let name = input.expect_ident()?.to_string();
+    input.expect_colon()?;
+    let start = input.position();
+    while input.next().is_ok() {}
+    let raw = input.slice_from(start).trim().to_owned();
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    // Reuse normal declaration parsing. Rems/vars are not meaningful here; a
+    // declaration that parses is considered supported.
+    let mut value_parser = Parser::new(&raw);
+    let Ok(declarations) = parse_declaration(&name, &mut value_parser) else {
+        return Ok(false);
+    };
+    if value_parser.expect_exhausted().is_err() || declarations.is_empty() {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn parse_media_condition(input: &mut Parser<'_>) -> Result<MediaCondition, ParseError<()>> {

@@ -3540,3 +3540,21 @@ fn parses_text_decoration_line() {
     assert!(!style(&tree, underline).text_decoration.line_through);
     assert!(!style(&tree, none).text_decoration.any());
 }
+#[test]
+fn supports_rule_applies_supported_declarations_and_skips_unsupported() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let supported = element(&mut document, body, "div", &[("id", "a")]);
+    let unsupported = element(&mut document, body, "div", &[("id", "b")]);
+
+    let css = r#"
+        @supports (display: grid) { #a { color: rgb(1, 2, 3); } }
+        @supports (display: madeup) { #b { color: rgb(4, 5, 6); } }
+    "#;
+    let sheet = StyleSheet::parse(css);
+    let tree = StyleTree::compute(&document, &[sheet]);
+
+    assert_eq!(style(&tree, supported).color, Color::rgb(1, 2, 3));
+    assert_eq!(style(&tree, unsupported).color, Color::BLACK);
+}
