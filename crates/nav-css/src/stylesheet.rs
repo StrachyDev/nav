@@ -20,10 +20,9 @@ use crate::style::{
     Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle,
     FontWeight, GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent,
     LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins, MathOp, MaxHeight,
-    MinHeight, ObjectFit, Overflow, Padding, Position, ScrollSnapAlign, ScrollSnapType, Side,
-    TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
-    OverflowWrap,
-    apply_math,
+    MinHeight, ObjectFit, Overflow, OverflowWrap, Padding, Position, ScrollSnapAlign,
+    ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize,
+    VerticalAlign, WhiteSpace, apply_math,
 };
 
 const USER_AGENT_CSS: &str = r#"
@@ -3120,6 +3119,22 @@ fn parse_grid_track_size(input: &mut Parser<'_>) -> Result<TrackSize, ParseError
                     TrackSize::MinMax { min, max }
                 },
             )
+        });
+    }
+    if input
+        .try_parse(|input| input.expect_function_matching("fit-content"))
+        .is_ok()
+    {
+        return input.parse_nested_block(|input| {
+            let max = parse_grid_track_breadth(input)?;
+            if matches!(max, TrackBreadth::Fr(_)) {
+                return Err(ParseError::unexpected_token());
+            }
+            input.expect_exhausted()?;
+            Ok(TrackSize::MinMax {
+                min: TrackBreadth::Auto,
+                max,
+            })
         });
     }
     Ok(parse_grid_track_breadth(input)?.into_track_size())

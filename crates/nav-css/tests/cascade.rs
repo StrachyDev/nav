@@ -6,9 +6,10 @@ use nav_css::{
     AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
     ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
     FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, MinHeight, Overflow, Padding, Position, PseudoElement, ScrollSnapAlign,
-    ScrollSnapType, StyleProgram, StyleSheet, StyleTree, TextAlign, TextDecoration, TextTransform,
-    TrackBreadth, TrackSize, VerticalAlign, WhiteSpace, OverflowWrap, stylesheets_from_document,
+    MaxHeight, MinHeight, Overflow, OverflowWrap, Padding, Position, PseudoElement,
+    ScrollSnapAlign, ScrollSnapType, StyleProgram, StyleSheet, StyleTree, TextAlign,
+    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
 
@@ -1919,8 +1920,14 @@ fn parses_overflow_wrap_and_word_break() {
     let tree = StyleTree::compute(&document, &[]);
 
     assert_eq!(style(&tree, anywhere).overflow_wrap, OverflowWrap::Anywhere);
-    assert_eq!(style(&tree, word_wrap).overflow_wrap, OverflowWrap::BreakWord);
-    assert_eq!(style(&tree, break_all).overflow_wrap, OverflowWrap::BreakAll);
+    assert_eq!(
+        style(&tree, word_wrap).overflow_wrap,
+        OverflowWrap::BreakWord
+    );
+    assert_eq!(
+        style(&tree, break_all).overflow_wrap,
+        OverflowWrap::BreakAll
+    );
 }
 
 #[test]
@@ -2407,6 +2414,34 @@ fn parses_grid_templates_and_spans() {
     assert_eq!(computed.grid_column_start, Some(1));
     assert_eq!(computed.grid_column_end, Some(-1));
     assert_eq!(computed.grid_column_span, 1);
+}
+
+#[test]
+fn parses_grid_fit_content_track() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;grid-template-columns:fit-content(200px) 1fr",
+        )],
+    );
+    let tree = StyleTree::compute(&document, &[]);
+    let style = style(&tree, grid);
+    assert_eq!(
+        style.grid_template_columns,
+        vec![
+            TrackSize::MinMax {
+                min: TrackBreadth::Auto,
+                max: TrackBreadth::Px(200.0),
+            },
+            TrackSize::Fr(1.0),
+        ]
+    );
 }
 
 #[test]

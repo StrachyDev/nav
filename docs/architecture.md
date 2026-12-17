@@ -526,8 +526,9 @@ Responsabilité actuelle :
   avec zones nommées) avec des pistes en `px`, pourcentages, `fr`, `auto`
   (ainsi que `min-content`/`max-content`, traités comme `auto`) ou expressions
   `calc()`/`min()`/`max()`/`clamp()`, `repeat(n, …)`,
-  `repeat(auto-fill/auto-fit, …)` et `minmax(min, max)` (le minimum est
-  réservé), `grid-template-areas` avec placement par nom via `grid-area` et le
+  `repeat(auto-fill/auto-fit, …)`, `minmax(min, max)` (le minimum est réservé)
+  et `fit-content()` (approximé), `grid-template-areas` avec placement par nom
+  via `grid-area` et le
   raccourci `grid-area` par lignes ; les items sont placés
   automatiquement ligne par ligne, `grid-column`/`grid-row` peuvent demander
   `span N` ou des numéros de ligne explicites (négatifs compris, `1 / -1`
