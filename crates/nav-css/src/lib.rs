@@ -40,9 +40,9 @@ pub use style::{
     Color, ComputedStyle, Content, ContentAtom, CounterStyle, Dimension, Display, Edges,
     FlexDirection, FlexWrap, FloatSide, FontFamily, FontStyle, FontWeight, GradientDirection,
     GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
-    MarginValue, Margins, MathOp, MaxHeight, MinHeight, ObjectFit, Overflow, Padding, Position,
-    ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth,
-    TrackSize, VerticalAlign, Visibility, WhiteSpace,
+    MarginValue, Margins, MathOp, MaxHeight, MinHeight, ObjectFit, Overflow, Padding,
+    PointerEvents, Position, ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration,
+    TextTransform, TrackBreadth, TrackSize, VerticalAlign, Visibility, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,

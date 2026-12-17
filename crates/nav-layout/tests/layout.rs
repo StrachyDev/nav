@@ -5029,3 +5029,41 @@ fn lays_out_table_rows_columns_and_spans() {
     assert_eq!(table_box.content().width, 100.0);
     assert!(table_box.content().height > 40.0);
 }
+#[test]
+fn pointer_events_none_is_skipped_but_children_can_override() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let behind = element(
+        &mut document,
+        body,
+        "a",
+        &[
+            ("href", "/x"),
+            ("style", "display:block;width:100px;height:100px"),
+        ],
+    );
+    let overlay = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:absolute;left:0;top:0;width:100px;height:100px;pointer-events:none",
+        )],
+    );
+    let child = element(
+        &mut document,
+        overlay,
+        "div",
+        &[("style", "width:20px;height:20px;pointer-events:auto")],
+    );
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let none = HashMap::new();
+    // Child overrides the inherited pointer-events:none.
+    assert_eq!(layout.hit_test(5.0, 5.0, &none), Some(child));
+    // Overlay is skipped, so the link behind it is hit.
+    assert_eq!(layout.hit_test(50.0, 50.0, &none), Some(behind));
+}

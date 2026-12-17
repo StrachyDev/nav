@@ -1527,7 +1527,12 @@ impl LayoutTree {
             ..border
         };
         let visible = clip.is_none_or(|clip| clip.contains(point.0, point.1));
+        let pointer_target = !matches!(
+            layout_box.style.pointer_events,
+            nav_css::PointerEvents::None
+        );
         if visible
+            && pointer_target
             && shifted.contains(point.0, point.1)
             && let Some(node) = layout_box.node
         {

@@ -1893,6 +1893,41 @@ fn parses_sticky_position() {
 }
 
 #[test]
+fn parses_inset_shorthand() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let one = element(&mut document, body, "div", &[("style", "inset:10px")]);
+    let two = element(&mut document, body, "div", &[("style", "inset:1px 2%")]);
+    let four = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "inset:1px 2px 3px 4px")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    let one = style(&tree, one);
+    assert_eq!(one.top, Dimension::Px(10.0));
+    assert_eq!(one.right, Dimension::Px(10.0));
+    assert_eq!(one.bottom, Dimension::Px(10.0));
+    assert_eq!(one.left, Dimension::Px(10.0));
+
+    let two = style(&tree, two);
+    assert_eq!(two.top, Dimension::Px(1.0));
+    assert_eq!(two.right, Dimension::Percent(2.0));
+    assert_eq!(two.bottom, Dimension::Px(1.0));
+    assert_eq!(two.left, Dimension::Percent(2.0));
+
+    let four = style(&tree, four);
+    assert_eq!(four.top, Dimension::Px(1.0));
+    assert_eq!(four.right, Dimension::Px(2.0));
+    assert_eq!(four.bottom, Dimension::Px(3.0));
+    assert_eq!(four.left, Dimension::Px(4.0));
+}
+
+#[test]
 fn parses_column_flex_directions() {
     let mut document = Document::new();
     let root = document.root();

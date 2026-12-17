@@ -903,6 +903,14 @@ fn parse_declaration(
         vec![Declaration::Float(parse_float(input)?)]
     } else if name.eq_ignore_ascii_case("clear") {
         vec![Declaration::Clear(parse_clear(input)?)]
+    } else if name.eq_ignore_ascii_case("inset") {
+        let (top, right, bottom, left) = parse_inset_edges(input)?;
+        vec![
+            Declaration::Top(top),
+            Declaration::Right(right),
+            Declaration::Bottom(bottom),
+            Declaration::Left(left),
+        ]
     } else if name.eq_ignore_ascii_case("top") {
         vec![Declaration::Top(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("right") {
@@ -1096,6 +1104,14 @@ fn parse_declaration(
             _ => return Err(ParseError::unexpected_token()),
         };
         vec![Declaration::Visibility(visibility)]
+    } else if name.eq_ignore_ascii_case("pointer-events") {
+        let value = input.expect_ident()?.to_ascii_lowercase();
+        let pointer_events = match value.as_str() {
+            "none" => crate::style::PointerEvents::None,
+            "auto" => crate::style::PointerEvents::Auto,
+            _ => return Err(ParseError::unexpected_token()),
+        };
+        vec![Declaration::PointerEvents(pointer_events)]
     } else if name.eq_ignore_ascii_case("z-index") {
         let value = if input
             .try_parse(|input| input.expect_ident_matching("auto"))
@@ -1980,6 +1996,17 @@ fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()
         }
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_inset_edges(
+    input: &mut Parser<'_>,
+) -> Result<(Dimension, Dimension, Dimension, Dimension), ParseError<()>> {
+    let top = parse_dimension(input)?;
+    let right = input.try_parse(parse_dimension).unwrap_or(top);
+    let bottom = input.try_parse(parse_dimension).unwrap_or(top);
+    let left = input.try_parse(parse_dimension).unwrap_or(right);
+    input.expect_exhausted()?;
+    Ok((top, right, bottom, left))
 }
 
 fn parse_margins(input: &mut Parser<'_>) -> Result<Margins, ParseError<()>> {

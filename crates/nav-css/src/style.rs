@@ -651,6 +651,14 @@ pub enum Visibility {
     Hidden,
 }
 
+/// Whether an element can be the target of pointer hit-testing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerEvents {
+    #[default]
+    Auto,
+    None,
+}
+
 /// Axis and strictness for scroll snap containers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollSnapType {
@@ -1193,6 +1201,7 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     pub opacity: f32,
     pub visibility: Visibility,
+    pub pointer_events: PointerEvents,
     /// The `z-index` value; `None` is `auto`. Only positioned boxes (and
     /// flex/grid items) participate in stacking order with a value set.
     pub z_index: Option<i32>,
@@ -1296,6 +1305,7 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             opacity: 1.0,
             visibility: Visibility::Visible,
+            pointer_events: PointerEvents::Auto,
             z_index: None,
             object_fit: ObjectFit::Fill,
             object_position: BackgroundPosition {
@@ -1391,6 +1401,7 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             opacity: 1.0,
             visibility: parent.visibility,
+            pointer_events: parent.pointer_events,
             z_index: None,
             object_fit: ObjectFit::Fill,
             object_position: BackgroundPosition {
@@ -1586,6 +1597,7 @@ impl ComputedStyle {
             Declaration::OverflowY(value) => self.overflow_y = *value,
             Declaration::Opacity(value) => self.opacity = value.clamp(0.0, 1.0),
             Declaration::Visibility(value) => self.visibility = *value,
+            Declaration::PointerEvents(value) => self.pointer_events = *value,
             Declaration::ZIndex(value) => self.z_index = *value,
             Declaration::ObjectFit(value) => self.object_fit = *value,
             Declaration::ObjectPosition(value) => self.object_position = *value,
@@ -1776,6 +1788,7 @@ pub(crate) enum Declaration {
     OverflowY(Overflow),
     Opacity(f32),
     Visibility(Visibility),
+    PointerEvents(PointerEvents),
     ZIndex(Option<i32>),
     ObjectFit(ObjectFit),
     ObjectPosition(BackgroundPosition),
