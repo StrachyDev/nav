@@ -35,6 +35,8 @@ pub use nav_paint::{
     Canvas, DisplayItem, DisplayList, Scrollbar, build_display_list, horizontal_scrollbar,
     render_to_canvas, vertical_scrollbar,
 };
-pub use nav_text::{FontFace, GlyphBitmap, LineMetrics, TextEngine, TextStyle};
+pub use nav_text::{
+    FontFace, FontFamily as TextFontFamily, GlyphBitmap, LineMetrics, TextEngine, TextStyle,
+};
 pub use page::Page;
 pub use source::{Source, SourceError};

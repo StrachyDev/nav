@@ -55,6 +55,7 @@ fn dump(list: &DisplayList) -> String {
                 line_height,
                 letter_spacing,
                 face,
+                family: _,
                 clip,
             } => {
                 output.push_str(&format!(

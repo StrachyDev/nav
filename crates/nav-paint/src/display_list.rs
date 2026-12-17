@@ -37,6 +37,7 @@ pub enum DisplayItem {
         line_height: f32,
         letter_spacing: f32,
         face: FontFace,
+        family: nav_text::FontFamily,
         clip: Option<Rect>,
     },
     /// Draw a decoded image scaled into a rectangle.
@@ -175,6 +176,7 @@ impl DisplayList {
                     line_height,
                     letter_spacing,
                     face,
+                    family,
                     clip,
                 } => DisplayItem::Text {
                     x: x * factor,
@@ -185,6 +187,7 @@ impl DisplayList {
                     line_height: line_height * factor,
                     letter_spacing: letter_spacing * factor,
                     face: *face,
+                    family: *family,
                     clip: scale_clip(*clip),
                 },
                 DisplayItem::Image {
@@ -1087,6 +1090,7 @@ fn paint_text(
     let font_size = layout_box.font_size();
     let line_height = layout_box.line_height();
     let face = layout_box.text_face();
+    let family = layout_box.text_family();
     list.push(DisplayItem::Text {
         x: rect.x + x_offset,
         y: rect.y,
@@ -1096,6 +1100,7 @@ fn paint_text(
         line_height,
         letter_spacing: layout_box.letter_spacing(),
         face,
+        family,
         clip,
     });
 
@@ -1103,7 +1108,8 @@ fn paint_text(
         let style = nav_text::TextStyle::new(font_size)
             .with_line_height(line_height)
             .with_letter_spacing(layout_box.letter_spacing())
-            .with_face(face);
+            .with_face(face)
+            .with_family(family);
         let metrics = list.text_engine().line_metrics(style);
         let natural_height = metrics.ascent + metrics.descent;
         let half_leading = ((line_height - natural_height) / 2.0).max(0.0);

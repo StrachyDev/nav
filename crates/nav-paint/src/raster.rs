@@ -918,13 +918,15 @@ pub fn render_to_canvas_scrolled(
                 line_height,
                 letter_spacing,
                 face,
+                family,
                 clip,
             } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
                 let style = TextStyle::new(*font_size)
                     .with_line_height(*line_height)
                     .with_letter_spacing(*letter_spacing)
-                    .with_face(*face);
+                    .with_face(*face)
+                    .with_family(*family);
                 canvas.draw_text(
                     (x.round() as i32, y.round() as i32 - scroll_y),
                     text,

@@ -946,7 +946,8 @@ impl ViewerApp {
         let style = nav_engine::TextStyle::new(font_size)
             .with_line_height(line_height)
             .with_letter_spacing(layout_box.letter_spacing())
-            .with_face(face);
+            .with_face(face)
+            .with_family(layout_box.text_family());
         let engine = layout.text_engine();
         let local_x = (x - content.x).max(0.0);
         let mut cursor = 0.0f32;
@@ -1458,7 +1459,8 @@ impl ViewerApp {
         let style = nav_engine::TextStyle::new(font_size)
             .with_line_height(line_height)
             .with_letter_spacing(layout_box.letter_spacing() * self.zoom)
-            .with_face(face);
+            .with_face(face)
+            .with_family(layout_box.text_family());
         let engine = layout.text_engine();
         let text = self.form_field.text();
         let mut caret = self.form_field.caret().min(text.len());

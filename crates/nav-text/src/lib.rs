@@ -27,9 +27,11 @@ const EMBEDDED_REGULAR: &[u8] = include_bytes!("../assets/NotoSans-Regular.ttf")
 const EMBEDDED_BOLD: &[u8] = include_bytes!("../assets/NotoSans-Bold.ttf");
 const EMBEDDED_ITALIC: &[u8] = include_bytes!("../assets/NotoSans-Italic.ttf");
 const EMBEDDED_BOLD_ITALIC: &[u8] = include_bytes!("../assets/NotoSans-BoldItalic.ttf");
+const EMBEDDED_MONO_REGULAR: &[u8] = include_bytes!("../assets/NotoSansMono-Regular.ttf");
+const EMBEDDED_MONO_BOLD: &[u8] = include_bytes!("../assets/NotoSansMono-Bold.ttf");
 
 /// Parsing the embedded fonts is expensive, so all engines share one set.
-static EMBEDDED_FONT_CACHE: OnceLock<FontSet> = OnceLock::new();
+static EMBEDDED_FONT_CACHE: OnceLock<FontFamilies> = OnceLock::new();
 
 /// The font face selected by weight and style.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +41,15 @@ pub enum FontFace {
     Bold,
     Italic,
     BoldItalic,
+}
+
+/// Generic font family.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontFamily {
+    #[default]
+    SansSerif,
+    Serif,
+    Monospace,
 }
 
 /// The style attributes that influence text measurement.
@@ -52,6 +63,8 @@ pub struct TextStyle {
     pub letter_spacing: f32,
     /// The face used to measure and rasterize glyphs.
     pub face: FontFace,
+    /// The generic family used to measure and rasterize glyphs.
+    pub family: FontFamily,
 }
 
 impl TextStyle {
@@ -62,6 +75,7 @@ impl TextStyle {
             line_height: 0.0,
             letter_spacing: 0.0,
             face: FontFace::Regular,
+            family: FontFamily::SansSerif,
         }
     }
 
@@ -80,6 +94,12 @@ impl TextStyle {
     /// Selects the face used for measurement and rasterization.
     pub fn with_face(mut self, face: FontFace) -> Self {
         self.face = face;
+        self
+    }
+
+    /// Selects the generic family used for measurement and rasterization.
+    pub fn with_family(mut self, family: FontFamily) -> Self {
+        self.family = family;
         self
     }
 
@@ -153,13 +173,10 @@ pub struct TextEngine {
 #[derive(Clone)]
 enum Backend {
     Bitmap,
-    TrueType(FontSet),
+    TrueType(FontFamilies),
 }
 
-/// The four faces of the bundled family.
-///
-/// A custom font loaded with [`TextEngine::from_bytes`] fills every slot with
-/// the same face, so weight and style requests stay harmless.
+/// The four faces of a family.
 #[derive(Clone)]
 struct FontSet {
     regular: Arc<Font>,
@@ -179,6 +196,21 @@ impl FontSet {
     }
 }
 
+#[derive(Clone)]
+struct FontFamilies {
+    sans: FontSet,
+    mono: FontSet,
+}
+
+impl FontFamilies {
+    fn set(&self, family: FontFamily) -> &FontSet {
+        match family {
+            FontFamily::SansSerif | FontFamily::Serif => &self.sans,
+            FontFamily::Monospace => &self.mono,
+        }
+    }
+}
+
 impl TextEngine {
     /// Creates the historical 5x7 bitmap backend.
     pub fn bitmap() -> Self {
@@ -191,11 +223,20 @@ impl TextEngine {
     ///
     /// The parsed fonts are cached, so creating additional engines is cheap.
     pub fn embedded() -> Self {
-        let fonts = EMBEDDED_FONT_CACHE.get_or_init(|| FontSet {
-            regular: parse_embedded(EMBEDDED_REGULAR, "NotoSans-Regular.ttf"),
-            bold: parse_embedded(EMBEDDED_BOLD, "NotoSans-Bold.ttf"),
-            italic: parse_embedded(EMBEDDED_ITALIC, "NotoSans-Italic.ttf"),
-            bold_italic: parse_embedded(EMBEDDED_BOLD_ITALIC, "NotoSans-BoldItalic.ttf"),
+        let fonts = EMBEDDED_FONT_CACHE.get_or_init(|| FontFamilies {
+            sans: FontSet {
+                regular: parse_embedded(EMBEDDED_REGULAR, "NotoSans-Regular.ttf"),
+                bold: parse_embedded(EMBEDDED_BOLD, "NotoSans-Bold.ttf"),
+                italic: parse_embedded(EMBEDDED_ITALIC, "NotoSans-Italic.ttf"),
+                bold_italic: parse_embedded(EMBEDDED_BOLD_ITALIC, "NotoSans-BoldItalic.ttf"),
+            },
+            mono: FontSet {
+                regular: parse_embedded(EMBEDDED_MONO_REGULAR, "NotoSansMono-Regular.ttf"),
+                bold: parse_embedded(EMBEDDED_MONO_BOLD, "NotoSansMono-Bold.ttf"),
+                // No bundled mono italic variants; reuse upright faces.
+                italic: parse_embedded(EMBEDDED_MONO_REGULAR, "NotoSansMono-Regular.ttf"),
+                bold_italic: parse_embedded(EMBEDDED_MONO_BOLD, "NotoSansMono-Bold.ttf"),
+            },
         });
         Self {
             backend: Backend::TrueType(fonts.clone()),
@@ -208,12 +249,16 @@ impl TextEngine {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, FontError> {
         let font =
             Arc::new(Font::from_bytes(bytes, FontSettings::default()).map_err(FontError::new)?);
+        let set = FontSet {
+            regular: Arc::clone(&font),
+            bold: Arc::clone(&font),
+            italic: Arc::clone(&font),
+            bold_italic: font,
+        };
         Ok(Self {
-            backend: Backend::TrueType(FontSet {
-                regular: Arc::clone(&font),
-                bold: Arc::clone(&font),
-                italic: Arc::clone(&font),
-                bold_italic: font,
+            backend: Backend::TrueType(FontFamilies {
+                sans: set.clone(),
+                mono: set,
             }),
         })
     }
@@ -231,6 +276,7 @@ impl TextEngine {
         let base = match &self.backend {
             Backend::Bitmap => style.font_size * 0.6,
             Backend::TrueType(fonts) => fonts
+                .set(style.family)
                 .font(style.face)
                 .metrics(ch, style.font_size)
                 .advance_width
@@ -251,7 +297,7 @@ impl TextEngine {
                 count as f32 * (style.font_size * 0.6 + style.letter_spacing).max(0.0)
             }
             Backend::TrueType(fonts) => {
-                let font = fonts.font(style.face);
+                let font = fonts.set(style.family).font(style.face);
                 let mut width = 0.0;
                 let mut previous = None;
                 for ch in text.chars() {
@@ -291,7 +337,7 @@ impl TextEngine {
                 line_gap: 0.0,
             },
             Backend::TrueType(fonts) => {
-                let font = fonts.font(style.face);
+                let font = fonts.set(style.family).font(style.face);
                 font.horizontal_line_metrics(style.font_size)
                     .map(|metrics| LineMetrics {
                         ascent: metrics.ascent.max(0.0),
@@ -317,7 +363,10 @@ impl TextEngine {
         match &self.backend {
             Backend::Bitmap => rasterize_bitmap(ch, style.font_size),
             Backend::TrueType(fonts) => {
-                let (metrics, coverage) = fonts.font(style.face).rasterize(ch, style.font_size);
+                let (metrics, coverage) = fonts
+                    .set(style.family)
+                    .font(style.face)
+                    .rasterize(ch, style.font_size);
                 if metrics.width == 0 || metrics.height == 0 {
                     return None;
                 }

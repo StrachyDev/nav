@@ -410,6 +410,31 @@ fn nowrap_keeps_text_on_a_single_line() {
 }
 
 #[test]
+fn pre_preserves_newlines() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let pre = element(
+        &mut document,
+        body,
+        "pre",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
+    text(&mut document, pre, "line1\nline2\nline3");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let pre_box = find_box_for_node(&layout, pre).expect("pre");
+    assert!(
+        pre_box.content().height >= 59.0,
+        "pre should keep line breaks, got {}",
+        pre_box.content().height
+    );
+}
+
+#[test]
 fn resolves_percentage_width_against_containing_block() {
     let mut document = Document::new();
     let root = document.root();

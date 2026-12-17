@@ -264,6 +264,11 @@ impl LayoutBox {
         font_face(&self.style)
     }
 
+    /// The generic family used to measure and paint this box's text.
+    pub fn text_family(&self) -> nav_text::FontFamily {
+        font_family(&self.style)
+    }
+
     /// Decoration lines declared on this box.
     pub fn text_decoration(&self) -> nav_css::TextDecoration {
         self.style.text_decoration
@@ -351,6 +356,15 @@ fn text_style(style: &ComputedStyle) -> TextStyle {
     TextStyle::new(style.font_size)
         .with_letter_spacing(style.letter_spacing)
         .with_face(font_face(style))
+        .with_family(font_family(style))
+}
+
+fn font_family(style: &ComputedStyle) -> nav_text::FontFamily {
+    match style.font_family {
+        nav_css::FontFamily::SansSerif => nav_text::FontFamily::SansSerif,
+        nav_css::FontFamily::Serif => nav_text::FontFamily::Serif,
+        nav_css::FontFamily::Monospace => nav_text::FontFamily::Monospace,
+    }
 }
 
 /// Resolves a `background-image: url(...)` against the CSS image map, keyed
@@ -1644,7 +1658,7 @@ impl LayoutTree {
         let Some(content) = style.content.as_deref() else {
             return;
         };
-        let normalized = normalize_text(content);
+        let normalized = normalize_text(content, style.white_space);
         if normalized.is_empty() {
             return;
         }
@@ -1728,7 +1742,7 @@ impl LayoutTree {
             }
         }
 
-        let normalized = normalize_text(&text);
+        let normalized = normalize_text(&text, style.white_space);
         if normalized.is_empty() {
             return None;
         }
@@ -1788,11 +1802,11 @@ impl LayoutTree {
                     out.push(id);
                 }
                 NodeData::Text(text) => {
-                    let normalized = normalize_text(text);
-                    if normalized.is_empty() {
-                        continue;
-                    }
                     let Some(style) = styles.shared(child) else {
+                        continue;
+                    };
+                    let normalized = normalize_text(text, style.white_space);
+                    if normalized.is_empty() {
                         continue;
                     };
                     let transformed = transform_text(&normalized, style.text_transform);
@@ -4099,7 +4113,12 @@ impl LayoutTree {
         let space_advance = text_engine.advance(' ', text_style);
         let line_h = used_line_height(&text_engine, &style);
         inline.ensure_band_for(line_h);
-        let wraps = style.white_space != WhiteSpace::Nowrap;
+        let wraps = !matches!(style.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+        let preserve_newlines = matches!(
+            style.white_space,
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
+        );
+        let preserve_spaces = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
         let limit = if wraps { inline.limit() } else { f32::INFINITY };
 
         let mut current = String::new();
@@ -4147,18 +4166,59 @@ impl LayoutTree {
             };
         }
 
-        for token in tokenize_text(&text) {
+        for token in tokenize_text(&text, preserve_spaces, preserve_newlines) {
+            if preserve_newlines && token == "\n" {
+                flush!();
+                inline.x = inline.start_x;
+                inline.y += inline.line_height.max(line_h);
+                inline.line_height = line_h;
+                inline.pending_space = false;
+                fragment_x = inline.x;
+                fragment_y = inline.y;
+                continue;
+            }
+
             if token.chars().all(is_collapsible_space) {
-                inline.pending_space = true;
+                if preserve_spaces {
+                    // Emit spaces literally.
+                    for ch in token.chars() {
+                        let ch = if ch == '\t' { ' ' } else { ch };
+                        let adv = text_engine.advance(ch, text_style);
+                        if wraps
+                            && inline.x > inline.start_x
+                            && inline.x + adv > limit + Self::LINE_BREAK_EPSILON
+                        {
+                            flush!();
+                            if !inline.can_wrap() {
+                                return;
+                            }
+                            inline.wrap();
+                            fragment_x = inline.x;
+                            fragment_y = inline.y;
+                        }
+                        if current.is_empty() {
+                            fragment_x = inline.x;
+                            fragment_y = inline.y;
+                            current_width = 0.0;
+                        }
+                        current.push(ch);
+                        current_width += adv;
+                        inline.x += adv;
+                        inline.line_height = inline.line_height.max(line_h);
+                    }
+                } else {
+                    inline.pending_space = true;
+                }
                 continue;
             }
 
             let token_width = text_engine.text_width(&token, text_style);
-            let space_width = if inline.pending_space && inline.x > inline.start_x {
-                space_advance
-            } else {
-                0.0
-            };
+            let space_width =
+                if !preserve_spaces && inline.pending_space && inline.x > inline.start_x {
+                    space_advance
+                } else {
+                    0.0
+                };
 
             if wraps
                 && inline.x > inline.start_x
@@ -4780,21 +4840,37 @@ fn is_collapsible_space(ch: char) -> bool {
     ch.is_whitespace() && ch != '\u{a0}' && ch != '\u{202f}'
 }
 
-/// Collapses runs of whitespace into a single space.
-///
-/// The space is preserved at the edges of a text node so that it can be
-/// collapsed with adjacent inline boxes and later dropped at line boundaries.
-fn normalize_text(text: &str) -> String {
+/// Normalizes text for layout according to white-space mode.
+fn normalize_text(text: &str, white_space: WhiteSpace) -> String {
+    let preserve_newlines = matches!(
+        white_space,
+        WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
+    );
+    let preserve_spaces = matches!(white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
     let mut normalized = String::new();
     let mut in_space = false;
     for ch in text.chars() {
-        if is_collapsible_space(ch) {
+        if preserve_newlines && ch == '\n' {
+            // Trim a collapsible space immediately before a preserved newline in pre-line.
+            if !preserve_spaces && in_space && normalized.ends_with(' ') {
+                normalized.pop();
+            }
+            in_space = false;
+            normalized.push('\n');
+            continue;
+        }
+        let collapsible = is_collapsible_space(ch);
+        if collapsible && !preserve_spaces {
             if !in_space {
                 normalized.push(' ');
                 in_space = true;
             }
         } else {
-            normalized.push(ch);
+            normalized.push(if preserve_spaces && ch == '\t' {
+                ' '
+            } else {
+                ch
+            });
             in_space = false;
         }
     }
@@ -4826,24 +4902,41 @@ fn transform_text(text: &str, transform: TextTransform) -> String {
     }
 }
 
-fn tokenize_text(text: &str) -> Vec<String> {
+fn tokenize_text(text: &str, preserve_spaces: bool, preserve_newlines: bool) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    let mut current_is_space: Option<bool> = None;
+    let mut current_kind: Option<u8> = None; // 0=space,1=word,2=newline
     for ch in text.chars() {
-        let is_space = is_collapsible_space(ch);
-        match current_is_space {
-            Some(kind) if kind == is_space => current.push(ch),
-            Some(_) => {
+        let kind = if preserve_newlines && ch == '\n' {
+            2
+        } else if is_collapsible_space(ch) {
+            0
+        } else {
+            1
+        };
+        if preserve_newlines && kind == 2 {
+            if !current.is_empty() {
                 tokens.push(std::mem::take(&mut current));
-                current.push(ch);
-                current_is_space = Some(is_space);
             }
-            None => {
-                current.push(ch);
-                current_is_space = Some(is_space);
-            }
+            tokens.push("\n".to_owned());
+            current_kind = None;
+            continue;
         }
+        let same = match current_kind {
+            Some(k) if k == kind => true,
+            Some(_) => false,
+            None => false,
+        };
+        if same {
+            current.push(ch);
+        } else {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            current.push(ch);
+            current_kind = Some(kind);
+        }
+        let _ = preserve_spaces;
     }
     if !current.is_empty() {
         tokens.push(current);

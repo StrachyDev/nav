@@ -38,11 +38,11 @@ pub use style::{
     AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
     BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,
     Color, ComputedStyle, Content, ContentAtom, CounterStyle, Dimension, Display, Edges,
-    FlexDirection, FlexWrap, FloatSide, FontStyle, FontWeight, GradientDirection, GradientStop,
-    GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient, MarginValue, Margins,
-    MathOp, MaxHeight, MinHeight, ObjectFit, Overflow, Padding, Position, ScrollSnapAlign,
-    ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize,
-    VerticalAlign, Visibility, WhiteSpace,
+    FlexDirection, FlexWrap, FloatSide, FontFamily, FontStyle, FontWeight, GradientDirection,
+    GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight, LinearGradient,
+    MarginValue, Margins, MathOp, MaxHeight, MinHeight, ObjectFit, Overflow, Padding, Position,
+    ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth,
+    TrackSize, VerticalAlign, Visibility, WhiteSpace,
 };
 pub use stylesheet::{
     StyleSheet, StyleSource, style_sources_from_document, stylesheets_from_document,
