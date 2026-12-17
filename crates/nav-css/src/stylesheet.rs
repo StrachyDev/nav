@@ -961,6 +961,8 @@ fn parse_declaration(
         vec![Declaration::MaxHeight(parse_max_height(input)?)]
     } else if name.eq_ignore_ascii_case("min-height") {
         vec![Declaration::MinHeight(parse_min_height(input)?)]
+    } else if name.eq_ignore_ascii_case("grid-template") {
+        parse_grid_template_shorthand(input)?
     } else if name.eq_ignore_ascii_case("grid-template-columns") {
         vec![Declaration::GridTemplateColumns(parse_grid_template(
             input,
@@ -2845,6 +2847,120 @@ fn parse_flex_wrap(input: &mut Parser<'_>) -> Result<FlexWrap, ParseError<()>> {
 /// The maximum number of explicit grid tracks kept in one direction.
 const MAX_GRID_TRACKS: usize = 64;
 
+/// Parses the `grid-template` shorthand into rows, columns and named areas.
+///
+/// The `<rows> / <columns>` form is supported; quoted strings in the rows
+/// part become a `grid-template-areas` value. This is the form used by site
+/// shells such as Wikipedia's Vector skin.
+fn parse_grid_template_shorthand(
+    input: &mut Parser<'_>,
+) -> Result<Vec<Declaration>, ParseError<()>> {
+    let start = input.position();
+    // Both halves are parsed from the slice, so drain the original parser.
+    while input.next().is_ok() {}
+    let value = input.slice_from(start);
+
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(vec![
+            Declaration::GridTemplateRows(Vec::new()),
+            Declaration::GridTemplateColumns(Vec::new()),
+            Declaration::GridTemplateAreas(Vec::new()),
+        ]);
+    }
+
+    let slash = find_grid_template_slash(value).ok_or_else(ParseError::unexpected_token)?;
+    let (rows_part, columns_part) = value.split_at(slash);
+    let columns_part = &columns_part[1..];
+
+    let mut rows_parser = Parser::new(rows_part);
+    let mut areas = Vec::new();
+    let mut rows = Vec::new();
+    while !rows_parser.is_exhausted() {
+        if let Ok(row) = rows_parser.try_parse(|parser| {
+            let Token::QuotedString(name) = parser.next()? else {
+                return Err(ParseError::<()>::unexpected_token());
+            };
+            Ok(parse_grid_area_row(name.as_ref()))
+        }) {
+            areas.push(row);
+            continue;
+        }
+        // Line names like `[header]` can appear in `grid-template`; ignore them
+        // for now and keep parsing the track size that follows.
+        if rows_parser
+            .try_parse(|parser| {
+                parser.expect_square_bracket_block()?;
+                parser.parse_nested_block::<_, (), ParseError<()>>(|nested| {
+                    while nested.next().is_ok() {}
+                    Ok(())
+                })
+            })
+            .is_ok()
+        {
+            continue;
+        }
+        rows.push(parse_grid_track_size(&mut rows_parser)?);
+    }
+    rows_parser.expect_exhausted()?;
+
+    let mut columns_parser = Parser::new(columns_part);
+    let columns = parse_grid_template(&mut columns_parser)?;
+
+    if areas
+        .first()
+        .is_some_and(|first| areas.iter().any(|row| row.len() != first.len()))
+    {
+        return Err(ParseError::unexpected_token());
+    }
+
+    Ok(vec![
+        Declaration::GridTemplateRows(rows),
+        Declaration::GridTemplateColumns(columns),
+        Declaration::GridTemplateAreas(areas),
+    ])
+}
+
+/// Locates the `/` separating the two halves of a `grid-template` value,
+/// ignoring slashes inside strings and functions such as `minmax()`.
+fn find_grid_template_slash(value: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut depth = 0_u32;
+    let mut escaped = false;
+    for (index, byte) in value.bytes().enumerate() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses one quoted row of `grid-template-areas`.
+fn parse_grid_area_row(name: &str) -> Vec<Box<str>> {
+    name.split_ascii_whitespace()
+        .map(|cell| {
+            if cell.bytes().all(|byte| byte == b'.') {
+                Box::<str>::from("")
+            } else {
+                Box::<str>::from(cell)
+            }
+        })
+        .collect()
+}
+
 /// Parses `grid-template-columns` and `grid-template-rows`.
 fn parse_grid_template(input: &mut Parser<'_>) -> Result<Vec<TrackSize>, ParseError<()>> {
     if input
@@ -2967,11 +3083,21 @@ fn parse_grid_track_breadth(input: &mut Parser<'_>) -> Result<TrackBreadth, Pars
                 Ok(TrackBreadth::Px(*value))
             } else if unit.eq_ignore_ascii_case("fr") {
                 Ok(TrackBreadth::Fr(*value))
+            } else if unit.eq_ignore_ascii_case("rem") {
+                // Declarations containing `rem` are resolved to pixels before
+                // this parser sees them.
+                Ok(TrackBreadth::Px(*value))
             } else {
                 Err(ParseError::unexpected_token())
             }
         }
-        Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Ok(TrackBreadth::Auto),
+        Token::Ident(name)
+            if name.eq_ignore_ascii_case("auto")
+                || name.eq_ignore_ascii_case("min-content")
+                || name.eq_ignore_ascii_case("max-content") =>
+        {
+            Ok(TrackBreadth::Auto)
+        }
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -3145,14 +3271,7 @@ fn parse_grid_template_areas(input: &mut Parser<'_>) -> Result<Vec<Vec<Box<str>>
         let Token::QuotedString(value) = input.next()? else {
             return Err(ParseError::unexpected_token());
         };
-        let mut row = Vec::new();
-        for cell in value.split_ascii_whitespace() {
-            if cell.bytes().all(|byte| byte == b'.') {
-                row.push(Box::<str>::from(""));
-            } else {
-                row.push(Box::<str>::from(cell));
-            }
-        }
+        let row = parse_grid_area_row(value.as_ref());
         if row.is_empty() {
             return Err(ParseError::unexpected_token());
         }

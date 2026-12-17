@@ -2344,6 +2344,60 @@ fn parses_grid_templates_and_spans() {
 }
 
 #[test]
+fn parses_grid_template_shorthand_with_rem_and_areas() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template:min-content 1fr min-content/12.25rem minmax(0,1fr)",
+        )],
+    );
+    let named = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "grid-template:\"side main\" 1fr \"footer footer\" auto/8rem minmax(0,1fr)",
+        )],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    let computed = style(&tree, grid);
+    assert_eq!(
+        computed.grid_template_rows,
+        vec![TrackSize::Auto, TrackSize::Fr(1.0), TrackSize::Auto]
+    );
+    assert_eq!(
+        computed.grid_template_columns,
+        vec![TrackSize::Px(196.0), TrackSize::Fr(1.0)]
+    );
+
+    let computed = style(&tree, named);
+    assert_eq!(
+        computed.grid_template_rows,
+        vec![TrackSize::Fr(1.0), TrackSize::Auto]
+    );
+    assert_eq!(
+        computed.grid_template_columns,
+        vec![TrackSize::Px(128.0), TrackSize::Fr(1.0)]
+    );
+    assert_eq!(
+        computed.grid_template_areas,
+        vec![
+            vec![Box::<str>::from("side"), Box::<str>::from("main")],
+            vec![Box::<str>::from("footer"), Box::<str>::from("footer")],
+        ]
+    );
+}
+
+#[test]
 fn parses_grid_line_placement_and_spans() {
     let mut document = Document::new();
     let root = document.root();
