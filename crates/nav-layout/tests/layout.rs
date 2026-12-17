@@ -5102,3 +5102,50 @@ fn text_indent_offsets_only_the_first_line() {
         "wrapped lines should not be indented: {lines:?}"
     );
 }
+#[test]
+fn word_spacing_adds_space_between_words() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let a = element(
+        &mut document,
+        body,
+        "p",
+        &[(
+            "style",
+            "margin:0;width:400px;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, a, "hello world");
+    let b = element(
+        &mut document,
+        body,
+        "p",
+        &[(
+            "style",
+            "margin:0;width:400px;font-size:16px;line-height:20px;word-spacing:20px",
+        )],
+    );
+    text(&mut document, b, "hello world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let widths: Vec<(f32, f32)> = layout
+        .boxes()
+        .iter()
+        .filter_map(|b| b.text().map(|t| (t.to_owned(), b.content())))
+        .filter(|(t, _)| t.contains("hello") && t.contains("world"))
+        .map(|(_, r)| (r.y, r.width))
+        .collect();
+    assert_eq!(widths.len(), 2, "expected two lines: {widths:?}");
+    let mut widths = widths;
+    widths.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let normal = widths[0].1;
+    let spaced = widths[1].1;
+    assert!(
+        spaced > normal + 10.0,
+        "word spacing should widen text: normal={normal} spaced={spaced}"
+    );
+}

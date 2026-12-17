@@ -4240,7 +4240,8 @@ impl LayoutTree {
 
         let text_engine = Arc::clone(&self.text);
         let text_style = text_style(&style);
-        let space_advance = text_engine.advance(' ', text_style);
+        let space_advance = text_engine.advance(' ', text_style) + style.word_spacing;
+        let word_spacing = style.word_spacing;
         let line_h = used_line_height(&text_engine, &style);
         inline.ensure_band_for(line_h);
         let wraps = !matches!(style.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
@@ -4314,7 +4315,10 @@ impl LayoutTree {
                     // Emit spaces literally.
                     for ch in token.chars() {
                         let ch = if ch == '\t' { ' ' } else { ch };
-                        let adv = text_engine.advance(ch, text_style);
+                        let mut adv = text_engine.advance(ch, text_style);
+                        if is_collapsible_space(ch) {
+                            adv += word_spacing;
+                        }
                         if wraps
                             && inline.x > inline.start_x
                             && inline.x + adv > limit + Self::LINE_BREAK_EPSILON

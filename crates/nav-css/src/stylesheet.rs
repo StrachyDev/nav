@@ -953,6 +953,8 @@ fn parse_declaration(
         vec![Declaration::LineClamp(parse_line_clamp(input)?)]
     } else if name.eq_ignore_ascii_case("letter-spacing") {
         vec![Declaration::LetterSpacing(parse_letter_spacing(input)?)]
+    } else if name.eq_ignore_ascii_case("word-spacing") {
+        vec![Declaration::WordSpacing(parse_word_spacing(input)?)]
     } else if name.eq_ignore_ascii_case("text-transform") {
         vec![Declaration::TextTransform(parse_text_transform(input)?)]
     } else if name.eq_ignore_ascii_case("text-decoration") {
@@ -1901,6 +1903,16 @@ fn parse_letter_spacing(input: &mut Parser<'_>) -> Result<LetterSpacingSpec, Par
         Token::Number { value, .. } if *value == 0.0 => Ok(LetterSpacingSpec::Px(0.0)),
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_word_spacing(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(0.0);
+    }
+    parse_length(input)
 }
 
 fn parse_text_transform(input: &mut Parser<'_>) -> Result<TextTransform, ParseError<()>> {

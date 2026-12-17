@@ -1908,6 +1908,25 @@ fn parses_text_indent() {
 }
 
 #[test]
+fn parses_word_spacing() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let spaced = element(&mut document, body, "div", &[("style", "word-spacing:4px")]);
+    let normal = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "word-spacing:normal")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, spaced).word_spacing, 4.0);
+    assert_eq!(style(&tree, normal).word_spacing, 0.0);
+}
+
+#[test]
 fn parses_overflow_wrap_and_word_break() {
     let mut document = Document::new();
     let root = document.root();
