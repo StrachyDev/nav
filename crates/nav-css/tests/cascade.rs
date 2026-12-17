@@ -3516,3 +3516,27 @@ fn parses_box_shadows_and_dashed_borders() {
     assert_eq!(dashed_style.border_edges().top, 4.0);
     assert_eq!(dashed_style.border_edges().bottom, 4.0);
 }
+#[test]
+fn parses_text_decoration_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let underline = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "text-decoration-line:underline")],
+    );
+    let none = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "text-decoration-line:none")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert!(style(&tree, underline).text_decoration.underline);
+    assert!(!style(&tree, underline).text_decoration.line_through);
+    assert!(!style(&tree, none).text_decoration.any());
+}

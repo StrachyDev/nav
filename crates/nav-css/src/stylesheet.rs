@@ -959,6 +959,10 @@ fn parse_declaration(
         vec![Declaration::TextTransform(parse_text_transform(input)?)]
     } else if name.eq_ignore_ascii_case("text-decoration") {
         vec![Declaration::TextDecoration(parse_text_decoration(input)?)]
+    } else if name.eq_ignore_ascii_case("text-decoration-line") {
+        vec![Declaration::TextDecoration(parse_text_decoration_line(
+            input,
+        )?)]
     } else if name.eq_ignore_ascii_case("width") {
         vec![Declaration::Width(parse_dimension(input)?)]
     } else if name.eq_ignore_ascii_case("height") {
@@ -1924,6 +1928,26 @@ fn parse_text_transform(input: &mut Parser<'_>) -> Result<TextTransform, ParseEr
         "capitalize" => Ok(TextTransform::Capitalize),
         _ => Err(ParseError::unexpected_token()),
     }
+}
+
+fn parse_text_decoration_line(input: &mut Parser<'_>) -> Result<TextDecoration, ParseError<()>> {
+    let mut decoration = TextDecoration::NONE;
+    let mut seen = false;
+    while !input.is_exhausted() {
+        let name = input.expect_ident()?.to_ascii_lowercase();
+        seen = true;
+        match name.as_str() {
+            "none" => decoration = TextDecoration::NONE,
+            "underline" => decoration.underline = true,
+            "overline" => decoration.overline = true,
+            "line-through" => decoration.line_through = true,
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    if !seen {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(decoration)
 }
 
 fn parse_text_decoration(input: &mut Parser<'_>) -> Result<TextDecoration, ParseError<()>> {
