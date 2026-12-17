@@ -701,6 +701,9 @@ pub enum WhiteSpace {
     #[default]
     Normal,
     Nowrap,
+    Pre,
+    PreWrap,
+    PreLine,
 }
 
 /// Whether `width` refers to the content box or the border box.

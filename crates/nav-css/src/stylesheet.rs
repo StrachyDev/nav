@@ -114,6 +114,8 @@ ul, ol { margin: 16px 0; padding-left: 40px; }
 strong, b { font-weight: bold; }
 sup { vertical-align: super; }
 sub { vertical-align: sub; }
+pre, code, kbd, samp, tt { font-family: monospace; }
+pre { white-space: pre; margin: 16px 0; }
 "#;
 
 /// Cascade origin of a stylesheet.
@@ -2796,6 +2798,9 @@ fn parse_white_space(input: &mut Parser<'_>) -> Result<WhiteSpace, ParseError<()
     match name.as_str() {
         "normal" => Ok(WhiteSpace::Normal),
         "nowrap" => Ok(WhiteSpace::Nowrap),
+        "pre" => Ok(WhiteSpace::Pre),
+        "pre-wrap" => Ok(WhiteSpace::PreWrap),
+        "pre-line" => Ok(WhiteSpace::PreLine),
         _ => Err(ParseError::unexpected_token()),
     }
 }
