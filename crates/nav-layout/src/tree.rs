@@ -2104,11 +2104,43 @@ impl LayoutTree {
         } else {
             available
         };
-        let width = if intrinsic {
+        let mut width = if intrinsic {
             clamp_width(&style, auto_width, containing.width, extra)
         } else {
             resolve_content_width(&style, containing.width, available, auto_width)
         };
+        if matches!(
+            style.max_width,
+            Dimension::MinContent | Dimension::MaxContent
+        ) {
+            let children = self.boxes[box_id.index()].children.clone();
+            let v = match style.max_width {
+                Dimension::MinContent => self.min_content_width(&children),
+                _ => self.max_content_width(&children),
+            };
+            let v = if style.box_sizing == BoxSizing::BorderBox {
+                (v - extra).max(0.0)
+            } else {
+                v.max(0.0)
+            };
+            width = width.min(v.max(0.0));
+        }
+        if matches!(
+            style.min_width,
+            Dimension::MinContent | Dimension::MaxContent
+        ) {
+            let children = self.boxes[box_id.index()].children.clone();
+            let v = match style.min_width {
+                Dimension::MinContent => self.min_content_width(&children),
+                _ => self.max_content_width(&children),
+            };
+            let v = if style.box_sizing == BoxSizing::BorderBox {
+                (v - extra).max(0.0)
+            } else {
+                v.max(0.0)
+            };
+            width = width.max(v.max(0.0));
+        }
 
         // Automatic horizontal margins absorb the free space left in the
         // containing block. If both are automatic they share it equally, which
