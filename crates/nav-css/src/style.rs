@@ -246,6 +246,8 @@ pub enum Display {
     TableColumn,
     /// The element generates a column group box.
     TableColumnGroup,
+    /// The element generates a block-level box with a marker.
+    ListItem,
 }
 
 /// One side of a `minmax()` track.

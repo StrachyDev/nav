@@ -1623,7 +1623,7 @@ impl LayoutTree {
         }
 
         let mut kind = match style.display {
-            Display::Block => BoxKind::Block,
+            Display::Block | Display::ListItem => BoxKind::Block,
             Display::InlineBlock => BoxKind::InlineBlock,
             Display::Flex => BoxKind::Flex,
             Display::Grid => BoxKind::Grid,

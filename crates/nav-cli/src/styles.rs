@@ -65,6 +65,7 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
         Display::TableCell => "table-cell",
         Display::TableColumn => "table-column",
         Display::TableColumnGroup => "table-column-group",
+        Display::ListItem => "list-item",
     });
 
     output.push_str("; color: ");

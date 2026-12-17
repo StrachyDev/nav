@@ -1319,8 +1319,9 @@ fn parse_display(input: &mut Parser<'_>) -> Result<Display, ParseError<()>> {
         Ok(Display::Flex)
     } else if value.eq_ignore_ascii_case("grid") {
         Ok(Display::Grid)
-    } else if value.eq_ignore_ascii_case("flow-root") || value.eq_ignore_ascii_case("list-item") {
-        // Common block-like displays: render as block for now.
+    } else if value.eq_ignore_ascii_case("list-item") {
+        Ok(Display::ListItem)
+    } else if value.eq_ignore_ascii_case("flow-root") {
         Ok(Display::Block)
     } else if value.eq_ignore_ascii_case("box") || value.eq_ignore_ascii_case("-webkit-box") {
         // Legacy flexbox container. Treat it as a block so descendants are
