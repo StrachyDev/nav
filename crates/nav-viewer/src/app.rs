@@ -329,6 +329,12 @@ impl ViewerApp {
         Some((x / self.zoom, y / self.zoom + self.scroll_y))
     }
 
+    /// Scroll information used to shift `position: sticky` boxes when
+    /// painting and hit-testing, in CSS pixels.
+    fn sticky_scroll(&self) -> Option<(f32, f32)> {
+        Some((self.scroll_y, self.viewport().1 as f32 / self.zoom))
+    }
+
     fn max_scroll_y(&self) -> f32 {
         let viewport = self.viewport().1 as f32 / self.zoom;
         self.layout
@@ -597,10 +603,9 @@ impl ViewerApp {
         let Some((x, y)) = self.document_point() else {
             return;
         };
-        let node = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.hit_test(x, y, &self.scroll_x));
+        let node = self.layout.as_ref().and_then(|layout| {
+            layout.hit_test_at_scroll(x, y, &self.scroll_x, self.sticky_scroll())
+        });
         let Some(node) = node else {
             return;
         };
@@ -905,11 +910,14 @@ impl ViewerApp {
     fn link_under_cursor(&self) -> Option<Target> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        if let Some(url) = self.page().link_at(layout, x, y, &self.scroll_x) {
+        if let Some(url) =
+            self.page()
+                .link_at_with_scroll(layout, x, y, &self.scroll_x, self.sticky_scroll())
+        {
             return Some(Target::Url(url));
         }
         self.page()
-            .form_submission_at(layout, x, y, &self.scroll_x)
+            .form_submission_at_with_scroll(layout, x, y, &self.scroll_x, self.sticky_scroll())
             .map(Target::Form)
     }
 
@@ -917,7 +925,7 @@ impl ViewerApp {
     fn control_under_cursor(&self) -> Option<NodeId> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        let mut node = layout.hit_test(x, y, &self.scroll_x)?;
+        let mut node = layout.hit_test_at_scroll(x, y, &self.scroll_x, self.sticky_scroll())?;
         loop {
             if self.page().is_text_control(node) {
                 return Some(node);
@@ -968,7 +976,7 @@ impl ViewerApp {
     fn checkable_under_cursor(&self) -> Option<NodeId> {
         let layout = self.layout.as_ref()?;
         let (x, y) = self.document_point()?;
-        let mut node = layout.hit_test(x, y, &self.scroll_x)?;
+        let mut node = layout.hit_test_at_scroll(x, y, &self.scroll_x, self.sticky_scroll())?;
         loop {
             if self.page().is_checkable_control(node) {
                 return Some(node);

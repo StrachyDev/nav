@@ -17,7 +17,7 @@ mod layout;
 mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--timings] [--scripts] [--scripts-reference]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --scripts, runs the page's classic scripts before styling, as a browser does; --scripts-reference runs them in the reference interpreter.";
+const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--scroll-y pixels] [--timings] [--scripts] [--scripts-reference]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class; --scroll-y sets the document's vertical offset. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --scripts, runs the page's classic scripts before styling, as a browser does; --scripts-reference runs them in the reference interpreter.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -34,6 +34,7 @@ fn main() -> ExitCode {
     let mut viewport_height = 600.0_f32;
     let mut scroll_x_selector: Option<String> = None;
     let mut scroll_x_offset = 0.0_f32;
+    let mut scroll_y = 0.0_f32;
     while let Some(arg) = arguments.next() {
         match arg.to_string_lossy().as_ref() {
             "--out" => {
@@ -77,6 +78,15 @@ fn main() -> ExitCode {
                         scroll_x_offset = offset;
                     }
                     _ => return usage_error("--scroll-x expects a non-negative pixel offset"),
+                }
+            }
+            "--scroll-y" => {
+                let Some(value) = arguments.next() else {
+                    return usage_error("--scroll-y expects a non-negative number of pixels");
+                };
+                match value.to_string_lossy().parse::<f32>() {
+                    Ok(value) if value.is_finite() && value >= 0.0 => scroll_y = value,
+                    _ => return usage_error("--scroll-y expects a non-negative number of pixels"),
                 }
             }
             "--timings" => timings = true,
@@ -225,7 +235,7 @@ fn main() -> ExitCode {
                     &layout,
                     viewport_width as u32,
                     viewport_height as u32,
-                    0.0,
+                    scroll_y,
                     &scroll_x,
                     background,
                 );

@@ -183,6 +183,11 @@ pub enum Position {
     #[default]
     Static,
     Relative,
+    /// In flow like `relative`, but shifted to stay inside the scrollport
+    /// when scrolling passes its inset offsets, until its containing block
+    /// ends. The shift is applied at paint/hit-test time from the scroll
+    /// position, not in the cached layout.
+    Sticky,
     Absolute,
     Fixed,
 }

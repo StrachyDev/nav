@@ -1129,8 +1129,7 @@ fn parse_position(input: &mut Parser<'_>) -> Result<Position, ParseError<()>> {
         "relative" => Ok(Position::Relative),
         "absolute" => Ok(Position::Absolute),
         "fixed" => Ok(Position::Fixed),
-        // Sticky is common on modern sites; approximate as relative for now.
-        "sticky" => Ok(Position::Relative),
+        "sticky" => Ok(Position::Sticky),
         _ => Err(ParseError::unexpected_token()),
     }
 }

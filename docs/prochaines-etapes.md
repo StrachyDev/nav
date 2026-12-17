@@ -148,7 +148,9 @@ Fait :
   les boîtes absolues se résolvent contre la boîte de remplissage de l'ancêtre
   positionné le plus proche (ou le viewport à défaut), les boîtes fixes contre
   le viewport ; `static` et `relative` restent dans le flux, et les décalages de
-  `relative` sont appliqués après la disposition ;
+  `relative` sont appliqués après la disposition ; `sticky` reste aussi dans le
+  flux et garde la boîte visible selon `top`/`bottom` pendant le défilement,
+  sans dépasser son bloc conteneur (axe vertical seulement) ;
 - blocs `@media` : types `screen`/`all` (et `print` ignoré), conditions
   `min-width`/`max-width` en pixels, listes de requêtes et imbrication ;
   évalués par `StyleTree::compute_with_viewport`, avec 800 px par défaut ;
@@ -397,9 +399,9 @@ Reste à faire, par ordre d'utilité :
   absolues se résolvent contre l'ancêtre positionné le plus proche, les boîtes
   fixes contre le viewport, les décalages de `relative` sont appliqués après la
   disposition et les largeurs automatiques utilisent une approximation
-  shrink-to-fit ; `z-index`/`position: sticky` sont simplifiés (ordre
-  d'empilement entre enfants directs seulement, `sticky` traité comme
-  `relative`).
+  shrink-to-fit ; `z-index` est simplifié (ordre d'empilement entre enfants
+  directs seulement) et `position: sticky` ne gère que l'axe vertical, sans
+  conteneurs de défilement imbriqués.
 - Flexbox : sous-ensemble volontairement partiel (pas d'`align-content` ni
   d'alignement sur la ligne de base) ; `flex-basis` et le raccourci `flex`
   fixent la taille de base, `flex-grow` distribue l'espace libre, `flex-shrink`

@@ -259,6 +259,33 @@ fn zoomed_rendering_magnifies_the_page() {
 }
 
 #[test]
+fn sticky_header_stays_visible_when_scrolled() {
+    let page = PageLoader::offline().load_html(
+        Url::parse("https://example.com/").expect("URL"),
+        "<body style=\"margin:0;background:#ffffff\">\
+         <div style=\"height:40px\"></div>\
+         <div id=\"s\" style=\"position:sticky;top:5px;height:20px;background:#ff0000\"></div>\
+         <div style=\"height:400px\"></div></body>",
+    );
+    let none = HashMap::new();
+    let layout = page.layout_with_viewport(100.0, 100.0);
+    let pixel = |canvas: &nav_engine::Canvas, x: u32, y: u32| {
+        let index = ((y * canvas.width() + x) * 4) as usize;
+        canvas.pixels()[index..index + 3].to_vec()
+    };
+
+    // At the top the header sits at its normal-flow spot (y=40).
+    let top = page.render_layout_with_scroll_offsets(&layout, 100, 100, 0.0, &none);
+    assert_eq!(pixel(&top, 5, 45), vec![255, 0, 0]);
+
+    // After scrolling past it, the sticky shift keeps its top 5px below the
+    // viewport top, while its normal-flow spot no longer shows it.
+    let scrolled = page.render_layout_with_scroll_offsets(&layout, 100, 100, 60.0, &none);
+    assert_eq!(pixel(&scrolled, 5, 5), vec![255, 0, 0]);
+    assert_ne!(pixel(&scrolled, 5, 45), vec![255, 0, 0]);
+}
+
+#[test]
 fn web_pages_cannot_load_local_files() {
     let directory = test_dir("loader-file-isolation");
     let image_path = directory.join("secret.png");

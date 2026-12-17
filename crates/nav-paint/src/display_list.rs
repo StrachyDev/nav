@@ -249,13 +249,32 @@ impl DisplayList {
 
 /// Builds a display list from a laid-out tree.
 pub fn build_display_list(layout: &LayoutTree) -> DisplayList {
-    build_display_list_with_scroll(layout, &HashMap::new())
+    build_display_list_at_scroll(layout, &HashMap::new(), None)
 }
 
 /// Builds a display list with horizontal scroll offsets keyed by element node.
 pub fn build_display_list_with_scroll(
     layout: &LayoutTree,
     scroll_x: &HashMap<nav_dom::NodeId, f32>,
+) -> DisplayList {
+    build_display_list_at_scroll(layout, scroll_x, None)
+}
+
+/// Builds a display list with horizontal scroll offsets and with `position:
+/// sticky` boxes shifted for the current vertical scroll.
+pub fn build_display_list_sticky(
+    layout: &LayoutTree,
+    scroll_x: &HashMap<nav_dom::NodeId, f32>,
+    scroll_y: f32,
+    viewport_height: f32,
+) -> DisplayList {
+    build_display_list_at_scroll(layout, scroll_x, Some((scroll_y, viewport_height)))
+}
+
+fn build_display_list_at_scroll(
+    layout: &LayoutTree,
+    scroll_x: &HashMap<nav_dom::NodeId, f32>,
+    scroll: Option<(f32, f32)>,
 ) -> DisplayList {
     let mut list = DisplayList::with_text_engine(Arc::clone(layout.text_engine()));
     if let Some(root) = layout.root() {
@@ -266,7 +285,9 @@ pub fn build_display_list_with_scroll(
             PaintContext {
                 clip: None,
                 x_offset: 0.0,
+                y_offset: 0.0,
                 scroll_x,
+                scroll,
                 decoration: TextDecoration::NONE,
                 decoration_color: Color::BLACK,
                 opacity: 1.0,
@@ -280,7 +301,11 @@ pub fn build_display_list_with_scroll(
 struct PaintContext<'a> {
     clip: Option<Rect>,
     x_offset: f32,
+    /// Accumulated `position: sticky` shift inherited from ancestors.
+    y_offset: f32,
     scroll_x: &'a HashMap<nav_dom::NodeId, f32>,
+    /// Current document scroll and scrollport height for sticky boxes.
+    scroll: Option<(f32, f32)>,
     /// Decoration propagated from the nearest ancestor that declares one.
     decoration: TextDecoration,
     decoration_color: Color,
@@ -345,9 +370,18 @@ fn paint_box(
     list: &mut DisplayList,
     context: PaintContext<'_>,
 ) {
-    let Some(layout_box) = layout.get(id) else {
+    let Some(box_ref) = layout.get(id) else {
         return;
     };
+    // Sticky boxes keep their normal-flow position in the layout tree; shift
+    // a copy here so all painted rectangles (and the overflow clip derived
+    // from them) move with the current scroll. Descendants inherit the shift.
+    let sticky = context.scroll.map_or(0.0, |(scroll_y, height)| {
+        layout.sticky_dy(id, scroll_y, height)
+    });
+    let total_dy = context.y_offset + sticky;
+    let shifted = box_ref.translated_by(total_dy);
+    let layout_box = &shifted;
 
     let visible = !matches!(layout_box.style().visibility, nav_css::Visibility::Hidden);
     let opacity = (context.opacity * layout_box.style().opacity).clamp(0.0, 1.0);
@@ -406,7 +440,9 @@ fn paint_box(
     let child_context = PaintContext {
         clip: content_clip,
         x_offset: child_offset,
+        y_offset: total_dy,
         scroll_x: context.scroll_x,
+        scroll: context.scroll,
         decoration,
         decoration_color,
         opacity,

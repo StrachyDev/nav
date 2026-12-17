@@ -1872,6 +1872,27 @@ fn parses_position_and_insets_without_inheriting_them() {
 }
 
 #[test]
+fn parses_sticky_position() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let sticky = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:sticky;top:12px;bottom:5%")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, sticky).position, Position::Sticky);
+    assert_eq!(style(&tree, sticky).top, Dimension::Px(12.0));
+    assert_eq!(style(&tree, sticky).bottom, Dimension::Percent(5.0));
+    assert!(!style(&tree, sticky).position.is_out_of_flow());
+    assert!(style(&tree, sticky).position.is_positioned());
+}
+
+#[test]
 fn parses_column_flex_directions() {
     let mut document = Document::new();
     let root = document.root();

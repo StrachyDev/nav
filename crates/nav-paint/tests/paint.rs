@@ -9,7 +9,8 @@ use nav_css::{Color, StyleTree};
 use nav_dom::{Attribute, Document, NodeId};
 use nav_layout::{ImageData, LayoutTree};
 use nav_paint::{
-    DisplayItem, build_display_list, build_display_list_with_scroll, render_to_canvas,
+    DisplayItem, build_display_list, build_display_list_sticky, build_display_list_with_scroll,
+    render_to_canvas,
 };
 use nav_text::TextEngine;
 
@@ -28,6 +29,64 @@ fn text(document: &mut Document, parent: NodeId, value: &str) -> NodeId {
     let node = document.create_text(value);
     document.append_child(parent, node).expect("append");
     node
+}
+
+#[test]
+fn sticky_box_is_painted_at_the_scrolled_position() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:400px;margin:0")],
+    );
+    element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "height:30px;margin:0")],
+    );
+    element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "position:sticky;top:10px;height:20px;margin:0;background-color:#ff0000",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let plain = build_display_list(&layout);
+    let plain_y = plain
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::FillRect { rect, color, .. } if *color == Color::rgb(255, 0, 0) => {
+                Some(rect.y)
+            }
+            _ => None,
+        })
+        .expect("sticky background");
+
+    let scrolled = build_display_list_sticky(&layout, &HashMap::new(), 50.0, 600.0);
+    let scrolled_y = scrolled
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::FillRect { rect, color, .. } if *color == Color::rgb(255, 0, 0) => {
+                Some(rect.y)
+            }
+            _ => None,
+        })
+        .expect("sticky background");
+
+    assert_eq!(scrolled_y - plain_y, 30.0);
 }
 
 #[test]

@@ -101,6 +101,21 @@ impl LayoutBox {
         self.content
     }
 
+    /// Returns a copy whose boxes are shifted vertically by `dy`.
+    ///
+    /// Used to apply `position: sticky` at paint/hit-test time: the cached
+    /// layout keeps the normal-flow position, and only the painted and
+    /// hit-tested rectangles move. Edges are derived from `content`, so
+    /// shifting it moves the padding, border and margin boxes too.
+    pub fn translated_by(&self, dy: f32) -> Self {
+        if dy == 0.0 {
+            return self.clone();
+        }
+        let mut translated = self.clone();
+        translated.content.y += dy;
+        translated
+    }
+
     pub fn padding(&self) -> Edges {
         self.padding
     }
@@ -1297,6 +1312,14 @@ impl LayoutTree {
         self.boxes.get(id.index())
     }
 
+    /// Returns the box id for a DOM node, if it was laid out.
+    pub fn box_id_for_node(&self, node: NodeId) -> Option<BoxId> {
+        self.boxes
+            .iter()
+            .position(|b| b.node == Some(node))
+            .map(|index| BoxId(index as u32))
+    }
+
     pub fn boxes(&self) -> &[LayoutBox] {
         &self.boxes
     }
@@ -1393,6 +1416,54 @@ impl LayoutTree {
             .collect()
     }
 
+    /// Returns the vertical shift of a `position: sticky` box at scroll
+    /// offset `scroll_y` inside a scrollport `viewport_height` tall.
+    ///
+    /// The box stays at its normal-flow position until scrolling would carry
+    /// it past its `top`/`bottom` inset, then it is held there, but never
+    /// beyond the end of its containing block. Returns zero for every other
+    /// box. The layout tree keeps the unshifted position; paint and
+    /// hit-testing add this offset for the current scroll position.
+    pub fn sticky_dy(&self, id: BoxId, scroll_y: f32, viewport_height: f32) -> f32 {
+        let Some(b) = self.boxes.get(id.index()) else {
+            return 0.0;
+        };
+        if b.style.position != Position::Sticky {
+            return 0.0;
+        }
+        let margin = b.margin_box();
+        let natural_y = margin.y;
+        let mut y = natural_y;
+        if let Some(top) = b.style.top.resolve(viewport_height) {
+            y = y.max(scroll_y + top);
+        }
+        if let Some(bottom) = b.style.bottom.resolve(viewport_height) {
+            y = y.min(scroll_y + viewport_height - bottom - margin.height);
+        }
+        // The shift is confined to the containing block: the nearest block
+        // ancestor's content box, falling back to the initial block.
+        let mut ancestor = self.parents[id.index()];
+        let containing = loop {
+            match ancestor {
+                Some(parent) if self.boxes[parent.index()].is_block() => {
+                    break self.boxes[parent.index()].content;
+                }
+                Some(parent) => ancestor = self.parents[parent.index()],
+                None => {
+                    break Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: self.viewport_width,
+                        height: 1.0e9,
+                    };
+                }
+            }
+        };
+        y = y.max(containing.y);
+        y = y.min(containing.y + containing.height - margin.height);
+        y - natural_y
+    }
+
     /// Returns the DOM node of the box painted topmost at `(x, y)`.
     ///
     /// The point is in document coordinates (add the page scroll offset to a
@@ -1402,28 +1473,49 @@ impl LayoutTree {
     /// fragments report their text node; callers walk up the DOM to find the
     /// element they are interested in, such as a link.
     pub fn hit_test(&self, x: f32, y: f32, scroll_x: &HashMap<NodeId, f32>) -> Option<NodeId> {
+        self.hit_test_at_scroll(x, y, scroll_x, None)
+    }
+
+    /// Like [`Self::hit_test`], but also applies `position: sticky` offsets
+    /// for the current document scroll and scrollport height (both in CSS
+    /// pixels). Use this when the caller knows the scroll position.
+    pub fn hit_test_at_scroll(
+        &self,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        scroll: Option<(f32, f32)>,
+    ) -> Option<NodeId> {
         let mut hit = None;
         if let Some(root) = self.root {
-            self.hit_test_box(root, (x, y), None, 0.0, scroll_x, &mut hit);
+            self.hit_test_box(root, (x, y), None, 0.0, 0.0, scroll_x, scroll, &mut hit);
         }
         hit
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hit_test_box(
         &self,
         id: BoxId,
         point: (f32, f32),
         clip: Option<Rect>,
         x_offset: f32,
+        y_offset: f32,
         scroll_x: &HashMap<NodeId, f32>,
+        scroll: Option<(f32, f32)>,
         hit: &mut Option<NodeId>,
     ) {
         let Some(layout_box) = self.boxes.get(id.index()) else {
             return;
         };
+        let sticky = scroll.map_or(0.0, |(scroll_y, height)| {
+            self.sticky_dy(id, scroll_y, height)
+        });
+        let total_dy = y_offset + sticky;
         let border = layout_box.border_box();
         let shifted = Rect {
             x: border.x + x_offset,
+            y: border.y + total_dy,
             ..border
         };
         let visible = clip.is_none_or(|clip| clip.contains(point.0, point.1));
@@ -1443,6 +1535,7 @@ impl LayoutTree {
             let padding = layout_box.padding_box();
             let mut rect = Rect {
                 x: padding.x + x_offset,
+                y: padding.y + total_dy,
                 ..padding
             };
             if !clip_x {
@@ -1468,7 +1561,16 @@ impl LayoutTree {
                 .copied()
                 .unwrap_or(0.0);
         for &child in &layout_box.children {
-            self.hit_test_box(child, point, child_clip, child_offset, scroll_x, hit);
+            self.hit_test_box(
+                child,
+                point,
+                child_clip,
+                child_offset,
+                total_dy,
+                scroll_x,
+                scroll,
+                hit,
+            );
         }
     }
 

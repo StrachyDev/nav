@@ -15,7 +15,7 @@ use nav_html::{ParseOptions, ParsedDocument, QuirksMode, parse_with_options};
 use nav_layout::{ImageData, LayoutTree, ScrollableArea};
 use nav_net::{Fetcher, Url};
 use nav_paint::{
-    Canvas, build_display_list_with_scroll, paint_horizontal_scrollbar, paint_vertical_scrollbar,
+    Canvas, build_display_list_sticky, paint_horizontal_scrollbar, paint_vertical_scrollbar,
     render_to_canvas_scrolled,
 };
 use nav_text::TextEngine;
@@ -212,8 +212,21 @@ impl Page {
         y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Option<Url> {
+        self.link_at_with_scroll(layout, x, y, scroll_x, None)
+    }
+
+    /// Like [`Self::link_at`], but applies `position: sticky` offsets using
+    /// the current document scroll and scrollport height (CSS pixels).
+    pub fn link_at_with_scroll(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        scroll: Option<(f32, f32)>,
+    ) -> Option<Url> {
         let document = self.document();
-        let mut current = layout.hit_test(x, y, scroll_x);
+        let mut current = layout.hit_test_at_scroll(x, y, scroll_x, scroll);
         while let Some(node_id) = current {
             let node = document.node(node_id)?;
             if let NodeData::Element(element) = node.data()
@@ -241,7 +254,19 @@ impl Page {
         y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Option<Url> {
-        let mut current = layout.hit_test(x, y, scroll_x)?;
+        self.form_at_with_scroll(layout, x, y, scroll_x, None)
+    }
+
+    /// Like [`Self::form_at`], but applies `position: sticky` offsets.
+    pub fn form_at_with_scroll(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        scroll: Option<(f32, f32)>,
+    ) -> Option<Url> {
+        let mut current = layout.hit_test_at_scroll(x, y, scroll_x, scroll)?;
         loop {
             if forms::is_submit_control(self.document(), current) {
                 return self.form_for_control(current);
@@ -271,7 +296,20 @@ impl Page {
         y: f32,
         scroll_x: &HashMap<NodeId, f32>,
     ) -> Option<FormSubmission> {
-        let mut current = layout.hit_test(x, y, scroll_x)?;
+        self.form_submission_at_with_scroll(layout, x, y, scroll_x, None)
+    }
+
+    /// Like [`Self::form_submission_at`], but applies `position: sticky`
+    /// offsets.
+    pub fn form_submission_at_with_scroll(
+        &self,
+        layout: &LayoutTree,
+        x: f32,
+        y: f32,
+        scroll_x: &HashMap<NodeId, f32>,
+        scroll: Option<(f32, f32)>,
+    ) -> Option<FormSubmission> {
+        let mut current = layout.hit_test_at_scroll(x, y, scroll_x, scroll)?;
         loop {
             if forms::is_submit_control(self.document(), current) {
                 return self.form_submission_for_control(current);
@@ -632,7 +670,7 @@ fn render_layout(
     background: nav_css::Color,
     zoom: f32,
 ) -> Canvas {
-    let mut list = build_display_list_with_scroll(layout, scroll_x);
+    let mut list = build_display_list_sticky(layout, scroll_x, scroll_y, height as f32 / zoom);
     if zoom != 1.0 {
         list = list.scaled(zoom);
     }

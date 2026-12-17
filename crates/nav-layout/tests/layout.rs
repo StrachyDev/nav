@@ -4164,6 +4164,74 @@ fn inline_text_flows_beside_a_left_float() {
 }
 
 #[test]
+fn sticky_box_stays_in_view_until_its_container_ends() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:400px;margin:0")],
+    );
+    element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "height:30px;margin:0")],
+    );
+    let sticky = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "position:sticky;top:10px;height:20px;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let sticky_id = layout.box_id_for_node(sticky).expect("sticky box");
+    assert_eq!(
+        find_box_for_node(&layout, sticky)
+            .expect("sticky layout box")
+            .style()
+            .position,
+        nav_css::Position::Sticky
+    );
+
+    // Before scrolling far enough, the box stays at its normal-flow spot.
+    assert_eq!(layout.sticky_dy(sticky_id, 0.0, 600.0), 0.0);
+    // Once the top inset would be crossed, it is held 10px from the top.
+    assert_eq!(layout.sticky_dy(sticky_id, 50.0, 600.0), 30.0);
+    // It never leaves the 400px-tall container: the maximum shift places
+    // the 20px box against the container's bottom.
+    assert_eq!(layout.sticky_dy(sticky_id, 500.0, 600.0), 350.0);
+
+    // Hit-testing at the shifted position finds the sticky box, while the
+    // unshifted lookup does not.
+    let sticky_content = layout
+        .boxes()
+        .iter()
+        .find(|b| b.node() == Some(sticky))
+        .expect("sticky layout box")
+        .content();
+    let x = sticky_content.x + 5.0;
+    let y = sticky_content.y + 5.0;
+    let none = HashMap::new();
+    assert_eq!(layout.hit_test_at_scroll(x, y, &none, None), Some(sticky));
+    // Once scrolled, the box's visual rectangle has moved down: the old spot
+    // no longer hits it, and the shifted spot does.
+    assert_ne!(
+        layout.hit_test_at_scroll(x, y, &none, Some((50.0, 600.0))),
+        Some(sticky)
+    );
+    assert_eq!(
+        layout.hit_test_at_scroll(x, y + 30.0, &none, Some((50.0, 600.0))),
+        Some(sticky)
+    );
+}
+
+#[test]
 fn right_float_shortens_later_wider_paragraph() {
     // The float sits in a narrower plain wrapper, and the paragraph after
     // the wrapper is wider than the float's container: the float's right

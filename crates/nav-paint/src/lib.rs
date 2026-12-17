@@ -8,7 +8,8 @@ mod display_list;
 mod raster;
 
 pub use display_list::{
-    DisplayItem, DisplayList, build_display_list, build_display_list_with_scroll,
+    DisplayItem, DisplayList, build_display_list, build_display_list_sticky,
+    build_display_list_with_scroll,
 };
 pub use raster::{
     Canvas, Scrollbar, ScrollbarThumb, horizontal_scrollbar, paint_horizontal_scrollbar,
