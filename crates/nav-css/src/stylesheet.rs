@@ -933,6 +933,8 @@ fn parse_declaration(
         vec![Declaration::FontWeight(parse_font_weight(input)?)]
     } else if name.eq_ignore_ascii_case("font-style") {
         vec![Declaration::FontStyle(parse_font_style(input)?)]
+    } else if name.eq_ignore_ascii_case("font-family") {
+        vec![Declaration::FontFamily(parse_font_family(input)?)]
     } else if name.eq_ignore_ascii_case("line-height") {
         vec![Declaration::LineHeight(parse_line_height(input)?)]
     } else if name.eq_ignore_ascii_case("-webkit-line-clamp")
@@ -1917,6 +1919,48 @@ fn parse_font_style(input: &mut Parser<'_>) -> Result<FontStyle, ParseError<()>>
         "normal" => Ok(FontStyle::Normal),
         "italic" | "oblique" => Ok(FontStyle::Italic),
         _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn parse_font_family(input: &mut Parser<'_>) -> Result<crate::style::FontFamily, ParseError<()>> {
+    use crate::style::FontFamily;
+    let mut saw_any = false;
+    let mut result = FontFamily::SansSerif;
+    loop {
+        input.skip_whitespace();
+        let name = match input.next() {
+            Ok(Token::Ident(value)) => {
+                let mut name = value.to_string();
+                while let Ok(next) = input.try_parse(|input| input.expect_ident_cloned()) {
+                    name.push(' ');
+                    name.push_str(&next);
+                }
+                name
+            }
+            Ok(Token::QuotedString(value)) => value.to_string(),
+            Ok(Token::Comma) => continue,
+            Ok(_) => return Err(ParseError::unexpected_token()),
+            Err(_) => break,
+        };
+        if !saw_any {
+            saw_any = true;
+            let lower = name.trim().to_ascii_lowercase();
+            result = match lower.as_str() {
+                "serif" | "times" | "times new roman" | "georgia" | "palatino" => FontFamily::Serif,
+                "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
+                | "monaco" | "liberation mono" | "dejavu sans mono" => FontFamily::Monospace,
+                _ => FontFamily::SansSerif,
+            };
+        }
+        let _ = input.try_parse(|input| -> Result<(), ParseError<()>> {
+            input.expect_comma()?;
+            Ok(())
+        });
+    }
+    if saw_any {
+        Ok(result)
+    } else {
+        Err(ParseError::unexpected_token())
     }
 }
 

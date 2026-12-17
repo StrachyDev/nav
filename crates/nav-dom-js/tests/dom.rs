@@ -173,7 +173,7 @@ fn what_would_throw_a_dom_exception_is_refused() {
         "document.appendChild(document.createElement('i'))",
         "document.getElementById('a').setAttribute('a b', 'x')",
         "document.createElement('1x')",
-        "document.querySelector('input:checked')",
+        "document.querySelector('a:hover')",
         "document.querySelector('')",
         "document.body.outerHTML = 'x'",
         "document.getElementById('g').innerHTML = '<b>x</b>'",

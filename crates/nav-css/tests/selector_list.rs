@@ -29,7 +29,6 @@ fn matches_elements_for_the_dom() {
 #[test]
 fn refuses_what_it_would_answer_wrongly() {
     for text in [
-        "input:checked",
         "a:hover",
         "p::before",
         ":is(p, :focus)",
@@ -43,4 +42,24 @@ fn refuses_what_it_would_answer_wrongly() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn supports_checked_and_disabled() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = document.create_element("html", []);
+    let input = document.create_element(
+        "input",
+        [
+            Attribute::new("type", "checkbox"),
+            Attribute::new("checked", ""),
+        ],
+    );
+    document.append_child(root, html).expect("append");
+    document.append_child(html, input).expect("append");
+    let checked = SelectorList::parse("input:checked").expect("parses");
+    let disabled = SelectorList::parse("input:disabled").expect("parses");
+    assert!(checked.matches(&document, input));
+    assert!(!disabled.matches(&document, input));
 }

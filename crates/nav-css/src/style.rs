@@ -1122,6 +1122,15 @@ pub(crate) struct CounterChange {
     pub(crate) value: i32,
 }
 
+/// Generic font family selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontFamily {
+    #[default]
+    SansSerif,
+    Serif,
+    Monospace,
+}
+
 /// The style values needed by the first layout implementation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
@@ -1146,6 +1155,7 @@ pub struct ComputedStyle {
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub font_style: FontStyle,
+    pub font_family: FontFamily,
     pub line_height: LineHeight,
     /// Maximum number of lines painted by `-webkit-line-clamp`. Only applies
     /// to block containers whose children are inline.
@@ -1251,6 +1261,7 @@ impl ComputedStyle {
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             font_style: FontStyle::Normal,
+            font_family: FontFamily::SansSerif,
             line_height: LineHeight::Normal,
             line_clamp: None,
             letter_spacing: 0.0,
@@ -1345,6 +1356,7 @@ impl ComputedStyle {
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
+            font_family: parent.font_family,
             line_height: parent.line_height,
             line_clamp: None,
             letter_spacing: parent.letter_spacing,
@@ -1493,6 +1505,7 @@ impl ComputedStyle {
             }
             Declaration::FontWeight(value) => self.font_weight = *value,
             Declaration::FontStyle(value) => self.font_style = *value,
+            Declaration::FontFamily(value) => self.font_family = *value,
             Declaration::LineHeight(value) => *line_height = Some(*value),
             Declaration::LineClamp(value) => self.line_clamp = *value,
             Declaration::LetterSpacing(value) => *letter_spacing = Some(*value),
@@ -1695,6 +1708,7 @@ pub(crate) enum Declaration {
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
     FontStyle(FontStyle),
+    FontFamily(FontFamily),
     LineHeight(LineHeightSpec),
     LineClamp(Option<u32>),
     LetterSpacing(LetterSpacingSpec),

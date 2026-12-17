@@ -518,6 +518,9 @@ enum PseudoClass {
     Is(Vec<Selector>),
     Where(Vec<Selector>),
     Has(Vec<RelativeSelector>),
+    Checked,
+    Disabled,
+    Enabled,
     Never,
 }
 
@@ -531,6 +534,9 @@ impl PseudoClass {
             "only-child" => Self::OnlyChild,
             "first-of-type" => Self::FirstOfType,
             "last-of-type" => Self::LastOfType,
+            "checked" => Self::Checked,
+            "disabled" => Self::Disabled,
+            "enabled" => Self::Enabled,
             _ => Self::Never,
         }
     }
@@ -593,6 +599,9 @@ impl PseudoClass {
             Self::Has(selectors) => selectors
                 .iter()
                 .any(|relative| relative.matches_anchor(document, node)),
+            Self::Checked => is_checked(document, node),
+            Self::Disabled => is_disabled(document, node),
+            Self::Enabled => is_enabled(document, node),
             Self::Never => false,
         }
     }
@@ -673,6 +682,69 @@ fn is_child_at_edge(document: &Document, node: NodeId, edge: Edge) -> bool {
             .last()
             .is_some_and(|child| child == node),
     }
+}
+
+fn is_checked(document: &Document, node: NodeId) -> bool {
+    let Some(element) = element_data(document, node) else {
+        return false;
+    };
+    if !element.name().eq_ignore_ascii_case("input") {
+        // <option selected> is common, but checkbox/radio are the main case.
+        return element.name().eq_ignore_ascii_case("option")
+            && element.attribute("selected").is_some();
+    }
+    let kind = element
+        .attribute("type")
+        .unwrap_or("text")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(kind.as_str(), "checkbox" | "radio") && element.attribute("checked").is_some()
+}
+
+fn is_disabled(document: &Document, node: NodeId) -> bool {
+    let Some(element) = element_data(document, node) else {
+        return false;
+    };
+    if element.attribute("disabled").is_some() {
+        return true;
+    }
+    let name = element.name().to_ascii_lowercase();
+    if !matches!(
+        name.as_str(),
+        "input" | "select" | "textarea" | "button" | "option" | "optgroup"
+    ) {
+        return false;
+    }
+    // fieldset disabled propagates to descendant form controls (simplified).
+    let mut current = document.node(node).and_then(Node::parent);
+    while let Some(id) = current {
+        if let Some(ancestor) = element_data(document, id) {
+            if ancestor.name().eq_ignore_ascii_case("fieldset")
+                && ancestor.attribute("disabled").is_some()
+            {
+                return true;
+            }
+            if ancestor.name().eq_ignore_ascii_case("form") {
+                break;
+            }
+        }
+        current = document.node(id).and_then(Node::parent);
+    }
+    false
+}
+
+fn is_enabled(document: &Document, node: NodeId) -> bool {
+    let Some(element) = element_data(document, node) else {
+        return false;
+    };
+    let name = element.name().to_ascii_lowercase();
+    if !matches!(
+        name.as_str(),
+        "input" | "select" | "textarea" | "button" | "option" | "optgroup"
+    ) {
+        return false;
+    }
+    !is_disabled(document, node)
 }
 
 fn is_type_at_edge(document: &Document, node: NodeId, edge: Edge) -> bool {
