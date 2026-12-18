@@ -224,9 +224,10 @@ Responsabilité actuelle :
 - collecte ordonnée des sources de style : éléments `<style>` et
   `<link rel="stylesheet">` locaux du document ;
 - analyse d'un attribut `style` ;
-- blocs `@media` avec types `screen`/`all`/`print` et conditions
-  `min-width`/`max-width` en pixels, évalués contre la largeur de viewport
-  fournie au calcul des styles ;
+- blocs `@media` avec types `screen`/`all`/`print`, conditions
+  `min-width`/`max-width` en pixels et `prefers-color-scheme: dark | light`,
+  évalués contre la largeur de viewport et le schéma fournis au calcul des
+  styles ;
 - sélecteurs de type, universel, id, classe, attribut, descendant et
   combinateurs enfant, adjacent et général (`>`, `+`, `~`) ;
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
@@ -288,7 +289,8 @@ les sélecteurs et les valeurs typées sont implémentés dans `nav-css`.
 
 Limites volontaires : pas de pseudo-classes au-delà de la liste ci-dessus, pas
 d'attributs avec opérateurs autres que `=`, pas de conditions `@media` autres
-que `min-width`/`max-width` en pixels, `min()`/`max()` limités à quatre
+que `min-width`/`max-width` en pixels et `prefers-color-scheme: dark | light`,
+`min()`/`max()` limités à quatre
 arguments et `clamp()` à trois, pas d'unités autres que `px`, pourcentage et
 `rem` dans les fonctions mathématiques, pas de `em` en dehors de `font-size` et
 `line-height`, pas de pourcentages en dehors des propriétés dimensionnées et
@@ -895,7 +897,9 @@ source, et sert à compiler un `StyleProgram`. `Page` ne conserve pas l'AST apr�
 la compilation : il garde le programme compilé, qui sert à la cascade initiale
 comme aux restyles. `Page::stylesheet_count()` donne le nombre de feuilles
 auteur et `Page::styles_for_viewport(width)` réévalue les conditions `@media`
-sur l'IR, sans reparser le CSS.
+sur l'IR sans reparser le CSS, en conservant le schéma de couleurs courant ;
+`Page::set_prefers_dark` et `Page::set_viewport_width` restilisent la page
+en place.
 
 L'index par compound le plus à droite est construit une fois avec le programme.
 Les déclarations sont stockées dans une arène plate et `Declaration` fait
@@ -1063,8 +1067,8 @@ Tests présents :
 - extraction des feuilles `<style>` et des attributs `style` ;
 - sélecteurs de type, universel, id, classe, attribut, descendant et
   combinateurs `>`, `+` et `~` ;
-- blocs `@media` filtrés par type et largeur de viewport au moment de la
-  cascade ;
+- blocs `@media` filtrés par type, largeur de viewport et schéma de couleurs
+  au moment de la cascade ;
 - cascade par spécificité, ordre de source, `!important` et style inline ;
 - styles par défaut du navigateur et héritage ;
 - valeurs de couleurs, longueurs, marges et remplissages ;

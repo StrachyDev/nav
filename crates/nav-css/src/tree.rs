@@ -64,8 +64,19 @@ impl StyleTree {
         sheets: &[StyleSheet],
         viewport_width: f32,
     ) -> Self {
+        Self::compute_with_media(document, sheets, viewport_width, false)
+    }
+
+    /// Computes styles, evaluating media queries against `viewport_width` and
+    /// the user's `prefers-color-scheme` setting.
+    pub fn compute_with_media(
+        document: &Document,
+        sheets: &[StyleSheet],
+        viewport_width: f32,
+        prefers_dark: bool,
+    ) -> Self {
         let program = StyleProgram::from_sheet_refs(sheets);
-        Self::compute_with_program(document, &program, viewport_width)
+        Self::compute_with_program_and_media(document, &program, viewport_width, prefers_dark)
     }
 
     /// Computes styles from an already compiled [`StyleProgram`].
@@ -78,10 +89,26 @@ impl StyleTree {
         program: &StyleProgram,
         viewport_width: f32,
     ) -> Self {
-        Self::compute_with(document, program, viewport_width)
+        Self::compute_with_program_and_media(document, program, viewport_width, false)
     }
 
-    fn compute_with(document: &Document, program: &StyleProgram, viewport_width: f32) -> Self {
+    /// Computes styles from a compiled program for a viewport width and color
+    /// scheme preference.
+    pub fn compute_with_program_and_media(
+        document: &Document,
+        program: &StyleProgram,
+        viewport_width: f32,
+        prefers_dark: bool,
+    ) -> Self {
+        Self::compute_with(document, program, viewport_width, prefers_dark)
+    }
+
+    fn compute_with(
+        document: &Document,
+        program: &StyleProgram,
+        viewport_width: f32,
+        prefers_dark: bool,
+    ) -> Self {
         let initial = ComputedStyle::initial();
         let mut pool = StylePool::new(&initial);
         let mut style_ids = vec![0u32; document.node_count()];
@@ -103,6 +130,7 @@ impl StyleTree {
             let context = ComputeContext {
                 program,
                 viewport_width,
+                prefers_dark,
                 root_font_size,
             };
             let mut style = compute_style(document, root_element, &initial, &context, true);
@@ -126,6 +154,7 @@ impl StyleTree {
             let context = ComputeContext {
                 program,
                 viewport_width,
+                prefers_dark,
                 root_font_size,
             };
             for child in document.children(root_element) {
@@ -159,6 +188,7 @@ impl StyleTree {
         let context = ComputeContext {
             program,
             viewport_width,
+            prefers_dark,
             root_font_size,
         };
         for child in document.children(document.root()) {
@@ -240,6 +270,7 @@ struct Priority {
 struct ComputeContext<'a> {
     program: &'a StyleProgram,
     viewport_width: f32,
+    prefers_dark: bool,
     root_font_size: f32,
 }
 
@@ -587,7 +618,9 @@ fn has_pseudo_rules(
     context.program.candidates(element, &mut candidates);
     candidates.into_iter().any(|rule_index| {
         let rule = context.program.rule(rule_index);
-        context.program.media_matches(rule, context.viewport_width)
+        context
+            .program
+            .media_matches(rule, context.viewport_width, context.prefers_dark)
             && context.program.selectors(rule).iter().any(|selector| {
                 selector
                     .pseudo_element()
@@ -615,7 +648,10 @@ fn compute_cascade(
     context.program.candidates(element, &mut candidates);
     for &rule_index in &candidates {
         let rule = context.program.rule(rule_index);
-        if !context.program.media_matches(rule, context.viewport_width) {
+        if !context
+            .program
+            .media_matches(rule, context.viewport_width, context.prefers_dark)
+        {
             continue;
         }
         let specificity = context

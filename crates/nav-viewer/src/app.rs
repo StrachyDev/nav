@@ -1310,8 +1310,24 @@ impl ViewerApp {
             self.address_key(event, character.as_deref(), shortcut, shift);
         } else if self.focused_control.is_some() {
             self.form_field_key(event, character.as_deref(), shortcut, shift);
+        } else if !shortcut && !alt && !event.repeat && character.as_deref() == Some("t") {
+            self.toggle_color_scheme();
         } else {
             self.page_key(event, shift);
+        }
+    }
+
+    /// Switches between light and dark `prefers-color-scheme`, re-evaluating
+    /// every `@media` rule without reloading the document.
+    fn toggle_color_scheme(&mut self) {
+        let dark = !self.page().prefers_dark();
+        if self.page.page_mut().set_prefers_dark(dark) {
+            self.layout = None;
+            self.page_canvas = None;
+            self.show_status(format!(
+                "Schéma de couleurs : {}",
+                if dark { "sombre" } else { "clair" }
+            ));
         }
     }
 

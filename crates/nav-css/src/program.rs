@@ -144,10 +144,15 @@ impl StyleProgram {
         &self.declarations[rule.declarations.start as usize..rule.declarations.end as usize]
     }
 
-    pub(crate) fn media_matches(&self, rule: &CompiledRule, viewport_width: f32) -> bool {
+    pub(crate) fn media_matches(
+        &self,
+        rule: &CompiledRule,
+        viewport_width: f32,
+        prefers_dark: bool,
+    ) -> bool {
         self.media[rule.media.start as usize..rule.media.end as usize]
             .iter()
-            .all(|condition| condition.matches(viewport_width))
+            .all(|condition| condition.matches(viewport_width, prefers_dark))
     }
 
     pub(crate) fn declaration_count(&self) -> usize {

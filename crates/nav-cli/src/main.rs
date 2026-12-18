@@ -17,7 +17,7 @@ mod layout;
 mod styles;
 mod tree;
 
-const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--scroll-x selector=pixels] [--scroll-y pixels] [--timings] [--scripts] [--scripts-reference]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class; --scroll-y sets the document's vertical offset. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --scripts, runs the page's classic scripts before styling, as a browser does; --scripts-reference runs them in the reference interpreter.";
+const USAGE: &str = "usage: nav <file.html|url> [--out image.ppm|image.png] [--width pixels] [--height pixels] [--dark] [--scroll-x selector=pixels] [--scroll-y pixels] [--timings] [--scripts] [--scripts-reference]\n\nLoads a local UTF-8 HTML file, or a page by URL (http, https, file, data, about), parses it, computes styles and prints the document tree, computed styles and layout. --width and --height set the viewport dimensions. --dark evaluates @media (prefers-color-scheme: dark). --scroll-x applies a horizontal offset to an element selected by tag, #id, or .class; --scroll-y sets the document's vertical offset. With --out, renders the page to a PPM image, or PNG when the file name ends in .png. With --timings, prints the duration of the load, layout and render phases. With --scripts, runs the page's classic scripts before styling, as a browser does; --scripts-reference runs them in the reference interpreter.";
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -28,6 +28,7 @@ fn main() -> ExitCode {
 
     let mut out_path: Option<PathBuf> = None;
     let mut timings = false;
+    let mut prefers_dark = false;
     let mut scripts = false;
     let mut scripts_reference = false;
     let mut viewport_width = 800.0_f32;
@@ -90,6 +91,7 @@ fn main() -> ExitCode {
                 }
             }
             "--timings" => timings = true,
+            "--dark" => prefers_dark = true,
             "--scripts" => scripts = true,
             "--scripts-reference" => {
                 scripts = true;
@@ -116,7 +118,10 @@ fn main() -> ExitCode {
     };
     let load_time = load_start.elapsed();
     match loaded {
-        Ok((page, script_info)) => {
+        Ok((mut page, script_info)) => {
+            if prefers_dark {
+                page.set_prefers_dark(true);
+            }
             let origin = match page.source().path() {
                 Some(path) => path.display().to_string(),
                 None => page.url().to_string(),

@@ -439,6 +439,43 @@ fn font_family_stack_reaches_a_downloaded_web_font() {
 }
 
 #[test]
+fn toggles_prefers_color_scheme_without_reloading() {
+    let mut page = PageLoader::offline().load_html(
+        Url::parse("https://example.test/theme.html").expect("URL"),
+        "<!doctype html><style>body { background: white; color: black; } \
+         @media (prefers-color-scheme: dark) { \
+           body { background: black; color: white; } \
+         }</style><p>theme</p>",
+    );
+    let body = find_element(page.document(), page.document().root(), "body").expect("body");
+    assert_eq!(page.style(body).expect("style").color, Color::BLACK);
+    assert_eq!(
+        page.style(body).expect("style").background_color,
+        Color::WHITE
+    );
+    let light = page.render(120, 40);
+
+    assert!(page.set_prefers_dark(true));
+    assert!(page.prefers_dark());
+    assert!(!page.set_prefers_dark(true));
+    assert_eq!(page.style(body).expect("style").color, Color::WHITE);
+    assert_eq!(
+        page.style(body).expect("style").background_color,
+        Color::BLACK
+    );
+    // A render at a different viewport restyles from the compiled program; the
+    // color scheme preference must survive that recomputation too.
+    let dark = page.render(120, 40);
+    assert!(
+        light.pixels() != dark.pixels(),
+        "dark media rules should change painted pixels"
+    );
+
+    assert!(page.set_prefers_dark(false));
+    assert_eq!(page.style(body).expect("style").color, Color::BLACK);
+}
+
+#[test]
 fn web_pages_cannot_load_local_files() {
     let directory = test_dir("loader-file-isolation");
     let image_path = directory.join("secret.png");

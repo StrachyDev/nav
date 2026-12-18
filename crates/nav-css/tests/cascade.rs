@@ -1011,6 +1011,54 @@ fn applies_matching_media_queries() {
 }
 
 #[test]
+fn evaluates_prefers_color_scheme_media_queries() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media (prefers-color-scheme: dark) { p { color: white; } } \
+         @media (prefers-color-scheme: light) { \
+           p { color: black; background-color: rgb(17, 17, 17); } \
+         }",
+    )];
+
+    let light = StyleTree::compute_with_media(&document, &sheets, 800.0, false);
+    let dark = StyleTree::compute_with_media(&document, &sheets, 800.0, true);
+
+    assert_eq!(style(&light, paragraph).color, Color::BLACK);
+    assert_eq!(
+        style(&light, paragraph).background_color,
+        Color::rgb(17, 17, 17)
+    );
+    assert_eq!(style(&dark, paragraph).color, Color::WHITE);
+    assert_eq!(style(&dark, paragraph).background_color, Color::TRANSPARENT);
+}
+
+#[test]
+fn combines_color_scheme_with_width_and_media_type() {
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let paragraph = element(&mut document, body, "p", &[]);
+    let sheets = [StyleSheet::parse(
+        "@media screen and (prefers-color-scheme: dark) and (min-width: 600px) { \
+           p { color: red; } \
+         } \
+         @media print and (prefers-color-scheme: dark) { p { color: blue; } } \
+         @media (prefers-color-scheme: sepia) { p { color: green; } }",
+    )];
+
+    let narrow_dark = StyleTree::compute_with_media(&document, &sheets, 500.0, true);
+    let wide_dark = StyleTree::compute_with_media(&document, &sheets, 800.0, true);
+    let wide_light = StyleTree::compute_with_media(&document, &sheets, 800.0, false);
+
+    assert_eq!(style(&narrow_dark, paragraph).color, Color::BLACK);
+    assert_eq!(style(&wide_dark, paragraph).color, Color::RED);
+    assert_eq!(style(&wide_light, paragraph).color, Color::BLACK);
+}
+
+#[test]
 fn default_viewport_applies_matching_media_queries() {
     let mut document = Document::new();
     let root = document.root();

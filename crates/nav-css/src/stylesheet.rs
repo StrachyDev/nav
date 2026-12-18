@@ -134,18 +134,21 @@ enum MediaType {
     Unsupported,
 }
 
-/// A width feature inside a media query.
+/// A feature inside a media query.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum MediaFeature {
     MinWidth(f32),
     MaxWidth(f32),
+    /// `(prefers-color-scheme: dark)` or `: light)`.
+    PrefersColorScheme(bool),
 }
 
 impl MediaFeature {
-    fn matches(self, viewport_width: f32) -> bool {
+    fn matches(self, viewport_width: f32, prefers_dark: bool) -> bool {
         match self {
             Self::MinWidth(min) => viewport_width >= min,
             Self::MaxWidth(max) => viewport_width <= max,
+            Self::PrefersColorScheme(dark) => dark == prefers_dark,
         }
     }
 }
@@ -159,7 +162,7 @@ pub(crate) struct MediaQuery {
 }
 
 impl MediaQuery {
-    fn matches(&self, viewport_width: f32) -> bool {
+    fn matches(&self, viewport_width: f32, prefers_dark: bool) -> bool {
         let type_matches = match self.media_type.unwrap_or(MediaType::All) {
             MediaType::All | MediaType::Screen => true,
             MediaType::Print | MediaType::Unsupported => false,
@@ -168,7 +171,7 @@ impl MediaQuery {
             && self
                 .features
                 .iter()
-                .all(|feature| feature.matches(viewport_width))
+                .all(|feature| feature.matches(viewport_width, prefers_dark))
     }
 }
 
@@ -179,12 +182,12 @@ pub(crate) struct MediaCondition {
 }
 
 impl MediaCondition {
-    pub(crate) fn matches(&self, viewport_width: f32) -> bool {
+    pub(crate) fn matches(&self, viewport_width: f32, prefers_dark: bool) -> bool {
         self.queries.is_empty()
             || self
                 .queries
                 .iter()
-                .any(|query| query.matches(viewport_width))
+                .any(|query| query.matches(viewport_width, prefers_dark))
     }
 }
 
@@ -920,6 +923,18 @@ fn parse_media_feature(input: &mut Parser<'_>) -> Result<MediaFeature, ParseErro
     let name = input.expect_ident_cloned()?;
     input.expect_colon()?;
     input.skip_whitespace();
+
+    if name.eq_ignore_ascii_case("prefers-color-scheme") {
+        let value = input.expect_ident_cloned()?;
+        input.skip_whitespace();
+        input.expect_exhausted()?;
+        return match value.to_ascii_lowercase().as_str() {
+            "dark" => Ok(MediaFeature::PrefersColorScheme(true)),
+            "light" => Ok(MediaFeature::PrefersColorScheme(false)),
+            _ => Err(ParseError::unexpected_token()),
+        };
+    }
+
     let value = parse_non_negative_length(input)?;
     input.skip_whitespace();
     input.expect_exhausted()?;
