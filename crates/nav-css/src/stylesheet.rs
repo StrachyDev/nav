@@ -642,6 +642,7 @@ fn parse_font_face_block(input: &mut Parser<'_>) -> Option<FontFaceRule> {
             FontFaceDecl::Src(mut v) => sources.append(&mut v),
             FontFaceDecl::Weight(v) => weight = Some(v),
             FontFaceDecl::StyleItalic(v) => italic = v,
+            FontFaceDecl::Ignored => {}
         }
     }
 
@@ -662,6 +663,8 @@ enum FontFaceDecl {
     Src(Vec<String>),
     Weight(u16),
     StyleItalic(bool),
+    /// A descriptor Nav does not use yet; it must not invalidate the rule.
+    Ignored,
 }
 
 struct FontFaceBodyParser;
@@ -694,9 +697,12 @@ impl<'i> DeclarationParser<'i> for FontFaceBodyParser {
             "src" => Ok(FontFaceDecl::Src(parse_font_face_src(input))),
             "font-weight" => parse_font_face_weight(input).map(FontFaceDecl::Weight),
             "font-style" => parse_font_face_style(input).map(FontFaceDecl::StyleItalic),
+            // Real stylesheets emit descriptors such as `font-display`,
+            // `font-stretch`, `size-adjust` and `unicode-range`. Skipping them
+            // keeps the usable parts of the rule.
             _ => {
                 while input.next().is_ok() {}
-                Err(ParseError::unexpected_token())
+                Ok(FontFaceDecl::Ignored)
             }
         }
     }
@@ -728,47 +734,56 @@ fn parse_font_face_src(input: &mut Parser<'_>) -> Vec<String> {
     let mut out = Vec::new();
     loop {
         if let Ok(url) = input.try_parse(|input| {
-            input.expect_function_matching("url")?;
-            input.parse_nested_block(|input| {
-                if let Ok(s) = input.try_parse(|input| input.expect_string().map(|s| s.to_string()))
-                {
-                    return Ok(s);
+            // An unquoted `url(...)` is tokenized as UnquotedUrl, while a
+            // quoted one arrives as a function block. Google Fonts and most
+            // generated stylesheets use the unquoted form.
+            match input.next()? {
+                Token::UnquotedUrl(value) => Ok(value.to_string()),
+                Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                    input.parse_nested_block(|input| {
+                        if let Ok(s) =
+                            input.try_parse(|input| input.expect_string().map(|s| s.to_string()))
+                        {
+                            return Ok(s);
+                        }
+                        // Unquoted URL: collect raw tokens.
+                        let mut s = String::new();
+                        while let Ok(token) = input.next_including_whitespace_and_comments() {
+                            match token {
+                                Token::WhiteSpace(_) | Token::Comment(_) => {}
+                                Token::Ident(v) => s.push_str(v),
+                                Token::QuotedString(v) => s.push_str(v),
+                                Token::Number {
+                                    int_value: Some(v), ..
+                                } => s.push_str(&v.to_string()),
+                                Token::Number { value, .. } => s.push_str(&value.to_string()),
+                                Token::Delim(c) => s.push(*c),
+                                Token::Colon => s.push(':'),
+                                Token::Semicolon => s.push(';'),
+                                Token::Comma => s.push(','),
+                                Token::ParenthesisBlock
+                                | Token::SquareBracketBlock
+                                | Token::CurlyBracketBlock
+                                | Token::Function(_)
+                                | Token::BadUrl(_)
+                                | Token::BadString(_)
+                                | Token::CloseParenthesis
+                                | Token::CloseSquareBracket
+                                | Token::CloseCurlyBracket
+                                | Token::Dimension { .. }
+                                | Token::Percentage { .. } => {}
+                                _ => {}
+                            }
+                        }
+                        if s.is_empty() {
+                            Err(ParseError::<()>::unexpected_token())
+                        } else {
+                            Ok(s)
+                        }
+                    })
                 }
-                // Unquoted URL: collect raw tokens.
-                let mut s = String::new();
-                while let Ok(token) = input.next_including_whitespace_and_comments() {
-                    match token {
-                        Token::WhiteSpace(_) | Token::Comment(_) => {}
-                        Token::Ident(v) => s.push_str(v),
-                        Token::QuotedString(v) => s.push_str(v),
-                        Token::Number {
-                            int_value: Some(v), ..
-                        } => s.push_str(&v.to_string()),
-                        Token::Number { value, .. } => s.push_str(&value.to_string()),
-                        Token::Delim(c) => s.push(*c),
-                        Token::Colon => s.push(':'),
-                        Token::Semicolon => s.push(';'),
-                        Token::Comma => s.push(','),
-                        Token::ParenthesisBlock
-                        | Token::SquareBracketBlock
-                        | Token::CurlyBracketBlock
-                        | Token::Function(_)
-                        | Token::BadUrl(_)
-                        | Token::BadString(_)
-                        | Token::CloseParenthesis
-                        | Token::CloseSquareBracket
-                        | Token::CloseCurlyBracket
-                        | Token::Dimension { .. }
-                        | Token::Percentage { .. } => {}
-                        _ => {}
-                    }
-                }
-                if s.is_empty() {
-                    Err(ParseError::<()>::unexpected_token())
-                } else {
-                    Ok(s)
-                }
-            })
+                _ => Err(ParseError::<()>::unexpected_token()),
+            }
         }) {
             out.push(url);
             // consume optional format()/tech()
@@ -2330,9 +2345,11 @@ fn parse_font_style(input: &mut Parser<'_>) -> Result<FontStyle, ParseError<()>>
 }
 
 fn parse_font_family(input: &mut Parser<'_>) -> Result<crate::style::FontFamily, ParseError<()>> {
-    use crate::style::{FontFamily, GenericFontFamily};
+    use crate::style::{FontFamily, GenericFontFamily, as_generic_family};
+    let mut names: Vec<Box<str>> = Vec::new();
+    let mut generic = GenericFontFamily::SansSerif;
+    let mut saw_generic = false;
     let mut saw_any = false;
-    let mut result = FontFamily::Generic(GenericFontFamily::SansSerif);
     loop {
         input.skip_whitespace();
         let name = match input.next() {
@@ -2349,33 +2366,26 @@ fn parse_font_family(input: &mut Parser<'_>) -> Result<crate::style::FontFamily,
             Ok(_) => return Err(ParseError::unexpected_token()),
             Err(_) => break,
         };
-        if !saw_any {
-            saw_any = true;
-            let lower = name.trim().to_ascii_lowercase();
-            result = match lower.as_str() {
-                "sans-serif" | "system-ui" | "ui-sans-serif" | "arial" | "helvetica" => {
-                    FontFamily::Generic(GenericFontFamily::SansSerif)
-                }
-                "serif" | "times" | "times new roman" | "georgia" | "palatino" => {
-                    FontFamily::Generic(GenericFontFamily::Serif)
-                }
-                "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
-                | "monaco" | "liberation mono" | "dejavu sans mono" | "noto sans mono" => {
-                    FontFamily::Generic(GenericFontFamily::Monospace)
-                }
-                _ => FontFamily::Named(name.trim().into()),
-            };
+        saw_any = true;
+        if let Some(family) = as_generic_family(&name) {
+            generic = family;
+            saw_generic = true;
+        } else {
+            names.push(name.trim().into());
         }
         let _ = input.try_parse(|input| -> Result<(), ParseError<()>> {
             input.expect_comma()?;
             Ok(())
         });
     }
-    if saw_any {
-        Ok(result)
-    } else {
-        Err(ParseError::unexpected_token())
+    if !saw_any {
+        return Err(ParseError::unexpected_token());
     }
+    Ok(match names.len() {
+        0 => FontFamily::Generic(generic),
+        1 if !saw_generic => FontFamily::Named(names.pop().expect("one name")),
+        _ => FontFamily::Stack(names.into_boxed_slice(), generic),
+    })
 }
 
 fn parse_font_weight(input: &mut Parser<'_>) -> Result<FontWeight, ParseError<()>> {

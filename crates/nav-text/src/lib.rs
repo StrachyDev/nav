@@ -52,6 +52,9 @@ pub enum FontFamily {
     Monospace,
 }
 
+/// How many named families a `TextStyle` can try before its generic fallback.
+const MAX_NAMED_FAMILIES: usize = 8;
+
 fn family_hash(name: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in name.trim().as_bytes() {
@@ -75,8 +78,10 @@ pub struct TextStyle {
     pub face: FontFace,
     /// The generic family used to measure and rasterize glyphs.
     pub family: FontFamily,
-    /// Named CSS family hash (0 = none).
-    named_family: u64,
+    /// Hashes of the CSS `font-family` candidates, tried in order.
+    named_families: [u64; MAX_NAMED_FAMILIES],
+    /// How many entries of `named_families` are in use.
+    named_family_count: u8,
 }
 
 impl TextStyle {
@@ -88,7 +93,8 @@ impl TextStyle {
             letter_spacing: 0.0,
             face: FontFace::Regular,
             family: FontFamily::SansSerif,
-            named_family: 0,
+            named_families: [0; MAX_NAMED_FAMILIES],
+            named_family_count: 0,
         }
     }
 
@@ -116,9 +122,26 @@ impl TextStyle {
         self
     }
 
-    /// Selects a named CSS family. Matching is case-insensitive.
+    /// Selects one named CSS family. Matching is case-insensitive.
     pub fn with_family_name(mut self, name: Option<&str>) -> Self {
-        self.named_family = name.map(family_hash).unwrap_or(0);
+        self.named_families = [0; MAX_NAMED_FAMILIES];
+        self.named_family_count = 0;
+        if let Some(name) = name {
+            self.named_families[0] = family_hash(name);
+            self.named_family_count = 1;
+        }
+        self
+    }
+
+    /// Selects an ordered list of named CSS families. The first family the
+    /// text engine actually has is used; otherwise the generic family applies.
+    pub fn with_family_names(mut self, names: &[Box<str>]) -> Self {
+        self.named_families = [0; MAX_NAMED_FAMILIES];
+        self.named_family_count = 0;
+        for name in names.iter().take(MAX_NAMED_FAMILIES) {
+            self.named_families[self.named_family_count as usize] = family_hash(name);
+            self.named_family_count += 1;
+        }
         self
     }
 
@@ -248,9 +271,9 @@ struct FontFamilies {
 
 impl FontFamilies {
     fn font(&self, style: TextStyle) -> &Font {
-        if style.named_family != 0 {
+        for &hash in &style.named_families[..style.named_family_count as usize] {
             for named in &self.named {
-                if named.name_hash == style.named_family {
+                if named.name_hash == hash {
                     return named.set.font(style.face);
                 }
             }
@@ -616,5 +639,33 @@ mod tests {
         // Unknown name falls back to generic family.
         let fallback = base.with_family_name(Some("Nope"));
         assert!((engine.text_width("WWWW", fallback) - before).abs() < 0.01);
+    }
+
+    #[test]
+    fn named_family_stack_uses_the_first_available_font() {
+        let engine = TextEngine::embedded();
+        let base = TextStyle::new(16.0).with_family(FontFamily::SansSerif);
+        let generic = engine.text_width("WWWW", base);
+        let web = WebFont::new(
+            "Quicksand",
+            FontFace::Regular,
+            EMBEDDED_MONO_REGULAR.to_vec(),
+        );
+        let engine = engine.with_web_fonts(vec![web]);
+
+        let stack = [
+            "Caviar Dreams".to_owned().into_boxed_str(),
+            "Quicksand".to_owned().into_boxed_str(),
+        ];
+        let used = engine.text_width("WWWW", base.with_family_names(&stack));
+        assert!((used - generic).abs() > 0.1, "second font should be used");
+
+        let missing = [
+            "Caviar Dreams".to_owned().into_boxed_str(),
+            "Unknown Font".to_owned().into_boxed_str(),
+        ];
+        assert!(
+            (engine.text_width("WWWW", base.with_family_names(&missing)) - generic).abs() < 0.01
+        );
     }
 }

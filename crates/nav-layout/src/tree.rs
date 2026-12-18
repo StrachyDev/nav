@@ -284,12 +284,10 @@ impl LayoutBox {
         font_family(&self.style)
     }
 
-    /// The named CSS family used to measure and paint this box's text, if any.
-    pub fn text_family_name(&self) -> Option<&str> {
-        match &self.style.font_family {
-            nav_css::FontFamily::Named(name) => Some(name.as_ref()),
-            nav_css::FontFamily::Generic(_) => None,
-        }
+    /// The named CSS families to try when measuring and painting this box's
+    /// text, in source order.
+    pub fn text_family_names(&self) -> &[Box<str>] {
+        self.style.font_family.named_families()
     }
 
     /// Decoration lines declared on this box.
@@ -376,15 +374,11 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
 
 /// The text measurement style derived from a computed style.
 fn text_style(style: &ComputedStyle) -> TextStyle {
-    let name = match &style.font_family {
-        nav_css::FontFamily::Named(n) => Some(n.as_ref()),
-        nav_css::FontFamily::Generic(_) => None,
-    };
     TextStyle::new(style.font_size)
         .with_letter_spacing(style.letter_spacing)
         .with_face(font_face(style))
         .with_family(font_family(style))
-        .with_family_name(name)
+        .with_family_names(style.font_family.named_families())
 }
 
 fn font_family(style: &ComputedStyle) -> nav_text::FontFamily {

@@ -386,7 +386,7 @@ Reste à faire, par ordre d'utilité :
 
 ## Limites connues
 
-- Police unique Noto Sans embarquée, déclinée en quatre faces (regular, bold, italic, bold-italic) ; pas de sélection par famille. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
+- Noto Sans et Noto Sans Mono embarquées (quatre faces chacune), plus les familles nommées chargées par `@font-face` ; les listes `font-family` sont essayées dans l'ordre avant le repli générique, mais sans `local()`, `format()`/`unicode-range` réels ni plages de weight/style (correspondance simple sur quatre faces) et sans chaîne de repli système. Le backend bitmap 5x7 ne couvre que l'ASCII et sert de repli déterministe.
 - Pas de shaping, bidi, ligatures ni scripts complexes ; les avances sont calculées caractère par caractère avec le crénage simple fourni par la police.
 - `line-height` positionne les glyphes avec un demi-interligne ; `normal` utilise les métriques de la police embarquée (le backend bitmap garde `font-size * 1.2`).
 - Clipping du viewport et `overflow: hidden` ; défilement horizontal par conteneur disponible dans le viewer avec un geste horizontal ou Maj + molette, capture d'un offset dans la CLI ; snap horizontal limité aux enfants directs et alignements start/center/end ; barres de défilement superposées avec pouce déplaçable et clic sur la piste, sans glisser natif du contenu.

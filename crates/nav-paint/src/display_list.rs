@@ -38,8 +38,9 @@ pub enum DisplayItem {
         letter_spacing: f32,
         face: FontFace,
         family: nav_text::FontFamily,
-        /// Named `font-family` used to select a loaded `@font-face`.
-        family_name: Option<Box<str>>,
+        /// Named `font-family` candidates, in order, used to select a loaded
+        /// `@font-face`.
+        family_names: Box<[Box<str>]>,
         clip: Option<Rect>,
     },
     /// Draw a decoded image scaled into a rectangle.
@@ -179,7 +180,7 @@ impl DisplayList {
                     letter_spacing,
                     face,
                     family,
-                    family_name,
+                    family_names,
                     clip,
                 } => DisplayItem::Text {
                     x: x * factor,
@@ -191,7 +192,7 @@ impl DisplayList {
                     letter_spacing: letter_spacing * factor,
                     face: *face,
                     family: *family,
-                    family_name: family_name.clone(),
+                    family_names: family_names.clone(),
                     clip: scale_clip(*clip),
                 },
                 DisplayItem::Image {
@@ -1140,7 +1141,7 @@ fn paint_text(
     let line_height = layout_box.line_height();
     let face = layout_box.text_face();
     let family = layout_box.text_family();
-    let family_name = layout_box.text_family_name().map(Into::into);
+    let family_names: Box<[Box<str>]> = layout_box.text_family_names().into();
     list.push(DisplayItem::Text {
         x: rect.x + x_offset,
         y: rect.y,
@@ -1151,7 +1152,7 @@ fn paint_text(
         letter_spacing: layout_box.letter_spacing(),
         face,
         family,
-        family_name: family_name.clone(),
+        family_names: family_names.clone(),
         clip,
     });
 
@@ -1161,7 +1162,7 @@ fn paint_text(
             .with_letter_spacing(layout_box.letter_spacing())
             .with_face(face)
             .with_family(family)
-            .with_family_name(family_name.as_deref());
+            .with_family_names(&family_names);
         let metrics = list.text_engine().line_metrics(style);
         let natural_height = metrics.ascent + metrics.descent;
         let half_leading = ((line_height - natural_height) / 2.0).max(0.0);

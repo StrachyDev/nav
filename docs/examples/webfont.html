@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- Load through a URL so subresources are fetched: nav file:///.../webfont.html -->
+<meta charset="utf-8">
+<title>Nav web font example</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;700&display=swap">
+<style>
+  :root { --body-font: "Locally Missing", "Quicksand", sans-serif; }
+  body { font-family: var(--body-font); font-size: 42px; padding: 24px; }
+  strong { font-weight: 700; }
+</style>
+<h1>Quicksand via @font-face</h1>
+<p>The first family is unavailable, so Nav uses the downloaded Quicksand.</p>
+<p><strong>Bold text uses the 700 face.</strong></p>

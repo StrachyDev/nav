@@ -337,11 +337,20 @@ fn local_page_uses_a_custom_font_in_layout_and_paint() {
 
     let layout = page.layout(200.0);
     let list = build_display_list(&layout);
-    let family_name = list.items().iter().find_map(|item| match item {
-        DisplayItem::Text { family_name, .. } => family_name.as_deref(),
-        _ => None,
-    });
-    assert_eq!(family_name, Some("NavCustom"));
+    let family_names: Vec<&str> = list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Text { family_names, .. } => Some(
+                family_names
+                    .iter()
+                    .map(|name| name.as_ref())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_eq!(family_names, vec!["NavCustom"]);
 
     // The named family stays distinct from the generic fallback in paint.
     let normal = page.text_engine().text_width(
@@ -360,6 +369,72 @@ fn local_page_uses_a_custom_font_in_layout_and_paint() {
         page.render(200, 60).pixels(),
         generic_page.render(200, 60).pixels(),
         "custom font should change rasterized text"
+    );
+}
+
+#[test]
+fn font_family_stack_reaches_a_downloaded_web_font() {
+    let font_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../nav-text/assets/NotoSansMono-Regular.ttf");
+    let font_url = file_url(&font_path).expect("font URL");
+    let url = file_url(test_dir("loader-font-stack").join("page.html")).expect("page URL");
+
+    // Google Fonts serves rules like this: extra descriptors are common, and
+    // sites put a local font ahead of the family they downloaded.
+    let page = PageLoader::offline().load_html(
+        url.clone(),
+        format!(
+            "<!doctype html><style>\
+             @font-face {{ font-family: 'Quicksand'; font-style: normal; font-weight: 400; \
+             font-display: swap; src: url('{font_url}') format('truetype'); }}\
+             :root {{ --font-body: 'Caviar Dreams', 'Quicksand', ui-rounded, sans-serif; }}\
+             body {{ font-family: var(--font-body); font-size: 20px; }}\
+             </style><p>WWWW</p>"
+        ),
+    );
+
+    let stack: Vec<Box<str>> = ["Caviar Dreams", "Quicksand", "ui-rounded"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let layout = page.layout(200.0);
+    let list = build_display_list(&layout);
+    let painted_candidates: Vec<&str> = list
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::Text { family_names, .. } => Some(
+                family_names
+                    .iter()
+                    .map(|name| name.as_ref())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        painted_candidates,
+        stack.iter().map(AsRef::as_ref).collect::<Vec<_>>()
+    );
+
+    let generic = page.text_engine().text_width("WWWW", TextStyle::new(20.0));
+    let custom = page
+        .text_engine()
+        .text_width("WWWW", TextStyle::new(20.0).with_family_names(&stack));
+    assert!(
+        (custom - generic).abs() > 0.1,
+        "the second family in the stack should be used"
+    );
+
+    let without_web_font = PageLoader::offline().load_html(
+        url,
+        "<!doctype html><style>body { font-family: 'Caviar Dreams', sans-serif; \
+         font-size: 20px; }</style><p>WWWW</p>",
+    );
+    assert_ne!(
+        page.render(200, 60).pixels(),
+        without_web_font.render(200, 60).pixels(),
+        "the downloaded family should change painted glyphs"
     );
 }
 

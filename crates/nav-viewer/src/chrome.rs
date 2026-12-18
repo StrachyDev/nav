@@ -309,7 +309,7 @@ impl Chrome {
             letter_spacing: 0.0,
             face: FontFace::Regular,
             family: nav_engine::TextFontFamily::SansSerif,
-            family_name: None,
+            family_names: Box::new([]),
             clip: Some(text_clip),
         });
 
@@ -516,7 +516,7 @@ pub fn render_status(text: &Arc<TextEngine>, message: &str, max_width: u32, scal
         letter_spacing: 0.0,
         face: FontFace::Regular,
         family: nav_engine::TextFontFamily::SansSerif,
-        family_name: None,
+        family_names: Box::new([]),
         clip: None,
     });
     render_to_canvas(&list, width as u32, height as u32, Color::TRANSPARENT)

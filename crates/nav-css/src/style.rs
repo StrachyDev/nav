@@ -1173,6 +1173,9 @@ pub enum FontFamily {
     Generic(GenericFontFamily),
     /// A named family from `font-family` (e.g. "Arial", "Noto Sans Mono").
     Named(Box<str>),
+    /// A CSS font-family list: named candidates tried in order, then a generic
+    /// family used when none of the named families is available.
+    Stack(Box<[Box<str>]>, GenericFontFamily),
 }
 
 impl Default for FontFamily {
@@ -1184,20 +1187,41 @@ impl Default for FontFamily {
 impl FontFamily {
     pub fn generic(&self) -> GenericFontFamily {
         match self {
-            Self::Generic(g) => *g,
-            Self::Named(name) => {
-                let lower = name.trim().to_ascii_lowercase();
-                match lower.as_str() {
-                    "serif" | "times" | "times new roman" | "georgia" | "palatino" => {
-                        GenericFontFamily::Serif
-                    }
-                    "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas"
-                    | "menlo" | "monaco" | "liberation mono" | "dejavu sans mono"
-                    | "noto sans mono" => GenericFontFamily::Monospace,
-                    _ => GenericFontFamily::SansSerif,
-                }
-            }
+            Self::Generic(g) | Self::Stack(_, g) => *g,
+            Self::Named(name) => generic_family_for_name(name),
         }
+    }
+
+    /// The named families to try, in source order.
+    pub fn named_families(&self) -> &[Box<str>] {
+        match self {
+            Self::Named(name) => std::slice::from_ref(name),
+            Self::Stack(names, _) => names,
+            Self::Generic(_) => &[],
+        }
+    }
+}
+
+/// The bundled generic family a bare family name maps to.
+pub(crate) fn generic_family_for_name(name: &str) -> GenericFontFamily {
+    as_generic_family(name).unwrap_or(GenericFontFamily::SansSerif)
+}
+
+/// Returns the generic family denoted by `name`, if it is a generic-family
+/// keyword or a well-known local name for one of the bundled fonts.
+pub(crate) fn as_generic_family(name: &str) -> Option<GenericFontFamily> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "sans-serif" | "system-ui" | "ui-sans-serif" | "arial" | "helvetica" => {
+            Some(GenericFontFamily::SansSerif)
+        }
+        "serif" | "times" | "times new roman" | "georgia" | "palatino" => {
+            Some(GenericFontFamily::Serif)
+        }
+        "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
+        | "monaco" | "liberation mono" | "dejavu sans mono" | "noto sans mono" => {
+            Some(GenericFontFamily::Monospace)
+        }
+        _ => None,
     }
 }
 

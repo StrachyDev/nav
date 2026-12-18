@@ -4,11 +4,11 @@
 
 use nav_css::{
     AlignItems, AlignSelf, BorderColors, BorderStyle, BoxSizing, CalcLength, Clear, Color,
-    ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontStyle,
-    FontWeight, GradientDirection, GridAutoFlow, JustifyContent, LineHeight, MarginValue, Margins,
-    MaxHeight, MinHeight, Overflow, OverflowWrap, Padding, Position, PseudoElement,
-    ScrollSnapAlign, ScrollSnapType, StyleProgram, StyleSheet, StyleTree, TextAlign,
-    TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
+    ComputedStyle, Dimension, Display, Edges, FlexDirection, FlexWrap, FloatSide, FontFamily,
+    FontStyle, FontWeight, GenericFontFamily, GradientDirection, GridAutoFlow, JustifyContent,
+    LineHeight, MarginValue, Margins, MaxHeight, MinHeight, Overflow, OverflowWrap, Padding,
+    Position, PseudoElement, ScrollSnapAlign, ScrollSnapType, StyleProgram, StyleSheet, StyleTree,
+    TextAlign, TextDecoration, TextTransform, TrackBreadth, TrackSize, VerticalAlign, WhiteSpace,
     stylesheets_from_document,
 };
 use nav_dom::{Attribute, Document, NodeId};
@@ -3625,4 +3625,70 @@ fn parses_font_face_rules() {
     );
     assert_eq!(faces[0].weight, Some(700));
     assert!(faces[0].italic);
+}
+
+#[test]
+fn parses_google_fonts_faces_with_unknown_descriptors() {
+    let sheet = StyleSheet::parse(
+        "@font-face { font-family: 'Quicksand'; font-style: normal; font-weight: 400; \
+         font-display: swap; font-stretch: normal; \
+         src: url(https://fonts.gstatic.com/s/quicksand/v37/font.ttf) format('truetype'); }",
+    );
+    let faces = sheet.font_faces();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].family, "Quicksand");
+    assert_eq!(
+        faces[0].sources,
+        vec!["https://fonts.gstatic.com/s/quicksand/v37/font.ttf".to_owned()]
+    );
+    assert_eq!(faces[0].weight, Some(400));
+    assert!(!faces[0].italic);
+}
+
+#[test]
+fn font_family_keeps_every_candidate_before_the_generic_fallback() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let stack = element(
+        &mut document,
+        body,
+        "p",
+        &[(
+            "style",
+            "font-family: \"Caviar Dreams\", \"Quicksand\", ui-rounded, serif",
+        )],
+    );
+    let single = element(
+        &mut document,
+        body,
+        "p",
+        &[("style", "font-family: 'NavCustom'")],
+    );
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(
+        style(&tree, stack).font_family,
+        FontFamily::Stack(
+            vec![
+                "Caviar Dreams".into(),
+                "Quicksand".into(),
+                "ui-rounded".into()
+            ]
+            .into(),
+            GenericFontFamily::Serif,
+        )
+    );
+    let candidates: Vec<&str> = style(&tree, stack)
+        .font_family
+        .named_families()
+        .iter()
+        .map(|name| name.as_ref())
+        .collect();
+    assert_eq!(candidates, ["Caviar Dreams", "Quicksand", "ui-rounded"]);
+    assert_eq!(
+        style(&tree, single).font_family,
+        FontFamily::Named("NavCustom".into())
+    );
 }
