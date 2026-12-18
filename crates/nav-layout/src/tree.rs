@@ -368,10 +368,15 @@ fn clamp_width(style: &ComputedStyle, width: f32, containing_width: f32, extra: 
 
 /// The text measurement style derived from a computed style.
 fn text_style(style: &ComputedStyle) -> TextStyle {
+    let name = match &style.font_family {
+        nav_css::FontFamily::Named(n) => Some(n.as_ref()),
+        nav_css::FontFamily::Generic(_) => None,
+    };
     TextStyle::new(style.font_size)
         .with_letter_spacing(style.letter_spacing)
         .with_face(font_face(style))
         .with_family(font_family(style))
+        .with_family_name(name)
 }
 
 fn font_family(style: &ComputedStyle) -> nav_text::FontFamily {

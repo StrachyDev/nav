@@ -18,7 +18,7 @@ use nav_paint::{
     Canvas, build_display_list_sticky, paint_horizontal_scrollbar, paint_vertical_scrollbar,
     render_to_canvas_scrolled,
 };
-use nav_text::TextEngine;
+use nav_text::{FontFace, TextEngine, WebFont};
 
 use crate::forms;
 use crate::subresources::{SubresourceRequest, fetch_subresources};
@@ -153,6 +153,12 @@ impl Page {
         // does not survive the initial cascade.
         let program = StyleProgram::from_stylesheets(stylesheets);
         let generated_images = load_generated_images(&program, &base_url, source.url(), fetcher);
+        let web_fonts = load_web_fonts(&program, &base_url, source.url(), fetcher);
+        let text = if web_fonts.is_empty() {
+            text
+        } else {
+            Arc::new(text.with_web_fonts(web_fonts))
+        };
         let styles = StyleTree::compute_with_program(parsed.document(), &program, viewport_width);
 
         Self {
@@ -751,6 +757,54 @@ enum SheetSlot {
 
 /// Most images fetched for one page, to bound the work done for huge pages.
 const MAX_IMAGES: usize = 300;
+
+/// Fetches `@font-face` sources and returns decoded web fonts.
+///
+/// For each rule, the first fetchable source wins. Only `url()` sources are
+/// supported; `local()` and unsupported formats are skipped.
+fn load_web_fonts(
+    program: &StyleProgram,
+    base_url: &Url,
+    document_url: &Url,
+    fetcher: &Fetcher,
+) -> Vec<WebFont> {
+    let local_allowed = document_url.scheme() == "file";
+    let mut out = Vec::new();
+    for face in program.font_faces() {
+        let face_style = match (face.weight.unwrap_or(400), face.italic) {
+            (700..=u16::MAX, true) => FontFace::BoldItalic,
+            (700..=u16::MAX, false) => FontFace::Bold,
+            (_, true) => FontFace::Italic,
+            _ => FontFace::Regular,
+        };
+        for src in &face.sources {
+            let src = src.trim();
+            if src.is_empty() {
+                continue;
+            }
+            let resolved = match base_url.join(src) {
+                Ok(u) => u,
+                Err(_) => continue,
+            };
+            if !local_allowed && resolved.scheme() == "file" {
+                continue;
+            }
+            let Ok(resource) = fetcher.fetch(&resolved) else {
+                continue;
+            };
+            if !resource.is_success() {
+                continue;
+            }
+            let bytes = resource.body().to_vec();
+            if bytes.is_empty() {
+                continue;
+            }
+            out.push(WebFont::new(face.family.clone(), face_style, bytes));
+            break;
+        }
+    }
+    out
+}
 
 /// Fetches images referenced by `url()` in the compiled stylesheets
 /// (`content: url()` and `background-image: url()`).

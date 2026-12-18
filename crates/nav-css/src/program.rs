@@ -26,6 +26,7 @@ pub struct StyleProgram {
     media: Vec<MediaCondition>,
     index: StyleIndex,
     sources: Vec<Arc<str>>,
+    font_faces: Vec<crate::stylesheet::FontFaceRule>,
 }
 
 /// One rule in a [`StyleProgram`].
@@ -106,6 +107,11 @@ impl StyleProgram {
             }
         }
         urls
+    }
+
+    /// Parsed `@font-face` rules from all author stylesheets.
+    pub fn font_faces(&self) -> &[crate::stylesheet::FontFaceRule] {
+        &self.font_faces
     }
 
     /// Returns the number of author stylesheets compiled into the program.
@@ -219,6 +225,7 @@ struct ProgramBuilder {
     sources: Vec<Arc<str>>,
     /// Shared strings for the raw custom-property declarations.
     strings: HashSet<Arc<str>>,
+    font_faces: Vec<crate::stylesheet::FontFaceRule>,
 }
 
 impl ProgramBuilder {
@@ -230,16 +237,18 @@ impl ProgramBuilder {
         let StyleSheet {
             origin,
             rules,
-            font_faces: _,
+            font_faces,
             source,
         } = sheet;
         let source = self.add_source(source);
         self.push_rules(source, origin, rules);
+        self.font_faces.extend(font_faces);
     }
 
     fn push_sheet_ref(&mut self, sheet: &StyleSheet) {
         let source = self.add_source(Arc::clone(&sheet.source));
         self.push_rules(source, sheet.origin, sheet.rules.iter().cloned());
+        self.font_faces.extend(sheet.font_faces.iter().cloned());
     }
 
     fn add_source(&mut self, source: Arc<str>) -> u32 {
@@ -325,6 +334,7 @@ impl ProgramBuilder {
             media: self.media,
             index,
             sources: self.sources,
+            font_faces: self.font_faces,
         }
     }
 }

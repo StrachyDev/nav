@@ -52,6 +52,16 @@ pub enum FontFamily {
     Monospace,
 }
 
+fn family_hash(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in name.trim().as_bytes() {
+        let b = if b.is_ascii_uppercase() { b + 32 } else { b };
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if h == 0 { 1 } else { h }
+}
+
 /// The style attributes that influence text measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
@@ -65,6 +75,8 @@ pub struct TextStyle {
     pub face: FontFace,
     /// The generic family used to measure and rasterize glyphs.
     pub family: FontFamily,
+    /// Named CSS family hash (0 = none).
+    named_family: u64,
 }
 
 impl TextStyle {
@@ -76,6 +88,7 @@ impl TextStyle {
             letter_spacing: 0.0,
             face: FontFace::Regular,
             family: FontFamily::SansSerif,
+            named_family: 0,
         }
     }
 
@@ -100,6 +113,12 @@ impl TextStyle {
     /// Selects the generic family used for measurement and rasterization.
     pub fn with_family(mut self, family: FontFamily) -> Self {
         self.family = family;
+        self
+    }
+
+    /// Selects a named CSS family. Matching is case-insensitive.
+    pub fn with_family_name(mut self, name: Option<&str>) -> Self {
+        self.named_family = name.map(family_hash).unwrap_or(0);
         self
     }
 
@@ -144,6 +163,24 @@ pub struct GlyphBitmap {
     pub top: i32,
     /// Row-major 8-bit coverage values.
     pub coverage: Vec<u8>,
+}
+
+/// A font face loaded from a `@font-face` rule.
+#[derive(Clone, Debug)]
+pub struct WebFont {
+    pub family: String,
+    pub face: FontFace,
+    pub bytes: Vec<u8>,
+}
+
+impl WebFont {
+    pub fn new(family: impl Into<String>, face: FontFace, bytes: Vec<u8>) -> Self {
+        Self {
+            family: family.into(),
+            face,
+            bytes,
+        }
+    }
 }
 
 /// An error raised while loading a font.
@@ -197,16 +234,30 @@ impl FontSet {
 }
 
 #[derive(Clone)]
+struct NamedFont {
+    name_hash: u64,
+    set: FontSet,
+}
+
+#[derive(Clone)]
 struct FontFamilies {
     sans: FontSet,
     mono: FontSet,
+    named: Vec<NamedFont>,
 }
 
 impl FontFamilies {
-    fn set(&self, family: FontFamily) -> &FontSet {
-        match family {
-            FontFamily::SansSerif | FontFamily::Serif => &self.sans,
-            FontFamily::Monospace => &self.mono,
+    fn font(&self, style: TextStyle) -> &Font {
+        if style.named_family != 0 {
+            for named in &self.named {
+                if named.name_hash == style.named_family {
+                    return named.set.font(style.face);
+                }
+            }
+        }
+        match style.family {
+            FontFamily::SansSerif | FontFamily::Serif => self.sans.font(style.face),
+            FontFamily::Monospace => self.mono.font(style.face),
         }
     }
 }
@@ -237,6 +288,7 @@ impl TextEngine {
                 italic: parse_embedded(EMBEDDED_MONO_REGULAR, "NotoSansMono-Regular.ttf"),
                 bold_italic: parse_embedded(EMBEDDED_MONO_BOLD, "NotoSansMono-Bold.ttf"),
             },
+            named: Vec::new(),
         });
         Self {
             backend: Backend::TrueType(fonts.clone()),
@@ -259,8 +311,48 @@ impl TextEngine {
             backend: Backend::TrueType(FontFamilies {
                 sans: set.clone(),
                 mono: set,
+                named: Vec::new(),
             }),
         })
+    }
+
+    /// Returns a copy of this engine with additional named `@font-face` fonts.
+    ///
+    /// This keeps the embedded generic families as fallback. Named families are
+    /// matched case-insensitively by family name and by requested face
+    /// (weight/style); missing faces fall back to regular.
+    pub fn with_web_fonts(&self, fonts: Vec<WebFont>) -> Self {
+        let Backend::TrueType(mut families) = self.backend.clone() else {
+            return self.clone();
+        };
+        for font in fonts {
+            let name_hash = family_hash(&font.family);
+            let parsed = match Font::from_bytes(font.bytes, FontSettings::default()) {
+                Ok(f) => Arc::new(f),
+                Err(_) => continue,
+            };
+            // Find or create named family entry.
+            let idx = families.named.iter().position(|n| n.name_hash == name_hash);
+            let entry = if let Some(i) = idx {
+                &mut families.named[i]
+            } else {
+                // Start from sans as a reasonable default for missing faces.
+                families.named.push(NamedFont {
+                    name_hash,
+                    set: families.sans.clone(),
+                });
+                families.named.last_mut().unwrap()
+            };
+            match font.face {
+                FontFace::Regular => entry.set.regular = parsed,
+                FontFace::Bold => entry.set.bold = parsed,
+                FontFace::Italic => entry.set.italic = parsed,
+                FontFace::BoldItalic => entry.set.bold_italic = parsed,
+            }
+        }
+        Self {
+            backend: Backend::TrueType(families),
+        }
     }
 
     /// Returns `true` when this engine uses the bitmap backend.
@@ -276,8 +368,7 @@ impl TextEngine {
         let base = match &self.backend {
             Backend::Bitmap => style.font_size * 0.6,
             Backend::TrueType(fonts) => fonts
-                .set(style.family)
-                .font(style.face)
+                .font(style)
                 .metrics(ch, style.font_size)
                 .advance_width
                 .max(0.0),
@@ -297,7 +388,7 @@ impl TextEngine {
                 count as f32 * (style.font_size * 0.6 + style.letter_spacing).max(0.0)
             }
             Backend::TrueType(fonts) => {
-                let font = fonts.set(style.family).font(style.face);
+                let font = fonts.font(style);
                 let mut width = 0.0;
                 let mut previous = None;
                 for ch in text.chars() {
@@ -337,7 +428,7 @@ impl TextEngine {
                 line_gap: 0.0,
             },
             Backend::TrueType(fonts) => {
-                let font = fonts.set(style.family).font(style.face);
+                let font = fonts.font(style);
                 font.horizontal_line_metrics(style.font_size)
                     .map(|metrics| LineMetrics {
                         ascent: metrics.ascent.max(0.0),
@@ -363,10 +454,7 @@ impl TextEngine {
         match &self.backend {
             Backend::Bitmap => rasterize_bitmap(ch, style.font_size),
             Backend::TrueType(fonts) => {
-                let (metrics, coverage) = fonts
-                    .set(style.family)
-                    .font(style.face)
-                    .rasterize(ch, style.font_size);
+                let (metrics, coverage) = fonts.font(style).rasterize(ch, style.font_size);
                 if metrics.width == 0 || metrics.height == 0 {
                     return None;
                 }
@@ -510,5 +598,23 @@ mod tests {
     #[test]
     fn rejects_invalid_font_bytes() {
         assert!(TextEngine::from_bytes(vec![0, 1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn named_web_font_overrides_generic_family() {
+        let engine = TextEngine::embedded();
+        let base = TextStyle::new(16.0).with_family(FontFamily::Monospace);
+        let before = engine.text_width("WWWW", base);
+
+        let web = WebFont::new("MyFont", FontFace::Regular, EMBEDDED_REGULAR.to_vec());
+        let engine = engine.with_web_fonts(vec![web]);
+        let named = base.with_family_name(Some("myfont"));
+        let after = engine.text_width("WWWW", named);
+
+        // Named family (sans regular) should differ from monospace generic.
+        assert!((before - after).abs() > 0.1);
+        // Unknown name falls back to generic family.
+        let fallback = base.with_family_name(Some("Nope"));
+        assert!((engine.text_width("WWWW", fallback) - before).abs() < 0.01);
     }
 }
