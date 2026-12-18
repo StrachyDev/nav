@@ -586,30 +586,38 @@ fn expand_auto_repeat(tracks: &[TrackSize], available: f32, gap: f32) -> Vec<Tra
 /// Splits a column track into a fixed base size and a flexible weight.
 ///
 /// A track occupies at least `base` and shares leftover space by `weight`. A
-/// `weight` of zero marks a fixed track.
-fn column_base_and_weight(track: &TrackSize, available: f32) -> (f32, f32) {
+/// `weight` of zero marks a fixed track. `max_cap` is an optional hard max for
+/// minmax tracks with a fixed maximum (e.g. `minmax(0, 59.25rem)`).
+fn column_base_and_weight(track: &TrackSize, available: f32) -> (f32, f32, Option<f32>) {
     match track {
-        TrackSize::Px(value) => (value.max(0.0), 0.0),
-        TrackSize::Percent(percent) => ((available * percent / 100.0).max(0.0), 0.0),
-        TrackSize::Length(dimension) => (dimension.resolve(available).unwrap_or(0.0).max(0.0), 0.0),
-        TrackSize::Fr(factor) => (0.0, factor.max(0.0)),
-        TrackSize::Auto => (0.0, 1.0),
+        TrackSize::Px(value) => (value.max(0.0), 0.0, None),
+        TrackSize::Percent(percent) => ((available * percent / 100.0).max(0.0), 0.0, None),
+        TrackSize::Length(dimension) => (
+            dimension.resolve(available).unwrap_or(0.0).max(0.0),
+            0.0,
+            None,
+        ),
+        TrackSize::Fr(factor) => (0.0, factor.max(0.0), None),
+        TrackSize::Auto => (0.0, 1.0, None),
         TrackSize::MinMax { min, max } => {
             let base = breadth_extent(*min, available).unwrap_or(0.0);
             match max {
-                TrackBreadth::Px(value) => (base.max(value.max(0.0)), 0.0),
-                TrackBreadth::Percent(percent) => {
-                    (base.max((available * percent / 100.0).max(0.0)), 0.0)
-                }
-                TrackBreadth::Length(dimension) => (
-                    base.max(dimension.resolve(available).unwrap_or(0.0).max(0.0)),
+                TrackBreadth::Px(value) => (base, 0.0, Some(base.max(value.max(0.0)))),
+                TrackBreadth::Percent(percent) => (
+                    base,
                     0.0,
+                    Some(base.max((available * percent / 100.0).max(0.0))),
                 ),
-                TrackBreadth::Fr(factor) => (base, factor.max(0.0)),
-                TrackBreadth::Auto => (base, 1.0),
+                TrackBreadth::Length(dimension) => (
+                    base,
+                    0.0,
+                    Some(base.max(dimension.resolve(available).unwrap_or(0.0).max(0.0))),
+                ),
+                TrackBreadth::Fr(factor) => (base, factor.max(0.0), None),
+                TrackBreadth::Auto => (base, 1.0, None),
             }
         }
-        TrackSize::Repeat { .. } => (0.0, 0.0),
+        TrackSize::Repeat { .. } => (0.0, 0.0, None),
     }
 }
 
@@ -655,26 +663,61 @@ fn resolve_grid_columns(tracks: &[TrackSize], available: f32, gap: f32) -> Vec<f
     }
     let mut sizes = vec![0.0; tracks.len()];
     let mut weights = vec![0.0; tracks.len()];
+    let mut max_caps: Vec<Option<f32>> = vec![None; tracks.len()];
     let mut fixed = 0.0;
     let mut weighted_base = 0.0;
     for (index, track) in tracks.iter().enumerate() {
-        let (base, weight) = column_base_and_weight(track, available);
+        let (base, weight, cap) = column_base_and_weight(track, available);
         sizes[index] = base;
         weights[index] = weight;
+        max_caps[index] = cap;
         if weight > 0.0 {
             weighted_base += base;
-        } else {
+        } else if cap.is_none() {
             fixed += base;
         }
     }
     let gaps = gap * tracks.len().saturating_sub(1) as f32;
-    let remaining = (available - fixed - weighted_base - gaps).max(0.0);
+    let mut remaining = (available - fixed - weighted_base - gaps).max(0.0);
+
+    // Grow fixed-max minmax tracks (e.g. minmax(0, 59.25rem)) up to their max.
+    let capped_indices: Vec<usize> = (0..tracks.len())
+        .filter(|&i| max_caps[i].is_some() && weights[i] == 0.0)
+        .collect();
+    for &i in &capped_indices {
+        let cap = max_caps[i].unwrap();
+        let want = (cap - sizes[i]).max(0.0);
+        let take = want.min(remaining);
+        sizes[i] += take;
+        remaining -= take;
+    }
+
     let total_weight: f32 = weights.iter().sum();
     if total_weight > 0.0 {
-        for (size, weight) in sizes.iter_mut().zip(&weights) {
+        for (i, weight) in weights.iter().enumerate() {
             if *weight > 0.0 {
-                *size += remaining * weight / total_weight;
+                let mut add = remaining * weight / total_weight;
+                if let Some(cap) = max_caps[i] {
+                    add = add.min((cap - sizes[i]).max(0.0));
+                }
+                sizes[i] += add;
             }
+        }
+    }
+
+    // If still overflowing, shrink capped tracks down to their min.
+    let total: f32 = sizes.iter().sum::<f32>() + gaps;
+    if total > available {
+        let mut deficit = total - available;
+        for &i in capped_indices.iter().rev() {
+            if deficit <= 0.0 {
+                break;
+            }
+            let (base, _, _) = column_base_and_weight(&tracks[i], available);
+            let can_give = (sizes[i] - base).max(0.0);
+            let give = can_give.min(deficit);
+            sizes[i] -= give;
+            deficit -= give;
         }
     }
     sizes
@@ -2406,12 +2449,16 @@ impl LayoutTree {
             }
             .max(0.0);
         }
-        let height = apply_height_limits(
-            &b.style,
-            resolve_block_height(&b.style, auto_height),
-            self.viewport_height,
-        );
+        let unclamped = resolve_block_height(&b.style, auto_height);
+        let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
+        // When max-height constrains the box below its content height and
+        // overflow is visible, clip the overflowing content. This avoids
+        // real-page bleed when overflow rules are missing/misapplied while
+        // still leaving unconstrained boxes unaffected.
+        if height < unclamped && b.style.overflow_y == Overflow::Visible {
+            std::sync::Arc::make_mut(&mut b.style).overflow_y = Overflow::Auto;
+        }
         b.children = laid_out;
         let static_x = b.content.x;
         let static_y = content_y;
@@ -4243,12 +4290,16 @@ impl LayoutTree {
 
         let b = &mut self.boxes[table_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
-        let height = apply_height_limits(
-            &b.style,
-            resolve_block_height(&b.style, auto_height),
-            self.viewport_height,
-        );
+        let unclamped = resolve_block_height(&b.style, auto_height);
+        let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
+        // When max-height constrains the box below its content height and
+        // overflow is visible, clip the overflowing content. This avoids
+        // real-page bleed when overflow rules are missing/misapplied while
+        // still leaving unconstrained boxes unaffected.
+        if height < unclamped && b.style.overflow_y == Overflow::Visible {
+            std::sync::Arc::make_mut(&mut b.style).overflow_y = Overflow::Auto;
+        }
     }
 
     /// Lays out a cell that appears outside a row, at its placed column.

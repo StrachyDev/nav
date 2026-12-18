@@ -1409,7 +1409,14 @@ fn parse_declaration(
     } else if name.eq_ignore_ascii_case("outline-offset") {
         vec![Declaration::OutlineOffset(parse_length(input)?)]
     } else if name.eq_ignore_ascii_case("overflow") {
-        vec![Declaration::Overflow(parse_overflow(input)?)]
+        let first = parse_overflow(input)?;
+        let second = input.try_parse(parse_overflow).ok();
+        if let Some(y) = second {
+            // Two-value form: overflow: <overflow-x> <overflow-y>
+            vec![Declaration::OverflowX(first), Declaration::OverflowY(y)]
+        } else {
+            vec![Declaration::Overflow(first)]
+        }
     } else if name.eq_ignore_ascii_case("overflow-x") {
         vec![Declaration::OverflowX(parse_overflow(input)?)]
     } else if name.eq_ignore_ascii_case("overflow-y") {
@@ -3561,14 +3568,9 @@ fn parse_grid_track_size(input: &mut Parser<'_>) -> Result<TrackSize, ParseError
             input.expect_comma()?;
             let max = parse_grid_track_breadth(input)?;
             input.expect_exhausted()?;
-            // `minmax(0, …)` is equivalent to the maximum for our track model.
-            Ok(
-                if matches!(min, TrackBreadth::Px(0.0) | TrackBreadth::Percent(0.0)) {
-                    max.into_track_size()
-                } else {
-                    TrackSize::MinMax { min, max }
-                },
-            )
+            // Preserve minmax() so fixed maxima (e.g. minmax(0, 59.25rem))
+            // can shrink below their max when the container is smaller.
+            Ok(TrackSize::MinMax { min, max })
         });
     }
     if input

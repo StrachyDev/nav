@@ -2537,7 +2537,10 @@ fn parses_grid_templates_and_spans() {
             TrackSize::Px(100.0),
             TrackSize::Px(100.0),
             TrackSize::Fr(1.0),
-            TrackSize::Fr(2.0)
+            TrackSize::MinMax {
+                min: TrackBreadth::Px(0.0),
+                max: TrackBreadth::Fr(2.0),
+            }
         ]
     );
     assert_eq!(
@@ -2615,7 +2618,13 @@ fn parses_grid_template_shorthand_with_rem_and_areas() {
     );
     assert_eq!(
         computed.grid_template_columns,
-        vec![TrackSize::Px(196.0), TrackSize::Fr(1.0)]
+        vec![
+            TrackSize::Px(196.0),
+            TrackSize::MinMax {
+                min: TrackBreadth::Px(0.0),
+                max: TrackBreadth::Fr(1.0),
+            }
+        ]
     );
 
     let computed = style(&tree, named);
@@ -2625,7 +2634,13 @@ fn parses_grid_template_shorthand_with_rem_and_areas() {
     );
     assert_eq!(
         computed.grid_template_columns,
-        vec![TrackSize::Px(128.0), TrackSize::Fr(1.0)]
+        vec![
+            TrackSize::Px(128.0),
+            TrackSize::MinMax {
+                min: TrackBreadth::Px(0.0),
+                max: TrackBreadth::Fr(1.0),
+            }
+        ]
     );
     assert_eq!(
         computed.grid_template_areas,
@@ -2893,7 +2908,14 @@ fn resolves_rem_units_in_grid_templates() {
 
     assert_eq!(
         computed.grid_template_columns,
-        vec![TrackSize::Px(32.0), TrackSize::Px(32.0), TrackSize::Fr(1.0)]
+        vec![
+            TrackSize::Px(32.0),
+            TrackSize::Px(32.0),
+            TrackSize::MinMax {
+                min: TrackBreadth::Px(0.0),
+                max: TrackBreadth::Fr(1.0),
+            }
+        ]
     );
 }
 
