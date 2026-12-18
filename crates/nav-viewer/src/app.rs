@@ -350,7 +350,15 @@ impl ViewerApp {
     }
 
     fn set_scroll_y(&mut self, scroll_y: f32) {
-        let clamped = scroll_y.clamp(0.0, self.max_scroll_y());
+        let max = self.max_scroll_y();
+        // When layout is missing (e.g. invalidated by a hover/style change
+        // during scroll), keep the requested offset and let ensure_layout()
+        // clamp it once layout is rebuilt.
+        let clamped = if self.layout.is_some() {
+            scroll_y.clamp(0.0, max)
+        } else {
+            scroll_y.max(0.0)
+        };
         if clamped != self.scroll_y {
             self.scroll_y = clamped;
             self.request_redraw();
@@ -868,9 +876,9 @@ impl ViewerApp {
         Some((self.cursor.0, self.cursor.1 - chrome))
     }
 
-    fn scroll_horizontally(&mut self, delta: f32) {
+    fn scroll_horizontally(&mut self, delta: f32) -> bool {
         let Some((x, y)) = self.document_point() else {
-            return;
+            return false;
         };
         let area = self
             .layout
@@ -883,7 +891,7 @@ impl ViewerApp {
                 (a.rect.width * a.rect.height).total_cmp(&(b.rect.width * b.rect.height))
             });
         let Some(area) = area else {
-            return;
+            return false;
         };
         let offset = self.scroll_x.get(&area.node).copied().unwrap_or(0.0);
         let next = (offset + delta).clamp(0.0, area.max_scroll_x);
@@ -912,6 +920,7 @@ impl ViewerApp {
             _ => next,
         };
         self.set_area_scroll(area.node, snapped);
+        true
     }
 
     // ----- pointer ------------------------------------------------------
@@ -1801,15 +1810,29 @@ impl ApplicationHandler<UserEvent> for ViewerApp {
                     }
                     return;
                 }
-                let horizontal = if self.modifiers.shift_key() {
-                    delta_y
+                let (horizontal, vertical) = if self.modifiers.shift_key() {
+                    (delta_y, 0.0)
                 } else {
-                    delta_x
+                    (delta_x, delta_y)
                 };
-                if horizontal.abs() > 0.0 {
-                    self.scroll_horizontally(horizontal / self.zoom);
+                let mut consumed = false;
+                // Prefer the dominant axis: touchpads often report small stray
+                // deltas on the other axis, which must not swallow page scroll.
+                if horizontal.abs() > vertical.abs() {
+                    if horizontal.abs() > 0.0 {
+                        consumed = self.scroll_horizontally(horizontal / self.zoom);
+                    }
+                    if !consumed && vertical.abs() > 0.0 {
+                        self.set_scroll_y(self.scroll_y + vertical / self.zoom);
+                    }
                 } else {
-                    self.set_scroll_y(self.scroll_y + delta_y / self.zoom);
+                    if vertical.abs() > 0.0 {
+                        self.set_scroll_y(self.scroll_y + vertical / self.zoom);
+                        consumed = true;
+                    }
+                    if !consumed && horizontal.abs() > 0.0 {
+                        self.scroll_horizontally(horizontal / self.zoom);
+                    }
                 }
                 self.update_hover();
             }
