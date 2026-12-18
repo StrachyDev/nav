@@ -4462,12 +4462,17 @@ impl LayoutTree {
             // `word-break: break-all` also breaks tokens that do not fit the
             // current line once we've moved to the start of a line.
             let unbreakable = token.chars().any(|ch| ch == '\u{a0}' || ch == '\u{202f}');
+            let emergency_break = matches!(
+                style.overflow_wrap,
+                nav_css::OverflowWrap::Anywhere | nav_css::OverflowWrap::BreakWord
+            );
             if wraps
                 && !unbreakable
                 && inline.max_width > 0.0
                 && inline.x <= inline.start_x
                 && (token_width > inline.max_width
-                    || (break_all && token_width > limit + Self::LINE_BREAK_EPSILON))
+                    || ((break_all || emergency_break)
+                        && token_width > limit + Self::LINE_BREAK_EPSILON))
             {
                 for ch in token.chars() {
                     let advance = text_engine.advance(ch, text_style);
