@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use nav_browser::{Browser, ScriptedPage};
 use nav_engine::{
-    Canvas, FormSubmission, LayoutTree, Method, NodeId, Page, Rect, ScrollSnapType, ScrollableArea,
-    Scrollbar, TextEngine, Url, file_url, horizontal_scrollbar, parse_address, vertical_scrollbar,
+    Canvas, FormSubmission, InteractionState, LayoutTree, Method, NodeId, Page, Rect,
+    ScrollSnapType, ScrollableArea, Scrollbar, TextEngine, Url, file_url, horizontal_scrollbar,
+    parse_address, vertical_scrollbar,
 };
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -192,6 +193,10 @@ pub struct ViewerApp {
     /// Focused text-like form control and the editor holding its value.
     focused_control: Option<NodeId>,
     form_field: AddressBar,
+    /// Element currently under the pointer for CSS `:hover`.
+    hovered_node: Option<NodeId>,
+    /// Element currently pressed for CSS `:active`.
+    active_node: Option<NodeId>,
     chrome_hover: Option<ChromeTarget>,
     chrome_pressed: Option<ChromeTarget>,
     selecting_text: bool,
@@ -260,6 +265,8 @@ impl ViewerApp {
             address: AddressBar::default(),
             focused_control: None,
             form_field: AddressBar::default(),
+            hovered_node: None,
+            active_node: None,
             chrome_hover: None,
             chrome_pressed: None,
             selecting_text: false,
@@ -505,6 +512,8 @@ impl ViewerApp {
         self.pressed_link = None;
         self.focused_control = None;
         self.form_field.blur();
+        self.hovered_node = None;
+        self.active_node = None;
         self.pending_scroll = restore;
         self.pending_fragment = if restore.is_none() {
             url.fragment().map(str::to_owned)
@@ -985,6 +994,40 @@ impl ViewerApp {
         }
     }
 
+    /// Nearest DOM element for a hit-tested node.
+    fn element_for_node(&self, mut node: NodeId) -> Option<NodeId> {
+        loop {
+            let data = self.page().document().node(node)?.data();
+            if matches!(data, nav_engine::NodeData::Element(_)) {
+                return Some(node);
+            }
+            node = self.page().document().node(node)?.parent()?;
+        }
+    }
+
+    /// Element currently under the pointer, or `None` when the pointer is over
+    /// chrome / outside the page.
+    fn hovered_element_under_cursor(&self) -> Option<NodeId> {
+        if self.cursor.1 < self.chrome_layout().height as f32 || self.scroll_drag.is_some() {
+            return None;
+        }
+        let layout = self.layout.as_ref()?;
+        let (x, y) = self.document_point()?;
+        let node = layout.hit_test_at_scroll(x, y, &self.scroll_x, self.sticky_scroll())?;
+        self.element_for_node(node)
+    }
+
+    fn sync_interaction_state(&mut self) {
+        let state = InteractionState {
+            hovered: self.hovered_node,
+            focused: self.focused_control,
+            active: self.active_node,
+        };
+        if self.page.page_mut().set_interaction_state(state) {
+            self.invalidate_page();
+        }
+    }
+
     /// Writes the editor's text back to the focused control and clears focus.
     fn blur_form_field(&mut self) {
         let Some(node) = self.focused_control.take() else {
@@ -994,6 +1037,7 @@ impl ViewerApp {
         self.page.page_mut().set_control_value(node, &value);
         self.form_field.blur();
         self.invalidate_page();
+        self.sync_interaction_state();
     }
 
     /// Writes the current editor text back to the focused control without
@@ -1100,10 +1144,16 @@ impl ViewerApp {
                 window.set_cursor(icon);
             }
         }
+        let hovered_node = self.hovered_element_under_cursor();
         let link_url = link.as_ref().map(Target::url);
-        if hover != self.chrome_hover || link_url != self.hovered_link.as_ref() {
-            self.chrome_hover = hover;
-            self.hovered_link = link_url.cloned();
+        let changed = hover != self.chrome_hover
+            || link_url != self.hovered_link.as_ref()
+            || hovered_node != self.hovered_node;
+        self.chrome_hover = hover;
+        self.hovered_link = link_url.cloned();
+        self.hovered_node = hovered_node;
+        if changed {
+            self.sync_interaction_state();
             self.request_redraw();
         }
     }
@@ -1114,6 +1164,8 @@ impl ViewerApp {
             self.blur_form_field();
             let target = chrome.hit(self.cursor.0, self.cursor.1);
             self.chrome_pressed = target;
+            self.active_node = None;
+            self.sync_interaction_state();
             if target == Some(ChromeTarget::Address) {
                 if self.address.is_focused() {
                     let position = self.chrome.caret_at(&chrome, &self.address, self.cursor.0);
@@ -1150,11 +1202,14 @@ impl ViewerApp {
         if self.begin_scroll(x, y) {
             return;
         }
+        let pressed_element = self.hovered_element_under_cursor();
         let checkable = self.checkable_under_cursor();
         if let Some(node) = checkable {
             self.blur_form_field();
             self.pressed_link = None;
             self.pressed_checkable = Some(node);
+            self.active_node = Some(node);
+            self.sync_interaction_state();
             return;
         }
         let target = self.link_under_cursor();
@@ -1171,18 +1226,25 @@ impl ViewerApp {
                 .unwrap_or(self.form_field.text().len());
             self.form_field.set_caret(caret, self.modifiers.shift_key());
             self.address.blur();
+            self.active_node = Some(node);
             self.show_status("Champ de formulaire : saisissez votre texte".to_owned());
+            self.sync_interaction_state();
             self.request_redraw();
             return;
         }
         self.blur_form_field();
+        let has_target = target.is_some();
         self.pressed_link = target;
         self.pressed_checkable = None;
+        self.active_node = if has_target { pressed_element } else { None };
+        self.sync_interaction_state();
     }
 
     fn mouse_released(&mut self) {
         self.selecting_text = false;
+        self.active_node = None;
         if self.scroll_drag.take().is_some() {
+            self.sync_interaction_state();
             self.update_hover();
             self.request_redraw();
             return;
@@ -1206,10 +1268,11 @@ impl ViewerApp {
                 self.click_page_at_cursor();
                 if self.page.page_mut().toggle_checkable(node) {
                     self.invalidate_page();
-                    self.update_hover();
                 }
                 self.report_scripts(false);
             }
+            self.sync_interaction_state();
+            self.update_hover();
             return;
         }
         if let Some(pressed) = self.pressed_link.take() {
@@ -1219,12 +1282,18 @@ impl ViewerApp {
                 // A web page may not open local files; typing the path still works.
                 if url.scheme() == "file" && self.page().url().scheme() != "file" {
                     self.show_status("Lien vers un fichier local bloqué".to_owned());
+                    self.sync_interaction_state();
                     return;
                 }
                 self.navigate_target(pressed, NavigationKind::Push);
+            } else {
+                self.sync_interaction_state();
+                self.update_hover();
             }
         } else {
             self.click_page_at_cursor();
+            self.sync_interaction_state();
+            self.update_hover();
         }
     }
 

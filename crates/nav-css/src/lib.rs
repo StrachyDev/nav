@@ -33,7 +33,7 @@ mod stylesheet;
 mod tree;
 
 pub use program::StyleProgram;
-pub use selector::{PseudoElement, SelectorError, SelectorList};
+pub use selector::{InteractionState, PseudoElement, SelectorError, SelectorList};
 pub use style::{
     AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
     BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use nav_dom::{Document, Element, Node, NodeData, NodeId};
 
 use crate::program::StyleProgram;
-use crate::selector::{INLINE_SPECIFICITY, PseudoElement};
+use crate::selector::{INLINE_SPECIFICITY, InteractionState, PseudoElement};
 use crate::style::{
     BackgroundImage, BorderColors, BorderRadius, BorderStyles, ComputedStyle, Content, ContentAtom,
     CounterStyle, Declaration, Dimension, Display, Edges, LetterSpacingSpec, LineHeight,
@@ -75,8 +75,31 @@ impl StyleTree {
         viewport_width: f32,
         prefers_dark: bool,
     ) -> Self {
+        Self::compute_with_interaction(
+            document,
+            sheets,
+            viewport_width,
+            prefers_dark,
+            InteractionState::default(),
+        )
+    }
+
+    /// Computes styles for a viewport, color scheme and interaction state.
+    pub fn compute_with_interaction(
+        document: &Document,
+        sheets: &[StyleSheet],
+        viewport_width: f32,
+        prefers_dark: bool,
+        interaction: InteractionState,
+    ) -> Self {
         let program = StyleProgram::from_sheet_refs(sheets);
-        Self::compute_with_program_and_media(document, &program, viewport_width, prefers_dark)
+        Self::compute_with_program_and_interaction(
+            document,
+            &program,
+            viewport_width,
+            prefers_dark,
+            interaction,
+        )
     }
 
     /// Computes styles from an already compiled [`StyleProgram`].
@@ -100,7 +123,25 @@ impl StyleTree {
         viewport_width: f32,
         prefers_dark: bool,
     ) -> Self {
-        Self::compute_with(document, program, viewport_width, prefers_dark)
+        Self::compute_with_program_and_interaction(
+            document,
+            program,
+            viewport_width,
+            prefers_dark,
+            InteractionState::default(),
+        )
+    }
+
+    /// Computes styles from a compiled program for a viewport, color scheme and
+    /// interaction state.
+    pub fn compute_with_program_and_interaction(
+        document: &Document,
+        program: &StyleProgram,
+        viewport_width: f32,
+        prefers_dark: bool,
+        interaction: InteractionState,
+    ) -> Self {
+        Self::compute_with(document, program, viewport_width, prefers_dark, interaction)
     }
 
     fn compute_with(
@@ -108,6 +149,7 @@ impl StyleTree {
         program: &StyleProgram,
         viewport_width: f32,
         prefers_dark: bool,
+        interaction: InteractionState,
     ) -> Self {
         let initial = ComputedStyle::initial();
         let mut pool = StylePool::new(&initial);
@@ -131,6 +173,7 @@ impl StyleTree {
                 program,
                 viewport_width,
                 prefers_dark,
+                interaction,
                 root_font_size,
             };
             let mut style = compute_style(document, root_element, &initial, &context, true);
@@ -155,6 +198,7 @@ impl StyleTree {
                 program,
                 viewport_width,
                 prefers_dark,
+                interaction,
                 root_font_size,
             };
             for child in document.children(root_element) {
@@ -189,6 +233,7 @@ impl StyleTree {
             program,
             viewport_width,
             prefers_dark,
+            interaction,
             root_font_size,
         };
         for child in document.children(document.root()) {
@@ -271,6 +316,7 @@ struct ComputeContext<'a> {
     program: &'a StyleProgram,
     viewport_width: f32,
     prefers_dark: bool,
+    interaction: InteractionState,
     root_font_size: f32,
 }
 
@@ -622,9 +668,9 @@ fn has_pseudo_rules(
             .program
             .media_matches(rule, context.viewport_width, context.prefers_dark)
             && context.program.selectors(rule).iter().any(|selector| {
-                selector
-                    .pseudo_element()
-                    .is_some_and(|pseudo| selector.matches_pseudo(document, node, pseudo))
+                selector.pseudo_element().is_some_and(|pseudo| {
+                    selector.matches_pseudo(document, node, pseudo, &context.interaction)
+                })
             })
     })
 }
@@ -658,7 +704,7 @@ fn compute_cascade(
             .program
             .selectors(rule)
             .iter()
-            .filter(|selector| selector.matches_with(document, node, pseudo))
+            .filter(|selector| selector.matches_with(document, node, pseudo, &context.interaction))
             .map(|selector| selector.specificity())
             .max();
         let Some(specificity) = specificity else {

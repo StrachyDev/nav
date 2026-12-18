@@ -236,10 +236,10 @@ Responsabilité actuelle :
   *An+B* via `cssparser::parse_nth`), `:not(...)` (argument limité à un composé
   simple), `:is(...)` et `:where(...)` (listes de sélecteurs complets, entrées
   invalides ignorées, spécificité du meilleur argument pour `:is()` et nulle
-  pour `:where()`), et `:has(...)` (sélecteurs relatifs ancrés sur l'élément,
-  combinateurs descendant/enfant/frère) ; les pseudo-classes d'état et
-  pseudo-éléments non gérés ne matchent jamais, ce qui laisse `:not(:hover)`
-  utilisable ;
+  pour `:where()`), `:has(...)` (sélecteurs relatifs ancrés sur l'élément,
+  combinateurs descendant/enfant/frère), `:checked`, `:disabled`, `:enabled`,
+  `:hover`, `:focus` et `:active` ; les autres pseudo-classes d'état et
+  pseudo-éléments non gérés ne matchent jamais ;
 - pseudo-éléments générateurs `::before`/`::after` (et `:before`/`:after`), avec
   une cascade dédiée par nœud, `content` composé de chaînes, `attr()`,
   `counter()`/`counters()` et `url()`, et compteurs résolus dans l'ordre du

@@ -28,20 +28,39 @@ fn matches_elements_for_the_dom() {
 
 #[test]
 fn refuses_what_it_would_answer_wrongly() {
-    for text in [
-        "a:hover",
-        "p::before",
-        ":is(p, :focus)",
-        ":unknown",
-        "",
-        "p,",
-    ] {
+    for text in ["p::before", ":unknown", "", "p,"] {
         assert_eq!(
             SelectorList::parse(text),
             Err(SelectorError::Unsupported),
             "{text}"
         );
     }
+}
+
+#[test]
+fn supports_hover_focus_and_active_with_state() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = document.create_element("html", []);
+    let link = document.create_element("a", [Attribute::new("href", "#")]);
+    document.append_child(root, html).expect("append");
+    document.append_child(html, link).expect("append");
+
+    let hover = SelectorList::parse("a:hover").expect("parses");
+    let focus = SelectorList::parse("a:focus").expect("parses");
+    let active = SelectorList::parse("a:active").expect("parses");
+    assert!(!hover.matches(&document, link));
+    assert!(!focus.matches(&document, link));
+    assert!(!active.matches(&document, link));
+
+    let state = nav_css::InteractionState {
+        hovered: Some(link),
+        focused: Some(link),
+        active: Some(link),
+    };
+    assert!(hover.matches_with_state(&document, link, &state));
+    assert!(focus.matches_with_state(&document, link, &state));
+    assert!(active.matches_with_state(&document, link, &state));
 }
 
 #[test]

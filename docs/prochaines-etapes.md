@@ -219,9 +219,10 @@ Fait :
   CSS, peinture mise à l'échelle ;
 - pseudo-classes `:root`, `:empty`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(...)`,
-  `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)` et
-  `:not(...)` ; les pseudo-classes d'état inconnues ne matchent jamais, ce qui
-  rend `:not(:hover)` statique utile ;
+  `:nth-last-child(...)`, `:nth-of-type(...)`, `:nth-last-of-type(...)`,
+  `:not(...)`, `:is(...)`, `:where(...)`, `:has(...)`, `:checked`,
+  `:disabled`, `:enabled`, `:hover`, `:focus` et `:active` ; les autres
+  pseudo-classes d'état restent non matchées ;
 - index des règles par clé de sélecteur droit (id/classe/type/universel) :
   `examples/youtube.html` avec ses 16 feuilles (≈4 Mo de CSS) passe d’environ
   28 s à moins d’une seconde de calcul de styles, à rendu identique.

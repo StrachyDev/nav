@@ -1059,6 +1059,63 @@ fn combines_color_scheme_with_width_and_media_type() {
 }
 
 #[test]
+fn applies_hover_focus_and_active_from_interaction_state() {
+    use nav_css::InteractionState;
+
+    let mut document = Document::new();
+    let root = document.root();
+    let body = element(&mut document, root, "body", &[]);
+    let link = element(&mut document, body, "a", &[("href", "x")]);
+    text(&mut document, link, "hello");
+    let sheets = [StyleSheet::parse(
+        "a { color: black; }          a:hover { color: red; }          a:focus { color: green; }          a:active { color: blue; }          body:hover a { text-decoration: underline; }",
+    )];
+
+    let base = StyleTree::compute_with_media(&document, &sheets, 800.0, false);
+    assert_eq!(style(&base, link).color, Color::BLACK);
+
+    let hovered = StyleTree::compute_with_interaction(
+        &document,
+        &sheets,
+        800.0,
+        false,
+        InteractionState {
+            hovered: Some(link),
+            focused: None,
+            active: None,
+        },
+    );
+    assert_eq!(style(&hovered, link).color, Color::RED);
+    assert!(style(&hovered, link).text_decoration.underline);
+
+    let focused = StyleTree::compute_with_interaction(
+        &document,
+        &sheets,
+        800.0,
+        false,
+        InteractionState {
+            hovered: None,
+            focused: Some(link),
+            active: None,
+        },
+    );
+    assert_eq!(style(&focused, link).color, Color::GREEN);
+
+    let active = StyleTree::compute_with_interaction(
+        &document,
+        &sheets,
+        800.0,
+        false,
+        InteractionState {
+            hovered: None,
+            focused: None,
+            active: Some(link),
+        },
+    );
+    assert_eq!(style(&active, link).color, Color::BLUE);
+}
+
+#[test]
 fn default_viewport_applies_matching_media_queries() {
     let mut document = Document::new();
     let root = document.root();
