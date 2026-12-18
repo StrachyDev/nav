@@ -1312,6 +1312,22 @@ fn parse_declaration(
         vec![Declaration::BackgroundRepeat(parse_background_repeat(
             input,
         )?)]
+    } else if name.eq_ignore_ascii_case("mask-image")
+        || name.eq_ignore_ascii_case("-webkit-mask-image")
+    {
+        vec![Declaration::MaskImage(parse_background_image(input)?)]
+    } else if name.eq_ignore_ascii_case("mask-size")
+        || name.eq_ignore_ascii_case("-webkit-mask-size")
+    {
+        vec![Declaration::MaskSize(parse_background_size(input)?)]
+    } else if name.eq_ignore_ascii_case("mask-position")
+        || name.eq_ignore_ascii_case("-webkit-mask-position")
+    {
+        vec![Declaration::MaskPosition(parse_background_position(input)?)]
+    } else if name.eq_ignore_ascii_case("mask-repeat")
+        || name.eq_ignore_ascii_case("-webkit-mask-repeat")
+    {
+        vec![Declaration::MaskRepeat(parse_background_repeat(input)?)]
     } else if name.eq_ignore_ascii_case("background") {
         parse_background_shorthand(input)?
     } else if name.eq_ignore_ascii_case("font-size") {

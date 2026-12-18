@@ -51,6 +51,9 @@ pub struct LayoutBox {
     /// Decoded `background-image: url(...)`, resolved at build time from the
     /// CSS image map; `None` for gradients, text boxes and missing images.
     background_image_data: Option<Arc<ImageData>>,
+    /// Decoded `mask-image: url(...)`, resolved at build time from the CSS
+    /// image map.
+    mask_image_data: Option<Arc<ImageData>>,
     /// Table placement spans from `colspan`/`rowspan` (1 outside tables).
     col_span: u16,
     row_span: u16,
@@ -238,6 +241,11 @@ impl LayoutBox {
         self.background_image_data.as_deref()
     }
 
+    /// Returns the decoded `mask-image: url(...)`, if it was loaded.
+    pub fn mask_image_data(&self) -> Option<&ImageData> {
+        self.mask_image_data.as_deref()
+    }
+
     pub fn border_radius(&self) -> nav_css::BorderRadius {
         self.style.border_radius
     }
@@ -396,6 +404,17 @@ fn resolve_background_image(
     generated_images: &HashMap<String, Arc<ImageData>>,
 ) -> Option<Arc<ImageData>> {
     match &style.background_image {
+        Some(BackgroundImage::Url(url)) => generated_images.get(url).cloned(),
+        _ => None,
+    }
+}
+
+/// Resolves a `mask-image: url(...)` against the CSS image map.
+fn resolve_mask_image(
+    style: &ComputedStyle,
+    generated_images: &HashMap<String, Arc<ImageData>>,
+) -> Option<Arc<ImageData>> {
+    match &style.mask_image {
         Some(BackgroundImage::Url(url)) => generated_images.get(url).cloned(),
         _ => None,
     }
@@ -1661,6 +1680,7 @@ impl LayoutTree {
         if let Some(image) = images.get(&node) {
             let line_height = used_line_height(&self.text, &style);
             let background_image_data = resolve_background_image(&style, generated_images);
+            let mask_image_data = resolve_mask_image(&style, generated_images);
             return self.push(LayoutBox {
                 node: Some(node),
                 kind: BoxKind::Image(image.clone()),
@@ -1672,6 +1692,7 @@ impl LayoutTree {
                 children: Vec::new(),
                 line_height,
                 background_image_data,
+                mask_image_data,
                 col_span: 1,
                 row_span: 1,
                 form_control: None,
@@ -1753,6 +1774,7 @@ impl LayoutTree {
         let children = self.wrap_inline_children_if_needed(&kind, children);
         let line_height = used_line_height(&self.text, &style);
         let background_image_data = resolve_background_image(&style, generated_images);
+        let mask_image_data = resolve_mask_image(&style, generated_images);
         let form_control = form_control_for(document, node);
         let (col_span, row_span) = {
             let span_of = |attribute: &str| -> u16 {
@@ -1779,6 +1801,7 @@ impl LayoutTree {
             children,
             line_height,
             background_image_data,
+            mask_image_data,
             col_span,
             row_span,
             form_control,
@@ -1807,6 +1830,7 @@ impl LayoutTree {
             if let Some(image) = generated_images.get(url) {
                 let line_height = used_line_height(&self.text, &style);
                 let background_image_data = resolve_background_image(&style, generated_images);
+                let mask_image_data = resolve_mask_image(&style, generated_images);
                 let id = self.push(LayoutBox {
                     node: Some(node),
                     kind: BoxKind::Image(image.clone()),
@@ -1818,6 +1842,7 @@ impl LayoutTree {
                     children: Vec::new(),
                     line_height,
                     background_image_data,
+                    mask_image_data,
                     col_span: 1,
                     row_span: 1,
                     form_control: None,
@@ -1836,6 +1861,7 @@ impl LayoutTree {
         let transformed = transform_text(&normalized, style.text_transform);
         let line_height = used_line_height(&self.text, &style);
         let background_image_data = resolve_background_image(&style, generated_images);
+        let mask_image_data = resolve_mask_image(&style, generated_images);
         let id = self.push(LayoutBox {
             node: Some(node),
             kind: BoxKind::Text(transformed),
@@ -1847,6 +1873,7 @@ impl LayoutTree {
             children: Vec::new(),
             line_height,
             background_image_data,
+            mask_image_data,
             col_span: 1,
             row_span: 1,
             form_control: None,
@@ -1930,6 +1957,7 @@ impl LayoutTree {
             children: Vec::new(),
             line_height,
             background_image_data: None,
+            mask_image_data: None,
             col_span: 1,
             row_span: 1,
             form_control: None,
@@ -1993,6 +2021,7 @@ impl LayoutTree {
                         children: Vec::new(),
                         line_height,
                         background_image_data: None,
+                        mask_image_data: None,
                         col_span: 1,
                         row_span: 1,
                         form_control: None,
@@ -2071,6 +2100,7 @@ impl LayoutTree {
             children,
             line_height,
             background_image_data: None,
+            mask_image_data: None,
             col_span: 1,
             row_span: 1,
             form_control: None,
@@ -4519,6 +4549,7 @@ impl LayoutTree {
                             children: Vec::new(),
                             line_height,
                             background_image_data: None,
+                            mask_image_data: None,
                             col_span: 1,
                             row_span: 1,
                             form_control: None,

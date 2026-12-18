@@ -110,6 +110,21 @@ impl StyleProgram {
         urls
     }
 
+    /// Returns the distinct URLs used by `mask-image: url(...)`, in
+    /// source order, for the same reason as [`Self::content_image_urls`].
+    pub fn mask_image_urls(&self) -> Vec<&str> {
+        let mut urls: Vec<&str> = Vec::new();
+        for declaration in &self.declarations {
+            if let Declaration::MaskImage(Some(BackgroundImage::Url(url))) =
+                &declaration.declaration
+                && !urls.contains(&url.as_str())
+            {
+                urls.push(url);
+            }
+        }
+        urls
+    }
+
     /// Parsed `@font-face` rules from all author stylesheets.
     pub fn font_faces(&self) -> &[crate::stylesheet::FontFaceRule] {
         &self.font_faces

@@ -931,6 +931,7 @@ fn load_generated_images(
         .content_image_urls()
         .into_iter()
         .chain(program.background_image_urls())
+        .chain(program.mask_image_urls())
     {
         if keys.len() >= MAX_IMAGES {
             break;

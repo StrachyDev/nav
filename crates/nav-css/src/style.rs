@@ -1246,6 +1246,14 @@ pub struct ComputedStyle {
     pub background_position: BackgroundPosition,
     /// Whether the background image tiles; ignored for gradients.
     pub background_repeat: BackgroundRepeat,
+    /// A mask image layer (URL) that modulates the box alpha.
+    pub mask_image: Option<BackgroundImage>,
+    /// How the mask image is sized.
+    pub mask_size: BackgroundSize,
+    /// Where the mask image is anchored.
+    pub mask_position: BackgroundPosition,
+    /// Whether the mask image tiles.
+    pub mask_repeat: BackgroundRepeat,
     pub font_size: f32,
     pub font_weight: FontWeight,
     pub font_style: FontStyle,
@@ -1356,6 +1364,10 @@ impl ComputedStyle {
             background_size: BackgroundSize::Auto,
             background_position: BackgroundPosition::default(),
             background_repeat: BackgroundRepeat::Repeat,
+            mask_image: None,
+            mask_size: BackgroundSize::Auto,
+            mask_position: BackgroundPosition::default(),
+            mask_repeat: BackgroundRepeat::Repeat,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             font_style: FontStyle::Normal,
@@ -1455,6 +1467,10 @@ impl ComputedStyle {
             background_size: BackgroundSize::Auto,
             background_position: BackgroundPosition::default(),
             background_repeat: BackgroundRepeat::Repeat,
+            mask_image: None,
+            mask_size: BackgroundSize::Auto,
+            mask_position: BackgroundPosition::default(),
+            mask_repeat: BackgroundRepeat::Repeat,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
@@ -1606,6 +1622,10 @@ impl ComputedStyle {
             Declaration::BackgroundSize(value) => self.background_size = *value,
             Declaration::BackgroundPosition(value) => self.background_position = *value,
             Declaration::BackgroundRepeat(value) => self.background_repeat = *value,
+            Declaration::MaskImage(value) => self.mask_image = value.clone(),
+            Declaration::MaskSize(value) => self.mask_size = *value,
+            Declaration::MaskPosition(value) => self.mask_position = *value,
+            Declaration::MaskRepeat(value) => self.mask_repeat = *value,
             Declaration::FontSize(value) => {
                 self.font_size = value.resolve(parent_font_size, root_font_size);
             }
@@ -1815,6 +1835,10 @@ pub(crate) enum Declaration {
     BackgroundSize(BackgroundSize),
     BackgroundPosition(BackgroundPosition),
     BackgroundRepeat(BackgroundRepeat),
+    MaskImage(Option<BackgroundImage>),
+    MaskSize(BackgroundSize),
+    MaskPosition(BackgroundPosition),
+    MaskRepeat(BackgroundRepeat),
     FontSize(FontSizeSpec),
     FontWeight(FontWeight),
     FontStyle(FontStyle),
