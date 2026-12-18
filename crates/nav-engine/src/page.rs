@@ -558,6 +558,9 @@ impl Page {
             return false;
         }
         self.interaction = interaction;
+        if !self.program.has_interaction_state() {
+            return false;
+        }
         self.restyle();
         true
     }

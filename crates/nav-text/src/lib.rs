@@ -16,9 +16,10 @@
 
 mod bitmap;
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdue::{Font, FontSettings};
 
@@ -267,6 +268,14 @@ struct FontFamilies {
     sans: FontSet,
     mono: FontSet,
     named: Vec<NamedFont>,
+    glyph_cache: Arc<Mutex<HashMap<GlyphKey, Option<GlyphBitmap>>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    font: usize,
+    ch: char,
+    size_bits: u32,
 }
 
 impl FontFamilies {
@@ -312,6 +321,7 @@ impl TextEngine {
                 bold_italic: parse_embedded(EMBEDDED_MONO_BOLD, "NotoSansMono-Bold.ttf"),
             },
             named: Vec::new(),
+            glyph_cache: Arc::new(Mutex::new(HashMap::new())),
         });
         Self {
             backend: Backend::TrueType(fonts.clone()),
@@ -335,6 +345,7 @@ impl TextEngine {
                 sans: set.clone(),
                 mono: set,
                 named: Vec::new(),
+                glyph_cache: Arc::new(Mutex::new(HashMap::new())),
             }),
         })
     }
@@ -477,17 +488,33 @@ impl TextEngine {
         match &self.backend {
             Backend::Bitmap => rasterize_bitmap(ch, style.font_size),
             Backend::TrueType(fonts) => {
-                let (metrics, coverage) = fonts.font(style).rasterize(ch, style.font_size);
-                if metrics.width == 0 || metrics.height == 0 {
-                    return None;
+                let font = fonts.font(style);
+                let key = GlyphKey {
+                    font: font as *const Font as usize,
+                    ch,
+                    size_bits: style.font_size.to_bits(),
+                };
+                if let Some(cached) = fonts.glyph_cache.lock().unwrap().get(&key).cloned() {
+                    return cached;
                 }
-                Some(GlyphBitmap {
-                    width: metrics.width,
-                    height: metrics.height,
-                    left: metrics.xmin,
-                    top: metrics.ymin + metrics.height as i32,
-                    coverage,
-                })
+                let (metrics, coverage) = font.rasterize(ch, style.font_size);
+                let bitmap = if metrics.width == 0 || metrics.height == 0 {
+                    None
+                } else {
+                    Some(GlyphBitmap {
+                        width: metrics.width,
+                        height: metrics.height,
+                        left: metrics.xmin,
+                        top: metrics.ymin + metrics.height as i32,
+                        coverage,
+                    })
+                };
+                let mut cache = fonts.glyph_cache.lock().unwrap();
+                if cache.len() > 20_000 {
+                    cache.clear();
+                }
+                cache.insert(key, bitmap.clone());
+                bitmap
             }
         }
     }

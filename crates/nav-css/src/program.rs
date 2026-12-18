@@ -27,6 +27,7 @@ pub struct StyleProgram {
     index: StyleIndex,
     sources: Vec<Arc<str>>,
     font_faces: Vec<crate::stylesheet::FontFaceRule>,
+    has_interaction_state: bool,
 }
 
 /// One rule in a [`StyleProgram`].
@@ -112,6 +113,11 @@ impl StyleProgram {
     /// Parsed `@font-face` rules from all author stylesheets.
     pub fn font_faces(&self) -> &[crate::stylesheet::FontFaceRule] {
         &self.font_faces
+    }
+
+    /// Whether any selector depends on `:hover`, `:focus`, or `:active`.
+    pub fn has_interaction_state(&self) -> bool {
+        self.has_interaction_state
     }
 
     /// Returns the number of author stylesheets compiled into the program.
@@ -231,6 +237,7 @@ struct ProgramBuilder {
     /// Shared strings for the raw custom-property declarations.
     strings: HashSet<Arc<str>>,
     font_faces: Vec<crate::stylesheet::FontFaceRule>,
+    has_interaction_state: bool,
 }
 
 impl ProgramBuilder {
@@ -281,7 +288,10 @@ impl ProgramBuilder {
     ) {
         for rule in rules {
             let selector_start = self.selectors.len();
-            self.selectors.extend(rule.selectors);
+            for selector in rule.selectors {
+                self.has_interaction_state |= selector.uses_interaction_state();
+                self.selectors.push(selector);
+            }
             let selector_end = self.selectors.len();
 
             let declaration_start = self.declarations.len();
@@ -340,6 +350,7 @@ impl ProgramBuilder {
             index,
             sources: self.sources,
             font_faces: self.font_faces,
+            has_interaction_state: self.has_interaction_state,
         }
     }
 }

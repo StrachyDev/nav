@@ -171,6 +171,12 @@ impl SelectorList {
 }
 
 impl CompoundSelector {
+    fn uses_interaction_state(&self) -> bool {
+        self.pseudo_classes
+            .iter()
+            .any(PseudoClass::uses_interaction_state)
+    }
+
     fn is_exact(&self) -> bool {
         // Pseudo-elements have no DOM node, so DOM query APIs must refuse a
         // selector that targets one instead of returning the origin element.
@@ -202,6 +208,12 @@ enum PseudoTarget {
 }
 
 impl Selector {
+    pub(crate) fn uses_interaction_state(&self) -> bool {
+        self.compounds
+            .iter()
+            .any(CompoundSelector::uses_interaction_state)
+    }
+
     fn is_exact(&self) -> bool {
         self.compounds.iter().all(CompoundSelector::is_exact)
     }
@@ -582,6 +594,20 @@ enum PseudoClass {
 }
 
 impl PseudoClass {
+    fn uses_interaction_state(&self) -> bool {
+        match self {
+            Self::Hover | Self::Focus | Self::Active => true,
+            Self::Not(inner) => inner.uses_interaction_state(),
+            Self::Is(selectors) | Self::Where(selectors) => {
+                selectors.iter().any(Selector::uses_interaction_state)
+            }
+            Self::Has(selectors) => selectors
+                .iter()
+                .any(|r| r.selector.uses_interaction_state()),
+            _ => false,
+        }
+    }
+
     fn parse_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "root" => Self::Root,
