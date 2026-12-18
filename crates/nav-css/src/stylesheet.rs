@@ -54,6 +54,12 @@ tr {
 
 td, th {
     display: table-cell;
+    vertical-align: middle;
+}
+
+th {
+    font-weight: bold;
+    text-align: center;
 }
 
 head, title, meta, link, style, script, template, base, [hidden] {

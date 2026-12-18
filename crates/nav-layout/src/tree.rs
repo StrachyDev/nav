@@ -2096,8 +2096,10 @@ impl LayoutTree {
             && (style.left.resolve(containing.width).is_none()
                 || style.right.resolve(containing.width).is_none());
         let intrinsic = matches!(style.width, Dimension::MinContent | Dimension::MaxContent);
+        let is_table = self.boxes[box_id.index()].is_table();
         let auto_width = if shrink_to_fit
             || (style.float != FloatSide::None && style.width == Dimension::Auto)
+            || (is_table && style.width == Dimension::Auto)
             || intrinsic
         {
             let preferred = match style.width {
@@ -3827,6 +3829,9 @@ impl LayoutTree {
             match child_box.kind {
                 BoxKind::TableRowGroup => {
                     for &row in &child_box.children {
+                        if self.is_collapsible_space(row) {
+                            continue;
+                        }
                         if self.boxes[row.index()].is_table_cell() {
                             rows.push(vec![row]);
                         } else {
@@ -3982,13 +3987,30 @@ impl LayoutTree {
             row_height = row_height.max(height);
             cells.push((cell, height));
         }
+        let mut valign_shifts: Vec<(BoxId, f32)> = Vec::new();
         for (cell, _) in cells {
             let b = &mut self.boxes[cell.index()];
             let vertical_extra = b.padding.vertical() + b.border.vertical();
             if b.row_span > 1 {
                 spans.push((cell, row_index, b.row_span as usize, vertical_extra));
             } else {
-                b.content.height = (row_height - vertical_extra).max(0.0);
+                let new_h = (row_height - vertical_extra).max(0.0);
+                let old_h = b.content.height;
+                b.content.height = new_h;
+                let delta = match b.style.vertical_align {
+                    nav_css::VerticalAlign::Middle => ((new_h - old_h) / 2.0).max(0.0),
+                    nav_css::VerticalAlign::Bottom => (new_h - old_h).max(0.0),
+                    _ => 0.0,
+                };
+                if delta > 0.0 {
+                    valign_shifts.push((cell, delta));
+                }
+            }
+        }
+        for (cell, delta) in valign_shifts {
+            let children = self.boxes[cell.index()].children.clone();
+            for child in children {
+                self.translate_subtree_by(child, 0.0, delta);
             }
         }
         let row_box = &mut self.boxes[row_id.index()];
@@ -4030,6 +4052,9 @@ impl LayoutTree {
                 BoxKind::TableRowGroup => {
                     let group_y = cursor_y;
                     for row in self.boxes[child.index()].children.clone() {
+                        if self.is_collapsible_space(row) {
+                            continue;
+                        }
                         if self.boxes[row.index()].is_table_cell() {
                             let height = self.layout_stray_cell(
                                 row,
@@ -4096,7 +4121,12 @@ impl LayoutTree {
                 }
                 _ => {
                     // Captions and any other block-level children stack
-                    // full-width, in document order.
+                    // full-width, in document order. Ignore formatting
+                    // whitespace between rows/groups; real anonymous table
+                    // object generation is not implemented yet.
+                    if self.is_collapsible_space(child) {
+                        continue;
+                    }
                     let top_margin = self.boxes[child.index()].style.margin.top.px();
                     let containing = Rect {
                         x: content_x,
@@ -4113,8 +4143,23 @@ impl LayoutTree {
 
         for (cell, start, row_span, vertical_extra) in spans {
             let target: f32 = row_heights.iter().skip(start).take(row_span).sum::<f32>();
-            let b = &mut self.boxes[cell.index()];
-            b.content.height = (target - vertical_extra).max(0.0);
+            let (delta, children) = {
+                let b = &mut self.boxes[cell.index()];
+                let new_h = (target - vertical_extra).max(0.0);
+                let old_h = b.content.height;
+                b.content.height = new_h;
+                let delta = match b.style.vertical_align {
+                    nav_css::VerticalAlign::Middle => ((new_h - old_h) / 2.0).max(0.0),
+                    nav_css::VerticalAlign::Bottom => (new_h - old_h).max(0.0),
+                    _ => 0.0,
+                };
+                (delta, b.children.clone())
+            };
+            if delta > 0.0 {
+                for child in children {
+                    self.translate_subtree_by(child, 0.0, delta);
+                }
+            }
         }
 
         let b = &mut self.boxes[table_id.index()];
