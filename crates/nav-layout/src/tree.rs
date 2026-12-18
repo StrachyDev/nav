@@ -3877,51 +3877,87 @@ impl LayoutTree {
         (placements, columns)
     }
 
-    /// Preferred (max-content) outer width of each column: the widest cell
-    /// in it, with spanned cells distributing any deficit evenly.
-    fn table_column_preferred(
+    fn table_cell_outer_width(&self, cell: BoxId, intrinsic: f32) -> f32 {
+        let cell_box = &self.boxes[cell.index()];
+        let extra = UsedEdges::from_style(&cell_box.style, 0.0).horizontal_extra();
+        let specified = match cell_box.style.width {
+            Dimension::Px(value) => {
+                let w = if cell_box.style.box_sizing == BoxSizing::BorderBox {
+                    value.max(0.0)
+                } else {
+                    (value + extra).max(0.0)
+                };
+                Some(w)
+            }
+            _ => None,
+        };
+        specified.unwrap_or(intrinsic + extra)
+    }
+
+    /// Min/max-content outer widths per column. Min-content is the floor that
+    /// keeps unbreakable words/images from overflowing; max-content is the
+    /// preferred width. Spanned cells distribute any deficit evenly.
+    fn table_column_limits(
         &self,
         _rows: &[Vec<BoxId>],
         placements: &[Vec<(BoxId, usize)>],
         columns: usize,
-    ) -> Vec<f32> {
-        let mut preferred = vec![0.0f32; columns];
+    ) -> (Vec<f32>, Vec<f32>) {
+        let mut min = vec![0.0f32; columns];
+        let mut max = vec![0.0f32; columns];
         for placed in placements {
             for &(cell, column) in placed {
                 let cell_box = &self.boxes[cell.index()];
-                let extra = UsedEdges::from_style(&cell_box.style, 0.0).horizontal_extra();
-                let outer = self.preferred_content_width(cell) + extra;
+                let min_outer =
+                    self.table_cell_outer_width(cell, self.min_content_width(&cell_box.children));
+                let max_outer =
+                    self.table_cell_outer_width(cell, self.preferred_content_width(cell));
                 let span = cell_box.col_span.max(1) as usize;
                 if span == 1 {
                     if column < columns {
-                        preferred[column] = preferred[column].max(outer);
+                        min[column] = min[column].max(min_outer);
+                        max[column] = max[column].max(max_outer.max(min_outer));
                     }
                 } else if column + span <= columns {
-                    let spanned: f32 = preferred[column..column + span].iter().sum();
-                    if outer > spanned {
-                        let share = (outer - spanned) / span as f32;
-                        for slot in &mut preferred[column..column + span] {
+                    let min_sum: f32 = min[column..column + span].iter().sum();
+                    if min_outer > min_sum {
+                        let share = (min_outer - min_sum) / span as f32;
+                        for slot in &mut min[column..column + span] {
                             *slot += share;
+                        }
+                    }
+                    let max_sum: f32 = max[column..column + span].iter().sum();
+                    if max_outer > max_sum {
+                        let share = (max_outer - max_sum) / span as f32;
+                        for slot in &mut max[column..column + span] {
+                            *slot += share;
+                        }
+                    }
+                    for i in column..column + span {
+                        if max[i] < min[i] {
+                            max[i] = min[i];
                         }
                     }
                 }
             }
         }
-        preferred
+        (min, max)
     }
 
-    /// The table's preferred content width: the sum of its column widths.
+    /// The table's preferred content width: the sum of its column max-content
+    /// widths.
     fn table_preferred_width(&self, table_id: BoxId) -> f32 {
         let rows = self.table_grid_rows(table_id);
         let (placements, columns) = self.table_placements(&rows);
-        self.table_column_preferred(&rows, &placements, columns)
-            .iter()
-            .sum()
+        let (_, max) = self.table_column_limits(&rows, &placements, columns);
+        max.iter().sum()
     }
 
-    /// Column widths for a definite table content width: extra space is
-    /// distributed proportionally to the preferred widths, and a shortfall
-    /// shrinks them proportionally.
+    /// Column widths for a definite table content width. When there is extra
+    /// space, grow columns proportionally to their max-content widths. When
+    /// space is short, shrink columns toward their min-content floors
+    /// proportionally to the shrink room, so narrow columns don't get squeezed
+    /// below unbreakable content.
     fn table_column_widths(
         &self,
         rows: &[Vec<BoxId>],
@@ -3932,13 +3968,56 @@ impl LayoutTree {
         if columns == 0 {
             return Vec::new();
         }
-        let preferred = self.table_column_preferred(rows, placements, columns);
-        let total: f32 = preferred.iter().sum();
-        if total <= 0.0 {
+        let (min, max) = self.table_column_limits(rows, placements, columns);
+        let max_total: f32 = max.iter().sum();
+        if max_total <= 0.0 {
             return vec![available / columns as f32; columns];
         }
-        let scale = available / total;
-        preferred.iter().map(|width| width * scale).collect()
+        if available >= max_total {
+            let scale = available / max_total;
+            return max.iter().map(|w| w * scale).collect();
+        }
+        let min_total: f32 = min.iter().sum();
+        if available <= min_total {
+            // Not enough room even for min-content: keep min-content widths
+            // (the table will overflow rather than breaking words arbitrarily).
+            return min;
+        }
+        let mut widths = max.clone();
+        let deficit = max_total - available;
+        let room: Vec<f32> = max
+            .iter()
+            .zip(min.iter())
+            .map(|(mx, mn)| (mx - mn).max(0.0))
+            .collect();
+        let room_total: f32 = room.iter().sum();
+        if room_total <= 0.0 {
+            return max;
+        }
+        for i in 0..columns {
+            let take = deficit * (room[i] / room_total);
+            widths[i] = (widths[i] - take).max(min[i]);
+        }
+        // Fix rounding drift.
+        let mut diff = available - widths.iter().sum::<f32>();
+        for i in 0..columns {
+            if diff.abs() < 0.01 {
+                break;
+            }
+            let can = if diff > 0.0 {
+                (max[i] - widths[i]).max(0.0)
+            } else {
+                (widths[i] - min[i]).max(0.0)
+            };
+            let delta = if diff > 0.0 {
+                diff.min(can)
+            } else {
+                diff.max(-can)
+            };
+            widths[i] += delta;
+            diff -= delta;
+        }
+        widths
     }
 
     /// Lays out one cell at a definite outer width; returns its border-box
