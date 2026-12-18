@@ -193,9 +193,7 @@ fn document_html(resource: &Resource) -> Result<String, LoadError> {
         None | Some("text/html" | "application/xhtml+xml") => {
             Ok(decode_html(resource.body(), resource.charset()))
         }
-        Some(mime) if mime.starts_with("image/") && mime != "image/svg+xml" => {
-            Ok(image_document(resource.url()))
-        }
+        Some(mime) if mime.starts_with("image/") => Ok(image_document(resource.url())),
         Some(mime)
             if mime.starts_with("text/")
                 || matches!(

@@ -139,7 +139,16 @@ fn load_stylesheet(resource: &Resource) -> Loaded {
 }
 
 fn load_image(resource: &Resource) -> Loaded {
-    let Ok(decoded) = image::load_from_memory(resource.body()) else {
+    let mime = resource.mime_type();
+    let bytes = resource.body();
+    let is_svg = mime.as_deref() == Some("image/svg+xml")
+        || bytes.starts_with(b"<?xml")
+        || bytes.starts_with(b"<svg")
+        || bytes.starts_with(b"<!DOCTYPE svg");
+    if is_svg {
+        return load_svg(bytes);
+    }
+    let Ok(decoded) = image::load_from_memory(bytes) else {
         return Loaded::Failed;
     };
     let decoded = decoded.to_rgba8();
@@ -151,5 +160,33 @@ fn load_image(resource: &Resource) -> Loaded {
         width,
         height,
         pixels: decoded.into_raw().into(),
+    }))
+}
+
+fn load_svg(bytes: &[u8]) -> Loaded {
+    let options = resvg::usvg::Options::default();
+    let Ok(tree) = resvg::usvg::Tree::from_data(bytes, &options) else {
+        return Loaded::Failed;
+    };
+    let size = tree.size().to_int_size();
+    let mut width = size.width();
+    let mut height = size.height();
+    // Icons sometimes lack an intrinsic size; give them a sane fallback.
+    if width == 0 || height == 0 {
+        width = 64;
+        height = 64;
+    }
+    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(width, height) else {
+        return Loaded::Failed;
+    };
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / size.width().max(1) as f32,
+        height as f32 / size.height().max(1) as f32,
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Loaded::Image(Arc::new(ImageData {
+        width,
+        height,
+        pixels: pixmap.take().into(),
     }))
 }
