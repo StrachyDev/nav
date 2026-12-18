@@ -919,6 +919,7 @@ pub fn render_to_canvas_scrolled(
                 letter_spacing,
                 face,
                 family,
+                family_name,
                 clip,
             } => {
                 let clip = clip.map(|clip| shift_rect(clip, -scroll_y));
@@ -926,7 +927,8 @@ pub fn render_to_canvas_scrolled(
                     .with_line_height(*line_height)
                     .with_letter_spacing(*letter_spacing)
                     .with_face(*face)
-                    .with_family(*family);
+                    .with_family(*family)
+                    .with_family_name(family_name.as_deref());
                 canvas.draw_text(
                     (x.round() as i32, y.round() as i32 - scroll_y),
                     text,

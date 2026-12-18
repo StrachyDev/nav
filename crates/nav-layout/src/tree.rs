@@ -284,6 +284,14 @@ impl LayoutBox {
         font_family(&self.style)
     }
 
+    /// The named CSS family used to measure and paint this box's text, if any.
+    pub fn text_family_name(&self) -> Option<&str> {
+        match &self.style.font_family {
+            nav_css::FontFamily::Named(name) => Some(name.as_ref()),
+            nav_css::FontFamily::Generic(_) => None,
+        }
+    }
+
     /// Decoration lines declared on this box.
     pub fn text_decoration(&self) -> nav_css::TextDecoration {
         self.style.text_decoration

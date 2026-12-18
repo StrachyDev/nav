@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nav_engine::{Color, Document, LoadError, NodeData, NodeId, PageLoader, Url, file_url};
+use nav_engine::{
+    Color, DisplayItem, Document, LoadError, NodeData, NodeId, PageLoader, TextFontFamily,
+    TextStyle, Url, build_display_list, file_url,
+};
 
 fn test_dir(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -306,6 +309,58 @@ fn fixed_bar_stays_at_viewport_position_when_scrolled() {
     let scrolled = page.render_layout_with_scroll_offsets(&layout, 100, 100, 60.0, &none);
     assert_eq!(pixel(&scrolled, 5, 5), vec![255, 0, 0]);
     assert_eq!(pixel(&scrolled, 5, 25), vec![255, 255, 255]);
+}
+
+#[test]
+fn local_page_uses_a_custom_font_in_layout_and_paint() {
+    let font_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../nav-text/assets/NotoSansMono-Regular.ttf");
+    let font_url = file_url(&font_path).expect("font URL");
+    let html = format!(
+        "<!doctype html><style>@font-face {{ font-family: 'NavCustom'; src: url('{font_url}'); }}\
+         p {{ font-family: 'NavCustom'; font-size: 20px; }}</style><p>WWWW</p>"
+    );
+    let page = PageLoader::offline().load_html(
+        file_url(test_dir("loader-font").join("page.html")).expect("page URL"),
+        html,
+    );
+
+    let text = page.text_engine().text_width(
+        "WWWW",
+        TextStyle::new(20.0).with_family_name(Some("NavCustom")),
+    );
+    let generic = page.text_engine().text_width("WWWW", TextStyle::new(20.0));
+    assert!(
+        (text - generic).abs() > 0.1,
+        "custom font should change metrics"
+    );
+
+    let layout = page.layout(200.0);
+    let list = build_display_list(&layout);
+    let family_name = list.items().iter().find_map(|item| match item {
+        DisplayItem::Text { family_name, .. } => family_name.as_deref(),
+        _ => None,
+    });
+    assert_eq!(family_name, Some("NavCustom"));
+
+    // The named family stays distinct from the generic fallback in paint.
+    let normal = page.text_engine().text_width(
+        "WWWW",
+        TextStyle::new(20.0).with_family(TextFontFamily::SansSerif),
+    );
+    assert!((text - normal).abs() > 0.1);
+
+    let generic_html =
+        "<!doctype html><style>p { font-family: sans-serif; font-size: 20px; }</style><p>WWWW</p>";
+    let generic_page = PageLoader::offline().load_html(
+        file_url(test_dir("loader-font").join("generic.html")).expect("page URL"),
+        generic_html,
+    );
+    assert_ne!(
+        page.render(200, 60).pixels(),
+        generic_page.render(200, 60).pixels(),
+        "custom font should change rasterized text"
+    );
 }
 
 #[test]
