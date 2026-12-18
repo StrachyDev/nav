@@ -2330,9 +2330,9 @@ fn parse_font_style(input: &mut Parser<'_>) -> Result<FontStyle, ParseError<()>>
 }
 
 fn parse_font_family(input: &mut Parser<'_>) -> Result<crate::style::FontFamily, ParseError<()>> {
-    use crate::style::FontFamily;
+    use crate::style::{FontFamily, GenericFontFamily};
     let mut saw_any = false;
-    let mut result = FontFamily::SansSerif;
+    let mut result = FontFamily::Generic(GenericFontFamily::SansSerif);
     loop {
         input.skip_whitespace();
         let name = match input.next() {
@@ -2353,10 +2353,17 @@ fn parse_font_family(input: &mut Parser<'_>) -> Result<crate::style::FontFamily,
             saw_any = true;
             let lower = name.trim().to_ascii_lowercase();
             result = match lower.as_str() {
-                "serif" | "times" | "times new roman" | "georgia" | "palatino" => FontFamily::Serif,
+                "sans-serif" | "system-ui" | "ui-sans-serif" | "arial" | "helvetica" => {
+                    FontFamily::Generic(GenericFontFamily::SansSerif)
+                }
+                "serif" | "times" | "times new roman" | "georgia" | "palatino" => {
+                    FontFamily::Generic(GenericFontFamily::Serif)
+                }
                 "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
-                | "monaco" | "liberation mono" | "dejavu sans mono" => FontFamily::Monospace,
-                _ => FontFamily::SansSerif,
+                | "monaco" | "liberation mono" | "dejavu sans mono" | "noto sans mono" => {
+                    FontFamily::Generic(GenericFontFamily::Monospace)
+                }
+                _ => FontFamily::Named(name.trim().into()),
             };
         }
         let _ = input.try_parse(|input| -> Result<(), ParseError<()>> {

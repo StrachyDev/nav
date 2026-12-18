@@ -375,10 +375,10 @@ fn text_style(style: &ComputedStyle) -> TextStyle {
 }
 
 fn font_family(style: &ComputedStyle) -> nav_text::FontFamily {
-    match style.font_family {
-        nav_css::FontFamily::SansSerif => nav_text::FontFamily::SansSerif,
-        nav_css::FontFamily::Serif => nav_text::FontFamily::Serif,
-        nav_css::FontFamily::Monospace => nav_text::FontFamily::Monospace,
+    match style.font_family.generic() {
+        nav_css::GenericFontFamily::SansSerif => nav_text::FontFamily::SansSerif,
+        nav_css::GenericFontFamily::Serif => nav_text::FontFamily::Serif,
+        nav_css::GenericFontFamily::Monospace => nav_text::FontFamily::Monospace,
     }
 }
 

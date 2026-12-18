@@ -1160,11 +1160,45 @@ pub(crate) struct CounterChange {
 
 /// Generic font family selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FontFamily {
+pub enum GenericFontFamily {
     #[default]
     SansSerif,
     Serif,
     Monospace,
+}
+
+/// Font family selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontFamily {
+    Generic(GenericFontFamily),
+    /// A named family from `font-family` (e.g. "Arial", "Noto Sans Mono").
+    Named(Box<str>),
+}
+
+impl Default for FontFamily {
+    fn default() -> Self {
+        Self::Generic(GenericFontFamily::SansSerif)
+    }
+}
+
+impl FontFamily {
+    pub fn generic(&self) -> GenericFontFamily {
+        match self {
+            Self::Generic(g) => *g,
+            Self::Named(name) => {
+                let lower = name.trim().to_ascii_lowercase();
+                match lower.as_str() {
+                    "serif" | "times" | "times new roman" | "georgia" | "palatino" => {
+                        GenericFontFamily::Serif
+                    }
+                    "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas"
+                    | "menlo" | "monaco" | "liberation mono" | "dejavu sans mono"
+                    | "noto sans mono" => GenericFontFamily::Monospace,
+                    _ => GenericFontFamily::SansSerif,
+                }
+            }
+        }
+    }
 }
 
 /// The style values needed by the first layout implementation.
@@ -1301,7 +1335,7 @@ impl ComputedStyle {
             font_size: 16.0,
             font_weight: FontWeight::Normal,
             font_style: FontStyle::Normal,
-            font_family: FontFamily::SansSerif,
+            font_family: FontFamily::Generic(GenericFontFamily::SansSerif),
             line_height: LineHeight::Normal,
             line_clamp: None,
             letter_spacing: 0.0,
@@ -1400,7 +1434,7 @@ impl ComputedStyle {
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
-            font_family: parent.font_family,
+            font_family: parent.font_family.clone(),
             line_height: parent.line_height,
             line_clamp: None,
             letter_spacing: parent.letter_spacing,
@@ -1553,7 +1587,7 @@ impl ComputedStyle {
             }
             Declaration::FontWeight(value) => self.font_weight = *value,
             Declaration::FontStyle(value) => self.font_style = *value,
-            Declaration::FontFamily(value) => self.font_family = *value,
+            Declaration::FontFamily(value) => self.font_family = value.clone(),
             Declaration::LineHeight(value) => *line_height = Some(*value),
             Declaration::LineClamp(value) => self.line_clamp = *value,
             Declaration::LetterSpacing(value) => *letter_spacing = Some(*value),
