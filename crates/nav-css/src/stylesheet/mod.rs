@@ -118,6 +118,9 @@ pre { white-space: pre; margin: 16px 0; }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Origin {
     UserAgent,
+    /// Presentational hints (e.g. HTML width/height attributes). They behave
+    /// like author rules but lose to any real author declaration.
+    AuthorPresentational,
     Author,
 }
 

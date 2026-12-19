@@ -3819,3 +3819,42 @@ fn font_family_keeps_every_candidate_before_the_generic_fallback() {
         FontFamily::Named("NavCustom".into())
     );
 }
+
+#[test]
+fn html_width_height_attributes_are_presentational_hints() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("src", "x.png"), ("width", "280"), ("height", "216")],
+    );
+
+    let tree = StyleTree::compute(&document, &[]);
+
+    assert_eq!(style(&tree, img).width, Dimension::Px(280.0));
+    assert_eq!(style(&tree, img).height, Dimension::Px(216.0));
+}
+
+#[test]
+fn author_css_overrides_presentational_width_height_attributes() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("src", "x.png"), ("width", "280"), ("height", "216")],
+    );
+    let sheet = StyleSheet::parse("img { width: 100px; height: auto; }");
+
+    let tree = StyleTree::compute(&document, &[sheet]);
+
+    assert_eq!(style(&tree, img).width, Dimension::Px(100.0));
+    assert_eq!(style(&tree, img).height, Dimension::Auto);
+}

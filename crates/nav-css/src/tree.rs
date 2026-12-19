@@ -654,6 +654,57 @@ fn roman_counter(value: i32, uppercase: bool) -> String {
 }
 
 /// Whether any applicable rule targets a pseudo-element of `node`.
+fn presentational_hints(element: &Element, pseudo: Option<PseudoElement>) -> Vec<Declaration> {
+    if pseudo.is_some() {
+        return Vec::new();
+    }
+    if element.namespace() != nav_dom::HTML_NAMESPACE {
+        return Vec::new();
+    }
+    let name = element.name();
+    let maps_dimensions = matches!(
+        name,
+        "img" | "video" | "canvas" | "embed" | "object" | "iframe" | "table" | "td" | "th" | "col" | "colgroup"
+    );
+    if !maps_dimensions {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(value) = element.attribute("width") {
+        if let Some(dim) = parse_presentational_length(value) {
+            out.push(Declaration::Width(dim));
+        }
+    }
+    if let Some(value) = element.attribute("height") {
+        if let Some(dim) = parse_presentational_length(value) {
+            out.push(Declaration::Height(dim));
+        }
+    }
+    out
+}
+
+fn parse_presentational_length(value: &str) -> Option<Dimension> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(percent) = value.strip_suffix('%') {
+        let n: f32 = percent.trim().parse().ok()?;
+        if n.is_finite() && n >= 0.0 {
+            return Some(Dimension::Percent(n));
+        }
+        return None;
+    }
+    // Accept plain numbers (possibly with decimal). Ignore "px" suffix etc for
+    // robustness, though HTML width/height attributes are number-valued.
+    let numeric = value.strip_suffix("px").unwrap_or(value).trim();
+    let n: f32 = numeric.parse().ok()?;
+    if n.is_finite() && n >= 0.0 {
+        return Some(Dimension::Px(n));
+    }
+    None
+}
+
 fn has_pseudo_rules(
     document: &Document,
     node: NodeId,
@@ -690,6 +741,19 @@ fn compute_cascade(
 ) -> ComputedStyle {
     let mut matched: Vec<(Priority, &Declaration)> = Vec::new();
     let mut candidates = Vec::new();
+    let presentational = presentational_hints(element, pseudo);
+
+    for (offset, declaration) in presentational.iter().enumerate() {
+        matched.push((
+            Priority {
+                important: false,
+                origin: Origin::AuthorPresentational,
+                specificity: 0,
+                order: offset,
+            },
+            declaration,
+        ));
+    }
 
     context.program.candidates(element, &mut candidates);
     for &rule_index in &candidates {
