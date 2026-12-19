@@ -17,7 +17,7 @@
 //! that take one are in `builtins::regexp`.
 
 mod case_data;
-mod charset;
+pub mod charset;
 mod compile;
 mod matcher;
 mod parse;
@@ -26,27 +26,27 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub(crate) use matcher::{Meter, NONE};
+pub use matcher::{Meter, NONE};
 
 use crate::{Error, ErrorKind};
 
 /// The flags of a regular expression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Flags {
-    pub(crate) has_indices: bool,
-    pub(crate) global: bool,
-    pub(crate) ignore_case: bool,
-    pub(crate) multiline: bool,
-    pub(crate) dot_all: bool,
-    pub(crate) unicode: bool,
+pub struct Flags {
+    pub has_indices: bool,
+    pub global: bool,
+    pub ignore_case: bool,
+    pub multiline: bool,
+    pub dot_all: bool,
+    pub unicode: bool,
     pub(crate) unicode_sets: bool,
-    pub(crate) sticky: bool,
+    pub sticky: bool,
 }
 
 impl Flags {
     /// Parses flags as `RegExp` takes them: `None` for an unknown or
     /// repeated flag, or both `u` and `v`.
-    pub(crate) fn parse(text: &str) -> Option<Flags> {
+    pub fn parse(text: &str) -> Option<Flags> {
         let mut flags = Flags::default();
         for c in text.chars() {
             let flag = match c {
@@ -94,7 +94,7 @@ impl Flags {
 
 /// A compiled regular expression.
 #[derive(Debug)]
-pub(crate) struct Regex {
+pub struct Regex {
     program: compile::Program,
     pub(crate) flags: Flags,
     /// Capture groups, the whole match not included.
@@ -107,7 +107,7 @@ pub(crate) struct Regex {
 impl Regex {
     /// Compiles `pattern`: a `SyntaxError` worded as V8 does, or unsupported
     /// for what the engine refuses.
-    pub(crate) fn new(pattern: &str, flags: Flags) -> Result<Regex, Error> {
+    pub fn new(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         if flags.unicode_sets {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -132,7 +132,7 @@ impl Regex {
     /// Looks for a match in `input` at `start` or, unless `sticky`, after
     /// it, counting the work with `meter`. Returns two slots per group,
     /// the whole match first: start and end, or [`NONE`].
-    pub(crate) fn exec(
+    pub fn exec(
         &self,
         input: &[u16],
         start: usize,
@@ -189,7 +189,7 @@ pub(crate) fn cached(source: &Arc<str>, flags: Flags) -> Result<(Rc<Regex>, bool
 
 /// V8's `EscapeRegExpSource`: the `source` of a pattern, with `/` outside
 /// classes and line terminators escaped, and `(?:)` for the empty pattern.
-pub(crate) fn escape_source(pattern: &str) -> String {
+pub fn escape_source(pattern: &str) -> String {
     if pattern.is_empty() {
         return "(?:)".to_owned();
     }
@@ -244,83 +244,4 @@ pub(crate) fn escape_source(pattern: &str) -> String {
         index += 1;
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn find(pattern: &str, flags: &str, input: &str) -> Option<Vec<Option<(u32, u32)>>> {
-        let flags = Flags::parse(flags).expect("valid flags");
-        let regex = Regex::new(pattern, flags).expect("valid pattern");
-        let units: Vec<u16> = input.encode_utf16().collect();
-        let mut meter = |_: usize| Ok(());
-        let slots = regex
-            .exec(&units, 0, flags.sticky, &mut meter)
-            .expect("no limit")?;
-        Some(
-            slots
-                .chunks(2)
-                .map(|pair| (pair[0] != NONE).then_some((pair[0], pair[1])))
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn matches_like_javascript() {
-        assert_eq!(find("b+", "", "abbbc"), Some(vec![Some((1, 4))]));
-        assert_eq!(
-            find("(a*)*", "", "b"),
-            Some(vec![Some((0, 0)), None]),
-            "an empty iteration does not count"
-        );
-        assert_eq!(
-            find("(z)((a+)?(b+)?(c))*", "", "zaacbbbcac"),
-            Some(vec![
-                Some((0, 10)),
-                Some((0, 1)),
-                Some((8, 10)),
-                Some((8, 9)),
-                None,
-                Some((9, 10)),
-            ])
-        );
-        assert_eq!(
-            find("(?<=(\\d+)(\\d+))$", "", "1053"),
-            Some(vec![Some((4, 4)), Some((0, 1)), Some((1, 4))])
-        );
-        assert_eq!(find("\\u212a", "i", "k"), None);
-        assert_eq!(find("\\u212a", "iu", "k"), Some(vec![Some((0, 1))]));
-        assert_eq!(find(".", "u", "😀"), Some(vec![Some((0, 2))]));
-        assert_eq!(find(".", "", "😀"), Some(vec![Some((0, 1))]));
-    }
-
-    #[test]
-    fn errors_like_v8() {
-        let error = |pattern: &str, flags: &str| {
-            Regex::new(pattern, Flags::parse(flags).expect("valid flags"))
-                .expect_err(pattern)
-                .message()
-                .to_owned()
-        };
-        assert_eq!(
-            error("(", "g"),
-            "SyntaxError: Invalid regular expression: /(/g: Unterminated group"
-        );
-        assert_eq!(
-            error("a{2,1}", ""),
-            "SyntaxError: Invalid regular expression: /a{2,1}/: numbers out of order in {} quantifier"
-        );
-        assert_eq!(
-            error("[\\d-a]", "u"),
-            "SyntaxError: Invalid regular expression: /[\\d-a]/u: Invalid character class"
-        );
-    }
-
-    #[test]
-    fn sources_escape_like_v8() {
-        assert_eq!(escape_source(""), "(?:)");
-        assert_eq!(escape_source("a/b[/]\\/"), "a\\/b[/]\\/");
-        assert_eq!(escape_source("\n\\\n\u{2028}"), "\\n\\n\\u2028");
-    }
 }

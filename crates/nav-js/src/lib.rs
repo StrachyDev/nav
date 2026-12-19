@@ -46,7 +46,8 @@ mod number;
 mod parser;
 mod realm;
 mod reference;
-mod regexp;
+#[doc(hidden)]
+pub mod regexp;
 mod resolve;
 mod reuse;
 mod runtime;

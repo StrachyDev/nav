@@ -21,22 +21,22 @@ pub(super) const MAX_POINT: u32 = 0x10_ffff;
 
 /// A set of characters: sorted, disjoint and non-adjacent inclusive ranges.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct CharSet {
+pub struct CharSet {
     ranges: Vec<(u32, u32)>,
 }
 
 impl CharSet {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn single(c: u32) -> Self {
+    pub fn single(c: u32) -> Self {
         Self {
             ranges: vec![(c, c)],
         }
     }
 
-    pub(super) fn from_ranges(ranges: &[(u32, u32)]) -> Self {
+    pub fn from_ranges(ranges: &[(u32, u32)]) -> Self {
         let mut set = Self {
             ranges: ranges.to_vec(),
         };
@@ -44,23 +44,23 @@ impl CharSet {
         set
     }
 
-    pub(super) fn ranges(&self) -> &[(u32, u32)] {
+    pub fn ranges(&self) -> &[(u32, u32)] {
         &self.ranges
     }
 
     /// Adds `first..=last`; [`CharSet::normalize`] must follow before the
     /// set is read.
-    pub(super) fn push_range(&mut self, first: u32, last: u32) {
+    pub fn push_range(&mut self, first: u32, last: u32) {
         self.ranges.push((first, last));
     }
 
     /// Adds the characters of `other`; [`CharSet::normalize`] must follow.
-    pub(super) fn push_set(&mut self, other: &CharSet) {
+    pub fn push_set(&mut self, other: &CharSet) {
         self.ranges.extend_from_slice(&other.ranges);
     }
 
     /// Sorts and merges the ranges.
-    pub(super) fn normalize(&mut self) {
+    pub fn normalize(&mut self) {
         self.ranges.sort_unstable();
         let mut merged: Vec<(u32, u32)> = Vec::with_capacity(self.ranges.len());
         for &(first, last) in &self.ranges {
@@ -75,7 +75,7 @@ impl CharSet {
     }
 
     /// The characters up to `max` that are not in the set.
-    pub(super) fn complement(&self, max: u32) -> CharSet {
+    pub fn complement(&self, max: u32) -> CharSet {
         let mut ranges = Vec::with_capacity(self.ranges.len() + 1);
         let mut next = 0u32;
         for &(first, last) in &self.ranges {
@@ -93,7 +93,7 @@ impl CharSet {
         CharSet { ranges }
     }
 
-    pub(super) fn contains(&self, c: u32) -> bool {
+    pub fn contains(&self, c: u32) -> bool {
         // Most sets have a few ranges: a linear scan beats a search.
         if self.ranges.len() <= 8 {
             return self
@@ -108,7 +108,7 @@ impl CharSet {
     /// The set with every character that has the canonical form of one of
     /// its characters. Only the characters of the set that have a case are
     /// visited, so that a small set closes in a few steps.
-    pub(super) fn case_closure(&self, unicode: bool) -> CharSet {
+    pub fn case_closure(&self, unicode: bool) -> CharSet {
         let table = CaseTable::get(unicode);
         let mut closed = self.clone();
         for &(first, last) in &self.ranges {
@@ -130,7 +130,7 @@ impl CharSet {
     /// character only through a character outside Latin-1 (`[Ÿ]` adds `ÿ`):
     /// under `(?i:…)` without the `i` flag, V8 misses those in strings it
     /// stores one byte per character.
-    pub(super) fn adds_latin1_through_wider(&self) -> bool {
+    pub fn adds_latin1_through_wider(&self) -> bool {
         LEGACY_CLASSES.iter().any(|class| {
             class.iter().any(|&c| c > 0xff && self.contains(c))
                 && class.iter().any(|&c| c <= 0xff && !self.contains(c))
@@ -138,7 +138,7 @@ impl CharSet {
     }
 
     /// The single character of the set, if it has exactly one.
-    pub(super) fn as_single(&self) -> Option<u32> {
+    pub fn as_single(&self) -> Option<u32> {
         match self.ranges.as_slice() {
             [(first, last)] if first == last => Some(*first),
             _ => None,
@@ -186,14 +186,14 @@ impl CaseTable {
 }
 
 /// The canonical form of `c`: what case-insensitive matching compares.
-pub(super) fn canonical(c: u32, unicode: bool) -> u32 {
+pub fn canonical(c: u32, unicode: bool) -> u32 {
     CaseTable::get(unicode)
         .class_of(c)
         .map_or(c, |class| class[0])
 }
 
 /// The characters with the canonical form of `c`, `c` included.
-pub(super) fn equivalents(c: u32, unicode: bool) -> CharSet {
+pub fn equivalents(c: u32, unicode: bool) -> CharSet {
     match CaseTable::get(unicode).class_of(c) {
         Some(class) => {
             let mut set = CharSet::new();
@@ -208,12 +208,12 @@ pub(super) fn equivalents(c: u32, unicode: bool) -> CharSet {
 }
 
 /// `\d`.
-pub(super) fn digits() -> CharSet {
+pub fn digits() -> CharSet {
     CharSet::from_ranges(&[(0x30, 0x39)])
 }
 
 /// `\s`: JavaScript's white space and line terminators.
-pub(super) fn spaces() -> CharSet {
+pub fn spaces() -> CharSet {
     CharSet::from_ranges(&[
         (0x09, 0x0d),
         (0x20, 0x20),
@@ -230,7 +230,7 @@ pub(super) fn spaces() -> CharSet {
 
 /// `\w`; with `u` and `i`, also the characters whose canonical form is one
 /// (`ſ` and the Kelvin sign).
-pub(super) fn word(unicode_ignore_case: bool) -> CharSet {
+pub fn word(unicode_ignore_case: bool) -> CharSet {
     let basic = CharSet::from_ranges(&[(0x30, 0x39), (0x41, 0x5a), (0x5f, 0x5f), (0x61, 0x7a)]);
     if unicode_ignore_case {
         basic.case_closure(true)
@@ -240,46 +240,17 @@ pub(super) fn word(unicode_ignore_case: bool) -> CharSet {
 }
 
 /// The line terminators, which `.` does not match without `s`.
-pub(super) fn line_terminators() -> CharSet {
+pub fn line_terminators() -> CharSet {
     CharSet::from_ranges(&[(0x0a, 0x0a), (0x0d, 0x0d), (0x2028, 0x2029)])
 }
 
 /// Whether `c` is a line terminator, for `^` and `$` with `m`.
-pub(super) fn is_line_terminator(c: u32) -> bool {
+pub fn is_line_terminator(c: u32) -> bool {
     matches!(c, 0x0a | 0x0d | 0x2028 | 0x2029)
 }
 
 /// Whether `c` is a word character, for `\b`.
-pub(super) fn is_word(c: u32, unicode_ignore_case: bool) -> bool {
+pub fn is_word(c: u32, unicode_ignore_case: bool) -> bool {
     matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a)
         || (unicode_ignore_case && matches!(c, 0x017f | 0x212a))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sets_merge_and_complement() {
-        let mut set = CharSet::new();
-        set.push_range(5, 9);
-        set.push_range(0, 2);
-        set.push_range(3, 4);
-        set.push_range(20, 20);
-        set.normalize();
-        assert_eq!(set.ranges(), &[(0, 9), (20, 20)]);
-        assert_eq!(set.complement(30).ranges(), &[(10, 19), (21, 30)]);
-        assert!(set.contains(9) && !set.contains(10) && set.contains(20));
-    }
-
-    #[test]
-    fn case_classes() {
-        assert_eq!(canonical(u32::from('a'), false), u32::from('A'));
-        // Without `u`, `ſ` and the Kelvin sign keep their own case.
-        assert_eq!(canonical(0x017f, false), 0x017f);
-        assert_eq!(canonical(0x212a, false), 0x212a);
-        assert_eq!(canonical(0x212a, true), canonical(u32::from('k'), true));
-        assert!(word(true).contains(0x017f));
-        assert!(!word(false).contains(0x017f));
-    }
 }

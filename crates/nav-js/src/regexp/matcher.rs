@@ -21,7 +21,7 @@ use super::compile::{Inst, Program, Test, open_slot};
 use crate::{Error, ErrorKind};
 
 /// An unset slot.
-pub(crate) const NONE: u32 = u32::MAX;
+pub const NONE: u32 = u32::MAX;
 /// Work units, in the sense of [`crate::builtins::Invoke::charge`], of one
 /// instruction.
 const WORK_PER_INSTRUCTION: usize = 8;
@@ -53,7 +53,7 @@ enum Frame {
 }
 
 /// Something that counts work against the step budget.
-pub(crate) type Meter<'a> = dyn FnMut(usize) -> Result<(), Error> + 'a;
+pub type Meter<'a> = dyn FnMut(usize) -> Result<(), Error> + 'a;
 
 struct Vm<'a, 'm> {
     program: &'a Program,
