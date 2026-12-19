@@ -128,10 +128,10 @@ fn load(fetcher: &Fetcher, request: &SubresourceRequest) -> Loaded {
 }
 
 fn fetch_resource(fetcher: &Fetcher, url: &Url) -> Option<nav_net::Resource> {
-    for attempt in 0..3 {
+    for attempt in 0..2 {
         let Ok(resource) = fetcher.fetch(url) else {
-            if attempt < 2 {
-                std::thread::sleep(std::time::Duration::from_millis(200 * (attempt as u64 + 1)));
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
                 continue;
             }
             return None;
@@ -140,8 +140,10 @@ fn fetch_resource(fetcher: &Fetcher, url: &Url) -> Option<nav_net::Resource> {
         if resource.is_success() {
             return Some(resource);
         }
-        if attempt < 2 {
-            std::thread::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1)));
+        let status = resource.status();
+        let retryable = status == 429 || status == 503;
+        if attempt == 0 && retryable {
+            std::thread::sleep(std::time::Duration::from_millis(400));
             continue;
         }
         return None;
