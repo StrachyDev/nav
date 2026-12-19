@@ -4,19 +4,7 @@
 
 use cssparser::{ParseError, Parser, Token};
 
-use crate::style::{
-    AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
-    BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,
-    Color, Content, ContentAtom, CounterChange, CounterStyle, Declaration, Dimension, Display,
-    Edges, FlexDirection, FlexWrap, FloatSide, FontSizeSpec, FontStyle, FontWeight,
-    GenericFontFamily, GradientDirection, GradientStop, GridAutoFlow, GridPlacement,
-    JustifyContent, LetterSpacingSpec, LineHeightSpec, LinearGradient, MarginValue, Margins,
-    MathOp, MaxHeight, MinHeight, ObjectFit, Overflow, OverflowWrap, Padding, Position,
-    ScrollSnapAlign, ScrollSnapType, Side, TextAlign, TextDecoration, TextTransform, TrackBreadth,
-    TrackSize, VerticalAlign, WhiteSpace, apply_math,
-};
-
-use super::super::split_important;
+use crate::style::{Clear, Color, Display, FloatSide, Position};
 
 pub(in crate::stylesheet) fn parse_position(
     input: &mut Parser<'_>,
