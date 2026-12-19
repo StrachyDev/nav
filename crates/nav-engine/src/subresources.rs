@@ -17,7 +17,7 @@ use nav_layout::ImageData;
 use nav_net::{Fetcher, Resource, Url, decode_text};
 
 /// Most requests in flight at once.
-const MAX_WORKERS: usize = 8;
+const MAX_WORKERS: usize = 2;
 
 /// A stylesheet or image to load.
 pub(crate) struct SubresourceRequest {
@@ -116,18 +116,37 @@ pub(crate) fn fetch_subresources(
 }
 
 fn load(fetcher: &Fetcher, request: &SubresourceRequest) -> Loaded {
-    let Ok(resource) = fetcher.fetch(&request.url) else {
-        return Loaded::Failed;
+    let resource = match fetch_resource(fetcher, &request.url) {
+        Some(resource) => resource,
+        None => return Loaded::Failed,
     };
-    // Error pages are HTML, not the resource that was asked for.
-    if !resource.is_success() {
-        return Loaded::Failed;
-    }
     if request.stylesheet {
         load_stylesheet(&resource)
     } else {
         load_image(&resource)
     }
+}
+
+fn fetch_resource(fetcher: &Fetcher, url: &Url) -> Option<nav_net::Resource> {
+    for attempt in 0..3 {
+        let Ok(resource) = fetcher.fetch(url) else {
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(200 * (attempt as u64 + 1)));
+                continue;
+            }
+            return None;
+        };
+        // Error pages are HTML, not the resource that was asked for.
+        if resource.is_success() {
+            return Some(resource);
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1)));
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 fn load_stylesheet(resource: &Resource) -> Loaded {
