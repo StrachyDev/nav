@@ -127,7 +127,7 @@ struct ScrollDrag {
 }
 
 /// Maps mouse movement along a scrollbar track to a new scroll offset.
-fn drag_scroll(
+pub fn drag_scroll(
     origin: f32,
     delta: f32,
     max_scroll: f32,
@@ -1878,7 +1878,7 @@ impl ApplicationHandler<UserEvent> for ViewerApp {
 }
 
 /// Returns whether two URLs name the same document, ignoring fragments.
-fn same_document(a: &Url, b: &Url) -> bool {
+pub fn same_document(a: &Url, b: &Url) -> bool {
     let mut a = a.clone();
     let mut b = b.clone();
     a.set_fragment(None);
@@ -1888,7 +1888,7 @@ fn same_document(a: &Url, b: &Url) -> bool {
 
 /// What the address bar shows for a URL. The start page shows the
 /// placeholder instead of its internal address.
-fn address_text(url: &Url) -> String {
+pub fn address_text(url: &Url) -> String {
     if url.as_str() == START_URL {
         String::new()
     } else {
@@ -1917,54 +1917,4 @@ pub fn start_url(target: Option<&str>, current_dir: Option<&Path>) -> Result<Url
         return file_url(&path).ok_or_else(|| format!("`{target}` is not a valid path"));
     }
     parse_address(target, current_dir).map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drag_scroll_maps_thumb_travel_to_the_scroll_range() {
-        // A quarter-long thumb has three quarters of the track to travel.
-        assert!((drag_scroll(0.0, 75.0, 300.0, 100.0, 25.0) - 300.0).abs() < 0.001);
-        assert_eq!(drag_scroll(0.0, 500.0, 300.0, 100.0, 25.0), 300.0);
-        assert_eq!(drag_scroll(300.0, -500.0, 300.0, 100.0, 25.0), 0.0);
-    }
-
-    #[test]
-    fn same_document_ignores_fragments() {
-        let a = Url::parse("https://example.com/page#one").expect("URL");
-        let b = Url::parse("https://example.com/page#two").expect("URL");
-        let c = Url::parse("https://example.com/other#one").expect("URL");
-        assert!(same_document(&a, &b));
-        assert!(!same_document(&a, &c));
-    }
-
-    #[test]
-    fn start_page_shows_an_empty_address() {
-        assert_eq!(address_text(&Url::parse(START_URL).expect("URL")), "");
-        let url = Url::parse("https://example.com/").expect("URL");
-        assert_eq!(address_text(&url), "https://example.com/");
-    }
-
-    #[test]
-    fn start_url_defaults_to_the_start_page() {
-        assert_eq!(start_url(None, None).expect("URL").as_str(), START_URL);
-    }
-
-    #[test]
-    fn start_url_opens_missing_html_files_locally() {
-        let dir = std::env::temp_dir();
-        let url = start_url(Some("absent-page.html"), Some(&dir)).expect("URL");
-        assert_eq!(url.scheme(), "file");
-        assert!(url.path().ends_with("/absent-page.html"));
-    }
-
-    #[test]
-    fn start_url_reads_addresses() {
-        let url = start_url(Some("example.com"), None).expect("URL");
-        assert_eq!(url.as_str(), "https://example.com/");
-        let url = start_url(Some("https://example.com/a.html"), None).expect("URL");
-        assert_eq!(url.as_str(), "https://example.com/a.html");
-    }
 }

@@ -75,21 +75,3 @@ fn escape_html(text: &str) -> String {
     }
     escaped
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn error_pages_escape_their_inputs() {
-        let html = error_page("https://example.com/<script>", "a \"b\" & c");
-        assert!(html.contains("https://example.com/&lt;script&gt;"));
-        assert!(html.contains("a &quot;b&quot; &amp; c"));
-        assert!(!html.contains("<script>"));
-    }
-
-    #[test]
-    fn start_page_has_a_title() {
-        assert!(start_page().contains("<title>Nouvel onglet</title>"));
-    }
-}

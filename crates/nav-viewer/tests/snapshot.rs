@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use nav_engine::{PageLoader, Url};
 
-use crate::address_bar::AddressBar;
-use crate::chrome::{
+use nav_viewer::address_bar::AddressBar;
+use nav_viewer::chrome::{
     Chrome, ChromeLayout, ChromeState, ChromeTarget, FrameParts, compose_frame, render_status,
 };
-use crate::pages::{START_URL, start_page};
+use nav_viewer::pages::{START_URL, start_page};
 
 struct Snapshot {
     pixels: Vec<u32>,

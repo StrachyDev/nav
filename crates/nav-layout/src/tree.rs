@@ -258,6 +258,11 @@ impl LayoutBox {
         &self.style
     }
 
+    /// Returns the shared computed style handle.
+    pub fn style_arc(&self) -> Arc<ComputedStyle> {
+        Arc::clone(&self.style)
+    }
+
     /// The `z-index` value; `None` is `auto`.
     pub fn z_index(&self) -> Option<i32> {
         self.style.z_index
@@ -5538,45 +5543,4 @@ fn find_body_element(document: &Document, parent: NodeId) -> Option<NodeId> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nav_css::StyleSheet;
-    use nav_dom::Attribute;
-
-    fn element(document: &mut Document, parent: NodeId, name: &str, class: &str) -> NodeId {
-        let node = document.create_element(name, [Attribute::new("class", class)]);
-        document.append_child(parent, node).expect("append element");
-        node
-    }
-
-    #[test]
-    fn boxes_share_styles_instead_of_copying_them() {
-        let mut document = Document::new();
-        let root = document.root();
-        let body = element(&mut document, root, "body", "");
-        let first = element(&mut document, body, "div", "card");
-        let second = element(&mut document, body, "div", "card");
-        let different = element(&mut document, body, "div", "other");
-        let styles = StyleTree::compute(
-            &document,
-            &[StyleSheet::parse(
-                "div { color: red; } .other { color: blue; }",
-            )],
-        );
-        let layout = LayoutTree::build(&document, &styles, 800.0);
-
-        let style = |node| {
-            layout
-                .boxes
-                .iter()
-                .find(|layout_box| layout_box.node == Some(node))
-                .map(|layout_box| Arc::clone(&layout_box.style))
-                .expect("box")
-        };
-        assert!(Arc::ptr_eq(&style(first), &style(second)));
-        assert!(!Arc::ptr_eq(&style(first), &style(different)));
-    }
 }

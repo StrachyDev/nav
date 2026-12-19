@@ -20,6 +20,9 @@ winit = "0.30"
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+nav-css = { path = "../nav-css" }
+nav-paint = { path = "../nav-paint" }
+nav-text = { path = "../nav-text" }
 
 [lints]
 workspace = true
