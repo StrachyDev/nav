@@ -2,7 +2,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{BoxId, GridItem, LayoutBox, LayoutTree};
+use super::{BoxId, LayoutBox, LayoutTree};
+
+/// One laid-out grid item, with its auto-placement coordinates.
+pub(super) struct GridItem {
+    pub(super) id: BoxId,
+    pub(super) row: usize,
+    pub(super) row_span: usize,
+    pub(super) column: usize,
+    pub(super) column_span: usize,
+    pub(super) outer_height: f32,
+    pub(super) auto_height: bool,
+    pub(super) replaced: bool,
+    pub(super) text: bool,
+    pub(super) stretch: bool,
+    pub(super) justify: AlignItems,
+}
+
 use crate::geometry::Rect;
 use nav_css::{
     AlignItems, AlignSelf, GridAutoFlow, GridPlacement, JustifyContent, TrackBreadth, TrackSize,
