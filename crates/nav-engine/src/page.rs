@@ -203,7 +203,6 @@ impl Page {
         // Compiling moves the parsed rules into flat arenas, so the author AST
         // does not survive the initial cascade.
         let program = StyleProgram::from_stylesheets(stylesheets);
-        let generated_images = load_generated_images(&program, &base_url, source.url(), fetcher);
         let web_fonts = load_web_fonts(&program, &base_url, source.url(), fetcher);
         let text = if web_fonts.is_empty() {
             text
@@ -216,6 +215,14 @@ impl Page {
             viewport_width,
             prefers_dark,
             InteractionState::default(),
+        );
+        let generated_images = load_generated_images_for_styles(
+            parsed.document(),
+            &styles,
+            &program,
+            &base_url,
+            source.url(),
+            fetcher,
         );
 
         Self {
@@ -913,13 +920,47 @@ fn load_web_fonts(
     out
 }
 
-/// Fetches images referenced by `url()` in the compiled stylesheets
-/// (`content: url()` and `background-image: url()`).
+fn load_generated_images_for_styles(
+    document: &Document,
+    styles: &StyleTree,
+    program: &StyleProgram,
+    base_url: &Url,
+    document_url: &Url,
+    fetcher: &Fetcher,
+) -> HashMap<String, Arc<ImageData>> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push = |url: &str| {
+        if !urls.iter().any(|existing| existing == url) {
+            urls.push(url.to_owned());
+        }
+    };
+    // Content images may come from pseudo-elements, so keep the stylesheet scan.
+    for url in program.content_image_urls() {
+        push(url);
+    }
+    let mut stack = vec![document.root()];
+    while let Some(node) = stack.pop() {
+        if let Some(style) = styles.get(node) {
+            if let Some(nav_css::BackgroundImage::Url(url)) = &style.background_image {
+                push(url);
+            }
+            if let Some(nav_css::BackgroundImage::Url(url)) = &style.mask_image {
+                push(url);
+            }
+        }
+        for child in document.children(node) {
+            stack.push(child);
+        }
+    }
+    load_generated_image_urls(urls, base_url, document_url, fetcher)
+}
+
+/// Fetches the given CSS image URLs.
 ///
 /// URLs are keyed exactly as written in CSS so layout can match them against
 /// the computed style, while network requests use the document's base URL.
-fn load_generated_images(
-    program: &StyleProgram,
+fn load_generated_image_urls(
+    urls: Vec<String>,
     base_url: &Url,
     document_url: &Url,
     fetcher: &Fetcher,
@@ -927,22 +968,17 @@ fn load_generated_images(
     let local_allowed = document_url.scheme() == "file";
     let mut requests = Vec::new();
     let mut keys: Vec<String> = Vec::new();
-    for url in program
-        .content_image_urls()
-        .into_iter()
-        .chain(program.background_image_urls())
-        .chain(program.mask_image_urls())
-    {
+    for url in urls {
         if keys.len() >= MAX_IMAGES {
             break;
         }
-        if keys.iter().any(|key| key == url) {
+        if keys.iter().any(|key| key == &url) {
             continue;
         }
         if let Ok(resolved) = base_url.join(url.trim())
             && (local_allowed || resolved.scheme() != "file")
         {
-            keys.push(url.to_owned());
+            keys.push(url.clone());
             requests.push(SubresourceRequest::image(resolved));
         }
     }
