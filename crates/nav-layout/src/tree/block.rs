@@ -56,6 +56,7 @@ impl LayoutTree {
     ) {
         self.calculate_block_width(box_id, containing);
         self.calculate_block_position(box_id, containing, y, top_margin);
+        self.place_bfc_away_from_floats(box_id, containing, y, top_margin);
         if self.boxes[box_id.index()].is_flex() {
             self.layout_flex_children(box_id);
         } else if self.boxes[box_id.index()].is_grid() {
@@ -429,6 +430,79 @@ impl LayoutTree {
                 b.kind,
                 BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
             )
+    }
+
+    fn place_bfc_away_from_floats(
+        &mut self,
+        box_id: BoxId,
+        containing: Rect,
+        y: f32,
+        top_margin: f32,
+    ) {
+        let b = &self.boxes[box_id.index()];
+        let style = &b.style;
+        if style.float != FloatSide::None || style.position.is_out_of_flow() {
+            return;
+        }
+        let establishes = style.overflow != nav_css::Overflow::Visible
+            || style.overflow_x != nav_css::Overflow::Visible
+            || style.overflow_y != nav_css::Overflow::Visible
+            || matches!(
+                b.kind,
+                BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
+            );
+        // establishes_bfc() also includes floats/out-of-flow; we excluded those.
+        // InlineBlock is not laid out here.
+        if !establishes {
+            return;
+        }
+
+        let border_top = y + top_margin;
+        let probe_h = 1.0f32;
+        let mut left_bound = containing.x;
+        let mut right_bound = containing.x + containing.width;
+        for float in &self.float_exclusions {
+            if float.rect.y >= border_top + probe_h || float.rect.y + float.rect.height <= border_top {
+                continue;
+            }
+            match float.side {
+                FloatSide::Left => left_bound = left_bound.max(float.rect.x + float.rect.width),
+                FloatSide::Right => right_bound = right_bound.min(float.rect.x),
+                FloatSide::None => {}
+            }
+        }
+        if right_bound < left_bound {
+            right_bound = left_bound;
+        }
+
+        let b = &mut self.boxes[box_id.index()];
+        let border_left = containing.x + b.margin.left;
+        let extra_h = b.padding.horizontal() + b.border.horizontal();
+        let border_width = b.content.width + extra_h;
+        let available = (right_bound - left_bound).max(0.0);
+
+        // Shrink border box if it doesn't fit between floats.
+        if border_width > available {
+            b.content.width = (available - extra_h).max(0.0);
+        }
+
+        // Shift border box so it doesn't overlap floats.
+        let new_border_left = if border_left < left_bound {
+            left_bound
+        } else {
+            border_left
+        };
+        let new_border_width = b.content.width + extra_h;
+        let new_border_left = if new_border_left + new_border_width > right_bound {
+            (right_bound - new_border_width).max(left_bound)
+        } else {
+            new_border_left
+        };
+
+        let delta = new_border_left - border_left;
+        if delta.abs() > 0.01 {
+            b.content.x += delta;
+        }
     }
 
     pub(super) fn clearance_y(&self, clear: Clear, y: f32) -> f32 {

@@ -5912,3 +5912,53 @@ fn white_space_nowrap_keeps_text_on_one_line() {
     ys.dedup();
     assert_eq!(ys.len(), 1, "ys={ys:?}");
 }
+
+#[test]
+fn bfc_block_avoids_left_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(&mut document, body, "div", &[("style", "float:left;width:100px;height:100px")]);
+    let bfc = element(&mut document, body, "div", &[("style", "overflow:hidden;height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let bfc_box = find_box_for_node(&layout, bfc).expect("bfc");
+    assert_eq!(bfc_box.content().x, 100.0);
+    assert_eq!(bfc_box.content().width, 300.0);
+}
+
+#[test]
+fn bfc_heading_block_avoids_right_float_like_wikipedia() {
+    // Wikipedia: .infobox_v2 is float:right; .mw-heading2 has overflow:hidden and border-bottom.
+    // The heading's border box must not overlap the float margin box.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:right;width:294px;height:1000px")],
+    );
+    let heading = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow:hidden;border-bottom:1px solid black")],
+    );
+    let h2 = element(&mut document, heading, "h2", &[("style", "display:inline;margin:0;border:0;padding:0")]);
+    text(&mut document, h2, "Histoire");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 960.0);
+
+    let heading_box = find_box_for_node(&layout, heading).expect("heading");
+    // Border box must end before float starts (960 - 294 = 666).
+    assert!(heading_box.border_box().x + heading_box.border_box().width <= 666.0 + 0.1,
+        "border_right={} float_left=666.0", heading_box.border_box().x + heading_box.border_box().width);
+    assert_eq!(heading_box.content().x, 0.0);
+}
