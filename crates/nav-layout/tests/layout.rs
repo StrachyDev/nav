@@ -5402,3 +5402,33 @@ fn replaced_image_height_attribute_preserves_aspect_ratio_when_width_auto() {
     assert_eq!(img_box.content().height, 216.0);
     assert_eq!(img_box.content().width, 280.0);
 }
+
+#[test]
+fn replaced_image_percent_width_attribute_resolves_against_containing_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("src", "x.png"), ("width", "50%"), ("height", "100")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 1000,
+            height: 500,
+            pixels: Arc::from(vec![0u8; 1000 * 500 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let img_box = find_box_for_node(&layout, img).expect("img box");
+    assert_eq!(img_box.content().width, 200.0);
+    assert_eq!(img_box.content().height, 100.0);
+}

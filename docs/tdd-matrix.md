@@ -1,0 +1,54 @@
+# TDD matrix (spec-driven)
+
+Rule: **spec rule -> reduced case -> failing/verified test -> fix -> keep test**.
+
+Status: `todo` | `red` | `green` | `n/a`
+
+## Paint (CSS 2.1 Appendix E / stacking)
+
+| Status | Case | Test |
+|---|---|---|
+| green | In-flow block border/bg paints before float bg | `nav-paint/tests/paint.rs::in_flow_block_border_paints_before_float_background` |
+| green | Float paints before inline text in following in-flow block | `nav-paint/tests/paint.rs::float_paints_before_inline_text_in_following_block` |
+| green | Nested container float/block ordering | `nav-paint/tests/paint.rs::float_inside_nested_container_paints_over_sibling_block_border` |
+| todo | Inline text inside block paints over overlapping float (same block) |  |
+| todo | Positioned descendants paint above normal flow (z-index/auto) |  |
+| todo | Stacking context isolation (opacity/transform/z-index) |  |
+
+## Replaced sizing (CSS sizing/images + HTML presentational hints)
+
+| Status | Case | Test |
+|---|---|---|
+| green | HTML width/height attributes map as presentational hints | `nav-css/tests/cascade.rs::html_width_height_attributes_are_presentational_hints` |
+| green | Author CSS overrides presentational width/height | `nav-css/tests/cascade.rs::author_css_overrides_presentational_width_height_attributes` |
+| green | Width+height attributes produce used size | `nav-layout/tests/layout.rs::replaced_image_uses_html_dimension_attributes_and_respects_containing_width` |
+| green | max-width:100% constrains intrinsic image in layout | `nav-layout/tests/layout.rs::replaced_image_max_width_percent_constrains_preferred_width` |
+| green | Width attribute only preserves aspect ratio | `nav-layout/tests/layout.rs::replaced_image_width_attribute_preserves_aspect_ratio_when_height_auto` |
+| green | Height attribute only preserves aspect ratio | `nav-layout/tests/layout.rs::replaced_image_height_attribute_preserves_aspect_ratio_when_width_auto` |
+| green | Percent width attribute resolves against containing block | `nav-layout/tests/layout.rs::replaced_image_percent_width_attribute_resolves_against_containing_block` |
+| todo | max-width:100% in shrink-to-fit/intrinsic measurement contexts |  |
+| todo | Replaced sizing consistent in flex/grid measurement |  |
+
+## Layout / formatting contexts
+
+| Status | Case | Test |
+|---|---|---|
+| todo | Float reduces line box width (text wraps) |  |
+| todo | Clear moves below float |  |
+| todo | BFC contains float (overflow:hidden/auto) |  |
+| todo | Margin collapsing basic block siblings |  |
+| todo | Table auto-layout cell width with replaced content |  |
+
+## Resources
+
+| Status | Case | Test |
+|---|---|---|
+| green | Used-CSS-image filtering reduces requests (manual probe) | `nav-engine` page load path (no automated net test) |
+| todo | Protocol-relative URL resolution |  |
+| todo | Retry only transient statuses (429/503) |  |
+
+## Workflow
+
+- Add a row before/when starting a case.
+- Keep tests small and spec-named.
+- Prefer assertions on layout/display-list values over full-page goldens.
