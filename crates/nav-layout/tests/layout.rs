@@ -5813,3 +5813,28 @@ fn in_flow_block_starts_beside_float_while_lines_wrap() {
     assert_eq!(block_box.content().x, 0.0);
     assert_eq!(block_box.content().width, 400.0);
 }
+
+#[test]
+fn inline_text_wraps_below_float_when_float_ends() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:10px")],
+    );
+    let p = element(&mut document, body, "div", &[("style", "margin:0;width:200px")]);
+    text(&mut document, p, "word word word word word word word word word word word word");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let mut xs: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().x).collect();
+    xs.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    // At least one line beside float (x >= 100) and one below float (x == 0).
+    assert!(xs.iter().any(|x| *x >= 100.0), "xs={xs:?}");
+    assert!(xs.iter().any(|x| *x == 0.0), "xs={xs:?}");
+}
