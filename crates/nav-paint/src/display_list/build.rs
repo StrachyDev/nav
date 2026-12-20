@@ -287,20 +287,15 @@ fn paint_box_mode(
         PaintMode::Normal => {
             // Appendix E-inspired phase split for in-flow children:
             // block decorations, then floats, then inline content, then positioned.
-            // Only enabled when a float and an in-flow block coexist as siblings,
-            // to avoid reordering content in the common no-float case.
+            // Enabled when a float is present, because floats force the category
+            // ordering that Appendix E requires.
             let ordered = stacking_order(layout, layout_box);
             let has_float = ordered.iter().any(|&child| {
-                layout.get(child).is_some_and(|c| !c.style().position.is_positioned() && c.style().float != nav_css::FloatSide::None)
-            });
-            let has_in_flow_block = ordered.iter().any(|&child| {
                 layout.get(child).is_some_and(|c| {
-                    let positioned = c.style().position.is_positioned();
-                    let floating = !positioned && c.style().float != nav_css::FloatSide::None;
-                    !positioned && !floating && !c.is_inline_level()
+                    !c.style().position.is_positioned() && c.style().float != nav_css::FloatSide::None
                 })
             });
-            if !(has_float && has_in_flow_block) {
+            if !has_float {
                 for child in ordered {
                     paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
                 }
