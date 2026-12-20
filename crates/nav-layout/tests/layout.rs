@@ -5268,3 +5268,40 @@ fn flex_basis_max_content_uses_intrinsic_width() {
     );
     assert!(item_box.border_box().width > 40.0);
 }
+
+#[test]
+fn replaced_image_uses_html_dimension_attributes_and_respects_containing_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let container = element(&mut document, body, "div", &[]);
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[("src", "x.png"), ("width", "280"), ("height", "216")],
+    );
+
+    let sheet = StyleSheet::parse("body{margin:0} div{width:294px} img{display:block;}");
+    let styles = StyleTree::compute(&document, &[sheet]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 330,
+            height: 255,
+            pixels: Arc::from(vec![0u8; 330 * 255 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(
+        &document,
+        &styles,
+        800.0,
+        &images,
+    );
+
+    let img_box = find_box_for_node(&layout, img).expect("img box");
+    assert_eq!(img_box.content().width, 280.0);
+    assert_eq!(img_box.content().height, 216.0);
+}

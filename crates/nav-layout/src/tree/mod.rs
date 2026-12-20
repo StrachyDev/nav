@@ -546,7 +546,7 @@ impl LayoutTree {
         let b = &self.boxes[id.index()];
         let intrinsic = match &b.kind {
             BoxKind::Text(text) => self.text.text_width(text, text_style(&b.style)),
-            BoxKind::Image(image) => image.width as f32,
+            BoxKind::Image(image) => self.replaced_intrinsic_content_width(&b.style, image),
             BoxKind::Flex => self.flex_max_content_width(&b.style, &b.children),
             BoxKind::Table => self.table_preferred_width(id),
             _ => self.max_content_width(&b.children),

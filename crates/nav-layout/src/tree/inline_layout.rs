@@ -620,11 +620,7 @@ impl LayoutTree {
                     line = 0.0;
                 }
                 BoxKind::Image(image) => {
-                    let intrinsic = image.width as f32;
-                    let width = match b.style.width {
-                        Dimension::Px(value) => value,
-                        _ => intrinsic,
-                    };
+                    let width = self.replaced_intrinsic_content_width(&b.style, image);
                     line += width + extras;
                     max_width = max_width.max(line);
                 }
@@ -700,11 +696,7 @@ impl LayoutTree {
                     line = 0.0;
                 }
                 BoxKind::Image(image) => {
-                    let intrinsic = image.width as f32;
-                    let width = match b.style.width {
-                        Dimension::Px(value) => value,
-                        _ => intrinsic,
-                    };
+                    let width = self.replaced_intrinsic_content_width(&b.style, image);
                     line += width + extras;
                 }
                 BoxKind::Block => {
@@ -752,30 +744,75 @@ impl LayoutTree {
         max_line.max(line)
     }
 
-    pub(super) fn layout_replaced(
-        &mut self,
-        box_id: BoxId,
-        containing: Rect,
-        y: f32,
-        inline: bool,
-    ) {
-        let (style, intrinsic_w, intrinsic_h) = {
-            let b = &self.boxes[box_id.index()];
-            let (w, h) = match &b.kind {
-                BoxKind::Image(image) => (image.width as f32, image.height as f32),
-                _ => (0.0, 0.0),
-            };
-            (b.style.clone(), w.max(1.0), h.max(1.0))
+    pub(super) fn replaced_intrinsic_content_width(
+        &self,
+        style: &nav_css::ComputedStyle,
+        image: &super::ImageData,
+    ) -> f32 {
+        let intrinsic_w = (image.width as f32).max(1.0);
+        let intrinsic_h = (image.height as f32).max(1.0);
+        let edges = UsedEdges::from_style(style, 0.0);
+        let extra_h = edges.horizontal_extra();
+        let extra_v = edges.vertical_extra();
+        let specified_w = match style.width {
+            Dimension::Px(v) => Some(v),
+            _ => None,
         };
-        let edges = UsedEdges::from_style(&style, containing.width);
+        let specified_h = match style.height {
+            Dimension::Px(v) => Some(v),
+            _ => None,
+        };
+        let mut width = match specified_w {
+            Some(value) => match style.box_sizing {
+                BoxSizing::ContentBox => value.max(0.0),
+                BoxSizing::BorderBox => (value - extra_h).max(0.0),
+            },
+            None => {
+                if let Some(h) = specified_h {
+                    let (ratio_w, ratio_h) = style.aspect_ratio.unwrap_or((intrinsic_w, intrinsic_h));
+                    let content_h = match style.box_sizing {
+                        BoxSizing::ContentBox => h.max(0.0),
+                        BoxSizing::BorderBox => (h - extra_v).max(0.0),
+                    };
+                    ratio_w * (content_h / ratio_h.max(1.0))
+                } else {
+                    intrinsic_w
+                }
+            }
+        };
+        // Only clamp definite px constraints in intrinsic sizing.
+        if let Dimension::Px(min) = style.min_width {
+            let min = match style.box_sizing {
+                BoxSizing::ContentBox => min,
+                BoxSizing::BorderBox => (min - extra_h).max(0.0),
+            };
+            width = width.max(min.max(0.0));
+        }
+        if let Dimension::Px(max) = style.max_width {
+            let max = match style.box_sizing {
+                BoxSizing::ContentBox => max,
+                BoxSizing::BorderBox => (max - extra_h).max(0.0),
+            };
+            width = width.min(max.max(0.0));
+        }
+        width.max(0.0)
+    }
+
+    fn replaced_content_size(
+        &self,
+        style: &nav_css::ComputedStyle,
+        image: &super::ImageData,
+        containing: Rect,
+        inline: bool,
+    ) -> (f32, f32) {
+        let intrinsic_w = (image.width as f32).max(1.0);
+        let intrinsic_h = (image.height as f32).max(1.0);
+        let edges = UsedEdges::from_style(style, containing.width);
         let extra_h = edges.horizontal_extra();
         let extra_v = edges.vertical_extra();
         let available = (containing.width - edges.margin.horizontal()).max(0.0);
         let content_available = (available - extra_h).max(0.0);
         let specified_w = style.width.resolve(containing.width);
-        // Percentage heights are resolved against an indefinite containing
-        // height in the current layout, so replaced boxes treat them as auto
-        // and keep their intrinsic ratio instead of collapsing to zero.
         let specified_h = match style.height {
             Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } => None,
             _ => style.height.resolve(containing.height),
@@ -793,27 +830,25 @@ impl LayoutTree {
                 }
             }
         };
-        // The preferred ratio drives whichever size is automatic: an
-        // explicit `aspect-ratio`, or the natural ratio by default.
         let (ratio_w, ratio_h) = style.aspect_ratio.unwrap_or((intrinsic_w, intrinsic_h));
         let mut height = match specified_h {
             Some(value) => match style.box_sizing {
                 BoxSizing::ContentBox => value.max(0.0),
                 BoxSizing::BorderBox => (value - extra_v).max(0.0),
             },
-            None => ratio_h * (width / ratio_w),
+            None => ratio_h * (width / ratio_w.max(1.0)),
         };
         if specified_w.is_none() && specified_h.is_some() {
-            width = ratio_w * (height / ratio_h);
+            width = ratio_w * (height / ratio_h.max(1.0));
             if !inline {
                 width = width.min(content_available);
-                height = ratio_h * (width / ratio_w);
+                height = ratio_h * (width / ratio_w.max(1.0));
             }
         }
 
-        width = clamp_width(&style, width, containing.width, extra_h);
+        width = clamp_width(style, width, containing.width, extra_h);
         if specified_h.is_none() {
-            height = ratio_h * (width / ratio_w);
+            height = ratio_h * (width / ratio_w.max(1.0));
         }
         let max_height = match style.max_height {
             MaxHeight::None => None,
@@ -825,10 +860,30 @@ impl LayoutTree {
             width *= scale;
             height = max_height;
         }
+        (width.max(0.0), height.max(0.0))
+    }
+
+    pub(super) fn layout_replaced(
+        &mut self,
+        box_id: BoxId,
+        containing: Rect,
+        y: f32,
+        inline: bool,
+    ) {
+        let (style, image) = {
+            let b = &self.boxes[box_id.index()];
+            let image = match &b.kind {
+                BoxKind::Image(image) => image.clone(),
+                _ => return,
+            };
+            (b.style.clone(), image)
+        };
+        let edges = UsedEdges::from_style(&style, containing.width);
+        let (width, height) = self.replaced_content_size(&style, &image, containing, inline);
 
         let b = &mut self.boxes[box_id.index()];
-        b.content.width = width.max(0.0);
-        b.content.height = height.max(0.0);
+        b.content.width = width;
+        b.content.height = height;
         b.padding = edges.padding;
         b.border = edges.border;
         b.margin = edges.margin;
