@@ -212,6 +212,8 @@ pub enum Display {
     None,
     /// The element generates a block-level box.
     Block,
+    /// The element generates a block-level box that establishes a BFC.
+    FlowRoot,
     /// The element generates an inline-level box.
     Inline,
     /// The element does not generate a box; its children participate in the

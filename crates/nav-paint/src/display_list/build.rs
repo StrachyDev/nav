@@ -157,7 +157,7 @@ fn establishes_bfc_for_paint(layout: &LayoutTree, id: nav_layout::BoxId) -> bool
         || b.is_flex()
         || b.is_grid()
         || b.is_table_cell()
-        || matches!(s.display, nav_css::Display::InlineBlock)
+        || matches!(s.display, nav_css::Display::InlineBlock | nav_css::Display::FlowRoot)
 }
 
 fn has_float_descendant(layout: &LayoutTree, id: nav_layout::BoxId) -> bool {

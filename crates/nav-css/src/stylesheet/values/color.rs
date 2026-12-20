@@ -84,7 +84,7 @@ pub(in crate::stylesheet) fn parse_display(
     } else if value.eq_ignore_ascii_case("list-item") {
         Ok(Display::ListItem)
     } else if value.eq_ignore_ascii_case("flow-root") {
-        Ok(Display::Block)
+        Ok(Display::FlowRoot)
     } else if value.eq_ignore_ascii_case("box") || value.eq_ignore_ascii_case("-webkit-box") {
         // Legacy flexbox container. Treat it as a block so descendants are
         // blockified; `-webkit-line-clamp` relies on this.

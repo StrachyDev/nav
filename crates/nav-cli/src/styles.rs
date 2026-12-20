@@ -49,6 +49,7 @@ fn write_style(style: &ComputedStyle, output: &mut String) {
     output.push_str(match style.display {
         Display::None => "none",
         Display::Block => "block",
+        Display::FlowRoot => "flow-root",
         Display::Inline => "inline",
         Display::Contents => "contents",
         Display::InlineBlock => "inline-block",

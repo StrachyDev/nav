@@ -5984,3 +5984,20 @@ fn table_cell_percent_width_is_respected() {
     assert_eq!(c1.border_box().width, 100.0);
     assert_eq!(c2.border_box().width, 300.0);
 }
+
+#[test]
+fn flow_root_block_avoids_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(&mut document, body, "div", &[("style", "float:left;width:100px;height:100px")]);
+    let bfc = element(&mut document, body, "div", &[("style", "display:flow-root;height:20px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let bfc_box = find_box_for_node(&layout, bfc).expect("bfc");
+    assert_eq!(bfc_box.content().x, 100.0);
+    assert_eq!(bfc_box.content().width, 300.0);
+}

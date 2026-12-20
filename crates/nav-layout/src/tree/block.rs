@@ -426,6 +426,7 @@ impl LayoutTree {
             || style.overflow_y != nav_css::Overflow::Visible
             || style.float != FloatSide::None
             || style.position.is_out_of_flow()
+            || style.display == nav_css::Display::FlowRoot
             || matches!(
                 b.kind,
                 BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
@@ -444,16 +445,8 @@ impl LayoutTree {
         if style.float != FloatSide::None || style.position.is_out_of_flow() {
             return;
         }
-        let establishes = style.overflow != nav_css::Overflow::Visible
-            || style.overflow_x != nav_css::Overflow::Visible
-            || style.overflow_y != nav_css::Overflow::Visible
-            || matches!(
-                b.kind,
-                BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
-            );
         // establishes_bfc() also includes floats/out-of-flow; we excluded those.
-        // InlineBlock is not laid out here.
-        if !establishes {
+        if !self.establishes_bfc(box_id) {
             return;
         }
 
