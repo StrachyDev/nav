@@ -61,6 +61,16 @@ Status: `todo` | `red` | `green` | `n/a`
 | todo | Protocol-relative URL resolution |  |
 | todo | Retry only transient statuses (429/503) |  |
 
+## Table layout (step 5)
+
+| Status | Case | Test / note |
+|---|---|---|
+| green | Basic table layout sizing/positioning | existing layout tests |
+| green | Percent width on table cell resolves against table width | `nav-layout/tests/layout.rs::table_cell_percent_width_is_respected` |
+| todo | border-collapse / border-spacing | not implemented |
+| todo | Anonymous table box generation | needs reduced cases |
+| todo | Table cell baseline vertical-align | not implemented |
+
 ## Workflow
 
 - Add a row before/when starting a case.

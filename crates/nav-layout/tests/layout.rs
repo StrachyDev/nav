@@ -5962,3 +5962,25 @@ fn bfc_heading_block_avoids_right_float_like_wikipedia() {
         "border_right={} float_left=666.0", heading_box.border_box().x + heading_box.border_box().width);
     assert_eq!(heading_box.content().x, 0.0);
 }
+
+#[test]
+fn table_cell_percent_width_is_respected() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let table = element(&mut document, body, "table", &[("style", "width:400px;border-collapse:separate;border-spacing:0")]);
+    let row = element(&mut document, table, "tr", &[]);
+    let cell1 = element(&mut document, row, "td", &[("style", "width:25%;padding:0;border:0")]);
+    text(&mut document, cell1, "a");
+    let cell2 = element(&mut document, row, "td", &[("style", "width:75%;padding:0;border:0")]);
+    text(&mut document, cell2, "b");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let c1 = find_box_for_node(&layout, cell1).expect("c1");
+    let c2 = find_box_for_node(&layout, cell2).expect("c2");
+    assert_eq!(c1.border_box().width, 100.0);
+    assert_eq!(c2.border_box().width, 300.0);
+}

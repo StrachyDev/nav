@@ -83,11 +83,20 @@ impl LayoutTree {
         (placements, columns)
     }
 
-    pub(super) fn table_cell_outer_width(&self, cell: BoxId, intrinsic: f32) -> f32 {
+    pub(super) fn table_cell_outer_width(&self, cell: BoxId, intrinsic: f32, available: f32) -> f32 {
         let cell_box = &self.boxes[cell.index()];
-        let extra = UsedEdges::from_style(&cell_box.style, 0.0).horizontal_extra();
+        let extra = UsedEdges::from_style(&cell_box.style, available.max(0.0)).horizontal_extra();
         let specified = match cell_box.style.width {
             Dimension::Px(value) => {
+                let w = if cell_box.style.box_sizing == BoxSizing::BorderBox {
+                    value.max(0.0)
+                } else {
+                    (value + extra).max(0.0)
+                };
+                Some(w)
+            }
+            Dimension::Percent(pct) if available.is_finite() && available > 0.0 => {
+                let value = available * (pct / 100.0);
                 let w = if cell_box.style.box_sizing == BoxSizing::BorderBox {
                     value.max(0.0)
                 } else {
@@ -108,6 +117,7 @@ impl LayoutTree {
         _rows: &[Vec<BoxId>],
         placements: &[Vec<(BoxId, usize)>],
         columns: usize,
+        available: f32,
     ) -> (Vec<f32>, Vec<f32>) {
         let mut min = vec![0.0f32; columns];
         let mut max = vec![0.0f32; columns];
@@ -115,9 +125,9 @@ impl LayoutTree {
             for &(cell, column) in placed {
                 let cell_box = &self.boxes[cell.index()];
                 let min_outer =
-                    self.table_cell_outer_width(cell, self.min_content_width(&cell_box.children));
+                    self.table_cell_outer_width(cell, self.min_content_width(&cell_box.children), available);
                 let max_outer =
-                    self.table_cell_outer_width(cell, self.preferred_content_width(cell));
+                    self.table_cell_outer_width(cell, self.preferred_content_width(cell), available);
                 let span = cell_box.col_span.max(1) as usize;
                 if span == 1 {
                     if column < columns {
@@ -155,7 +165,7 @@ impl LayoutTree {
     pub(super) fn table_preferred_width(&self, table_id: BoxId) -> f32 {
         let rows = self.table_grid_rows(table_id);
         let (placements, columns) = self.table_placements(&rows);
-        let (_, max) = self.table_column_limits(&rows, &placements, columns);
+        let (_, max) = self.table_column_limits(&rows, &placements, columns, 0.0);
         max.iter().sum()
     }
 
@@ -174,7 +184,7 @@ impl LayoutTree {
         if columns == 0 {
             return Vec::new();
         }
-        let (min, max) = self.table_column_limits(rows, placements, columns);
+        let (min, max) = self.table_column_limits(rows, placements, columns, available);
         let max_total: f32 = max.iter().sum();
         if max_total <= 0.0 {
             return vec![available / columns as f32; columns];
