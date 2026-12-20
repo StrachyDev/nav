@@ -1230,3 +1230,102 @@ fn paints_per_side_borders_with_their_own_color() {
     assert_eq!(pixel(5, 11), [255, 255, 255, 255], "no bottom border");
     assert_eq!(pixel(10, 5), [255, 255, 255, 255], "no right border");
 }
+
+#[test]
+fn in_flow_block_border_paints_before_float_background() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "float:left;width:100px;height:100px;background-color:rgb(255,0,0)",
+        )],
+    );
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "height:50px;border-top:10px solid rgb(0,0,255);background-color:rgb(0,255,0)",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let list = build_display_list(&layout);
+
+    let mut float_bg = None;
+    let mut block_border = None;
+    let mut block_bg = None;
+    for (i, item) in list.items().iter().enumerate() {
+        match item {
+            DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0) => float_bg = Some(i),
+            DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 255, 0) => block_bg = Some(i),
+            DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 0, 255) => block_border = Some(i),
+            _ => {}
+        }
+    }
+
+    let float_bg = float_bg.expect("float background");
+    let block_border = block_border.expect("block border");
+    let block_bg = block_bg.expect("block background");
+    assert!(block_bg < float_bg, "block background should paint before float");
+    assert!(block_border < float_bg, "block border should paint before float");
+}
+
+#[test]
+fn float_paints_before_inline_text_in_following_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "float:left;width:100px;height:100px;background-color:rgb(255,0,0)",
+        )],
+    );
+    let block = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:50px")],
+    );
+    text(&mut document, block, "Hello");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+    let list = build_display_list(&layout);
+
+    let mut float_bg = None;
+    let mut text_item = None;
+    for (i, item) in list.items().iter().enumerate() {
+        match item {
+            DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0) => {
+                float_bg = Some(i);
+            }
+            DisplayItem::Text { .. } => {
+                if text_item.is_none() {
+                    text_item = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let float_bg = float_bg.expect("float background");
+    let text_item = text_item.expect("text item");
+    assert!(
+        float_bg < text_item,
+        "float should paint before inline text in following in-flow block"
+    );
+}
