@@ -5838,3 +5838,38 @@ fn inline_text_wraps_below_float_when_float_ends() {
     assert!(xs.iter().any(|x| *x >= 100.0), "xs={xs:?}");
     assert!(xs.iter().any(|x| *x == 0.0), "xs={xs:?}");
 }
+
+#[test]
+fn percent_max_width_on_replaced_element_resolves_against_containing_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let float_box = element(&mut document, body, "div", &[("style", "float:left")]);
+    let img = element(
+        &mut document,
+        float_box,
+        "img",
+        &[("src", "x.png"), ("style", "display:block;max-width:50%;height:auto")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 500,
+            height: 100,
+            pixels: Arc::from(vec![0u8; 500 * 100 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let float_layout = find_box_for_node(&layout, float_box).expect("float");
+    let img_layout = find_box_for_node(&layout, img).expect("img");
+    // Percent max-width resolves against containing block (float width here is 400px available).
+    assert_eq!(img_layout.content().width, 200.0);
+    assert_eq!(img_layout.content().height, 40.0);
+    assert_eq!(float_layout.content().width, 400.0);
+}
+
