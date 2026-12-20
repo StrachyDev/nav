@@ -14,6 +14,22 @@ use nav_paint::{
 };
 use nav_text::TextEngine;
 
+fn fill_index(items: &[DisplayItem], color: Color) -> Option<usize> {
+    items.iter().position(|item| {
+        matches!(item, DisplayItem::FillRect { color: c, .. } if *c == color)
+    })
+}
+
+fn text_index(items: &[DisplayItem]) -> Option<usize> {
+    items.iter().position(|item| matches!(item, DisplayItem::Text { .. }))
+}
+
+fn assert_before(items: &[DisplayItem], first: Option<usize>, second: Option<usize>, msg: &str) {
+    let first = first.unwrap_or_else(|| panic!("missing first item: {msg}"));
+    let second = second.unwrap_or_else(|| panic!("missing second item: {msg}"));
+    assert!(first < second, "{msg}: first={first} second={second}");
+}
+
 fn element(document: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let node = document.create_element(
         name,
@@ -1259,24 +1275,13 @@ fn in_flow_block_border_paints_before_float_background() {
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 800.0);
     let list = build_display_list(&layout);
+    let items = list.items();
 
-    let mut float_bg = None;
-    let mut block_border = None;
-    let mut block_bg = None;
-    for (i, item) in list.items().iter().enumerate() {
-        match item {
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0) => float_bg = Some(i),
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 255, 0) => block_bg = Some(i),
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 0, 255) => block_border = Some(i),
-            _ => {}
-        }
-    }
-
-    let float_bg = float_bg.expect("float background");
-    let block_border = block_border.expect("block border");
-    let block_bg = block_bg.expect("block background");
-    assert!(block_bg < float_bg, "block background should paint before float");
-    assert!(block_border < float_bg, "block border should paint before float");
+    let float_bg = fill_index(items, Color::rgb(255, 0, 0));
+    let block_bg = fill_index(items, Color::rgb(0, 255, 0));
+    let block_border = fill_index(items, Color::rgb(0, 0, 255));
+    assert_before(items, block_bg, float_bg, "block background before float");
+    assert_before(items, block_border, float_bg, "block border before float");
 }
 
 #[test]
@@ -1294,39 +1299,19 @@ fn float_paints_before_inline_text_in_following_block() {
             "float:left;width:100px;height:100px;background-color:rgb(255,0,0)",
         )],
     );
-    let block = element(
-        &mut document,
-        body,
-        "div",
-        &[("style", "height:50px")],
-    );
+    let block = element(&mut document, body, "div", &[("style", "height:50px")]);
     text(&mut document, block, "Hello");
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 800.0);
     let list = build_display_list(&layout);
+    let items = list.items();
 
-    let mut float_bg = None;
-    let mut text_item = None;
-    for (i, item) in list.items().iter().enumerate() {
-        match item {
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0) => {
-                float_bg = Some(i);
-            }
-            DisplayItem::Text { .. } => {
-                if text_item.is_none() {
-                    text_item = Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let float_bg = float_bg.expect("float background");
-    let text_item = text_item.expect("text item");
-    assert!(
-        float_bg < text_item,
-        "float should paint before inline text in following in-flow block"
+    assert_before(
+        items,
+        fill_index(items, Color::rgb(255, 0, 0)),
+        text_index(items),
+        "float before inline text in following in-flow block",
     );
 }
 
@@ -1360,20 +1345,12 @@ fn float_inside_nested_container_paints_over_sibling_block_border() {
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 800.0);
     let list = build_display_list(&layout);
+    let items = list.items();
 
-    let mut float_bg = None;
-    let mut block_border = None;
-    for (i, item) in list.items().iter().enumerate() {
-        match item {
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(255, 0, 0) => float_bg = Some(i),
-            DisplayItem::FillRect { color, .. } if *color == Color::rgb(0, 0, 255) => {
-                block_border = Some(i)
-            }
-            _ => {}
-        }
-    }
-
-    let float_bg = float_bg.expect("float background");
-    let block_border = block_border.expect("block border");
-    assert!(block_border < float_bg);
+    assert_before(
+        items,
+        fill_index(items, Color::rgb(0, 0, 255)),
+        fill_index(items, Color::rgb(255, 0, 0)),
+        "nested block border before float",
+    );
 }
