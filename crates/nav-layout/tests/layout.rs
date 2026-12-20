@@ -5617,3 +5617,115 @@ fn overflow_auto_establishes_bfc_containing_floats() {
     let bfc_box = find_box_for_node(&layout, bfc).expect("bfc box");
     assert_eq!(bfc_box.content().height, 100.0);
 }
+
+#[test]
+fn non_bfc_block_does_not_contain_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(&mut document, body, "div", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "float:left;width:50px;height:100px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent");
+    assert_eq!(parent_box.content().height, 0.0);
+}
+
+#[test]
+fn bfc_contains_float_below_padding() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let bfc = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow:hidden;padding-top:10px")],
+    );
+    element(
+        &mut document,
+        bfc,
+        "div",
+        &[("style", "float:left;width:50px;height:100px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let bfc_box = find_box_for_node(&layout, bfc).expect("bfc");
+    assert_eq!(bfc_box.content().y, 10.0);
+    assert_eq!(bfc_box.content().height, 100.0);
+}
+
+#[test]
+fn clear_both_moves_below_tallest_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:50px;height:100px")],
+    );
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:right;width:50px;height:60px")],
+    );
+    let cleared = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "clear:both;height:10px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let cleared_box = find_box_for_node(&layout, cleared).expect("cleared");
+    assert_eq!(cleared_box.content().y, 100.0);
+}
+
+#[test]
+fn bfc_height_includes_tallest_of_float_and_in_flow_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let bfc = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow:hidden")],
+    );
+    element(
+        &mut document,
+        bfc,
+        "div",
+        &[("style", "float:left;width:50px;height:100px")],
+    );
+    element(
+        &mut document,
+        bfc,
+        "div",
+        &[("style", "height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let bfc_box = find_box_for_node(&layout, bfc).expect("bfc");
+    assert_eq!(bfc_box.content().height, 100.0);
+}

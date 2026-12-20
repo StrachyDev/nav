@@ -35,7 +35,11 @@ Status: `todo` | `red` | `green` | `n/a`
 |---|---|---|
 | green | Float reduces line box width (text wraps) | `nav-layout/tests/layout.rs::float_reduces_line_box_width_for_inline_content` |
 | green | Clear moves below float | `nav-layout/tests/layout.rs::clear_left_moves_box_below_float` |
-| green | BFC contains float (overflow:hidden/auto) | `nav-layout/tests/layout.rs::overflow_hidden_establishes_bfc_containing_floats` |
+| green | BFC contains float (overflow:hidden/auto) | `nav-layout/tests/layout.rs::overflow_hidden_establishes_bfc_containing_floats`, `overflow_auto_establishes_bfc_containing_floats` |
+| green | Non-BFC block does not contain float | `nav-layout/tests/layout.rs::non_bfc_block_does_not_contain_float` |
+| green | BFC contains float below padding | `nav-layout/tests/layout.rs::bfc_contains_float_below_padding` |
+| green | clear:both moves below tallest float | `nav-layout/tests/layout.rs::clear_both_moves_below_tallest_float` |
+| green | BFC height includes tallest float/in-flow content | `nav-layout/tests/layout.rs::bfc_height_includes_tallest_of_float_and_in_flow_content` |
 | green | Margin collapsing basic block siblings | `nav-layout/tests/layout.rs::vertical_margins_collapse_between_sibling_blocks` |
 | green | First-child top margin collapses with parent | `nav-layout/tests/layout.rs::first_child_margin_collapses_with_parent_top` |
 | green | First-child margin blocked by parent padding | `nav-layout/tests/layout.rs::first_child_margin_does_not_collapse_when_parent_has_padding` |
