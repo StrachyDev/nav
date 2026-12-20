@@ -328,7 +328,14 @@ impl LayoutTree {
             // Floats affect following content in the same block formatting
             // context, including content after this box when it does not
             // establish a new one; a BFC boundary discards local floats.
+            // A BFC also contains its floats for auto-height purposes.
             if self.establishes_bfc(box_id) {
+                let content_y = self.boxes[box_id.index()].content.y;
+                let float_bottom = self.float_exclusions[inherited_float_count..]
+                    .iter()
+                    .map(|f| (f.rect.y + f.rect.height - content_y).max(0.0))
+                    .fold(0.0f32, f32::max);
+                cursor_y = cursor_y.max(content_y + float_bottom);
                 self.float_exclusions.truncate(inherited_float_count);
             }
             if !inline_run.is_empty() {

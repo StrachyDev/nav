@@ -35,7 +35,7 @@ Status: `todo` | `red` | `green` | `n/a`
 |---|---|---|
 | green | Float reduces line box width (text wraps) | `nav-layout/tests/layout.rs::float_reduces_line_box_width_for_inline_content` |
 | green | Clear moves below float | `nav-layout/tests/layout.rs::clear_left_moves_box_below_float` |
-| todo | BFC contains float (overflow:hidden/auto) |  |
+| green | BFC contains float (overflow:hidden/auto) | `nav-layout/tests/layout.rs::overflow_hidden_establishes_bfc_containing_floats` |
 | todo | Margin collapsing basic block siblings |  |
 | todo | Table auto-layout cell width with replaced content |  |
 
