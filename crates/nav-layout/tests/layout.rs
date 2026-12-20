@@ -5305,3 +5305,40 @@ fn replaced_image_uses_html_dimension_attributes_and_respects_containing_width()
     assert_eq!(img_box.content().width, 280.0);
     assert_eq!(img_box.content().height, 216.0);
 }
+
+#[test]
+fn replaced_image_max_width_percent_constrains_preferred_width() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let container = element(&mut document, body, "div", &[("style", "float:left")]);
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[("src", "x.png"), ("style", "display:block;max-width:100%;height:auto")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 500,
+            height: 250,
+            pixels: Arc::from(vec![0u8; 500 * 250 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(
+        &document,
+        &styles,
+        200.0,
+        &images,
+    );
+
+    let img_box = find_box_for_node(&layout, img).expect("img box");
+    // Body has 8px UA margin, so available content width is 184px.
+    assert_eq!(img_box.content().width, 184.0);
+    assert_eq!(img_box.content().height, 92.0);
+}
