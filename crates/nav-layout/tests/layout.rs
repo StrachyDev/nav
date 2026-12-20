@@ -5591,3 +5591,29 @@ fn first_child_margin_does_not_collapse_when_parent_has_padding() {
     assert_eq!(parent_box.content().y, 1.0);
     assert_eq!(child_box.content().y, 31.0);
 }
+
+#[test]
+fn overflow_auto_establishes_bfc_containing_floats() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let bfc = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow:auto")],
+    );
+    element(
+        &mut document,
+        bfc,
+        "div",
+        &[("style", "float:left;width:50px;height:100px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let bfc_box = find_box_for_node(&layout, bfc).expect("bfc box");
+    assert_eq!(bfc_box.content().height, 100.0);
+}
