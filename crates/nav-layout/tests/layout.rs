@@ -5432,3 +5432,51 @@ fn replaced_image_percent_width_attribute_resolves_against_containing_block() {
     assert_eq!(img_box.content().width, 200.0);
     assert_eq!(img_box.content().height, 100.0);
 }
+
+#[test]
+fn float_reduces_line_box_width_for_inline_content() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:100px")],
+    );
+    let p = element(&mut document, body, "p", &[("style", "margin:0")]);
+    text(&mut document, p, "Hello world this should wrap next to float");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let text_box = layout.boxes().iter().find(|b| b.is_text()).expect("text box");
+    assert!(text_box.content().x >= 100.0, "text x was {}", text_box.content().x);
+}
+
+#[test]
+fn clear_left_moves_box_below_float() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:100px")],
+    );
+    let cleared = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "clear:left;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let cleared_box = find_box_for_node(&layout, cleared).expect("cleared box");
+    assert!(cleared_box.content().y >= 100.0, "y was {}", cleared_box.content().y);
+}
