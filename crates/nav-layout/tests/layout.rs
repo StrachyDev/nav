@@ -5790,3 +5790,26 @@ fn margins_collapse_through_empty_block() {
     let second_box = find_box_for_node(&layout, second).expect("second");
     assert_eq!(second_box.content().y, 30.0);
 }
+
+
+#[test]
+fn in_flow_block_starts_beside_float_while_lines_wrap() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:100px")],
+    );
+    let block = element(&mut document, body, "div", &[("style", "margin:0;height:20px")]);
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let block_box = find_box_for_node(&layout, block).expect("block");
+    assert_eq!(block_box.content().y, 0.0);
+    assert_eq!(block_box.content().x, 0.0);
+    assert_eq!(block_box.content().width, 400.0);
+}

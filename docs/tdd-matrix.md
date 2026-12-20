@@ -26,7 +26,7 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Width attribute only preserves aspect ratio | `nav-layout/tests/layout.rs::replaced_image_width_attribute_preserves_aspect_ratio_when_height_auto` |
 | green | Height attribute only preserves aspect ratio | `nav-layout/tests/layout.rs::replaced_image_height_attribute_preserves_aspect_ratio_when_width_auto` |
 | green | Percent width attribute resolves against containing block | `nav-layout/tests/layout.rs::replaced_image_percent_width_attribute_resolves_against_containing_block` |
-| todo | max-width:100% in shrink-to-fit/intrinsic measurement contexts |  |
+| todo | max-width:% in shrink-to-fit preferred width (float/table auto) | red case found (float shrink-to-fit ignores % max-width) |
 | todo | Replaced sizing consistent in flex/grid measurement |  |
 
 ## Layout / formatting contexts
