@@ -40,6 +40,7 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | BFC contains float below padding | `nav-layout/tests/layout.rs::bfc_contains_float_below_padding` |
 | green | clear:both moves below tallest float | `nav-layout/tests/layout.rs::clear_both_moves_below_tallest_float` |
 | green | BFC height includes tallest float/in-flow content | `nav-layout/tests/layout.rs::bfc_height_includes_tallest_of_float_and_in_flow_content` |
+| todo | BFC block avoids float overlap (border box must not overlap float margin box) | red probe: overflow:hidden block still placed at x=0 width=400 next to float |
 | green | Block beside float keeps full width (line boxes shrink) | `nav-layout/tests/layout.rs::in_flow_block_starts_beside_float_while_lines_wrap` |
 | green | Inline text wraps below float after float height | `nav-layout/tests/layout.rs::inline_text_wraps_below_float_when_float_ends` |
 | green | BR forces line break | `nav-layout/tests/layout.rs::br_forces_line_break` |
