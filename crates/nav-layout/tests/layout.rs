@@ -5873,3 +5873,42 @@ fn percent_max_width_on_replaced_element_resolves_against_containing_block() {
     assert_eq!(float_layout.content().width, 400.0);
 }
 
+
+#[test]
+fn br_forces_line_break() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
+    let p = element(&mut document, body, "div", &[("style", "margin:0")]);
+    text(&mut document, p, "hello");
+    element(&mut document, p, "br", &[]);
+    text(&mut document, p, "world");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let mut ys: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().y).collect();
+    ys.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    ys.dedup();
+    assert!(ys.len() >= 2, "ys={ys:?}");
+    assert!(ys[1] > ys[0], "ys={ys:?}");
+}
+
+#[test]
+fn white_space_nowrap_keeps_text_on_one_line() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
+    let p = element(&mut document, body, "div", &[("style", "margin:0;width:50px;white-space:nowrap")]);
+    text(&mut document, p, "hello world this should not wrap");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let mut ys: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().y).collect();
+    ys.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    ys.dedup();
+    assert_eq!(ys.len(), 1, "ys={ys:?}");
+}
