@@ -95,18 +95,14 @@ pub(super) fn apply_opacity(color: Color, opacity: f32) -> Color {
 }
 
 /// Returns a box's children in stacking order: negative `z-index` first,
-/// then normal flow, then non-positioned floats, then positioned boxes with
-/// `z-index: auto` or `0`, then positive `z-index` ascending, each group in
-/// tree order.
+/// in-flow block-level, non-positioned floats, in-flow inline-level,
+/// positioned `z-index: auto`/0, then positive `z-index` ascending.
 ///
-/// This is a simplification of CSS 2.1 Appendix E painting order: each child's
-/// subtree is painted atomically, so a positioned descendant cannot escape its
-/// parent's layer the way it could in a full stacking-context walk. Floats are
-/// raised above in-flow non-positioned blocks to avoid later block borders
-/// painting over earlier floats (the common float+heading case), though this is
-/// still an approximation because inline content should paint above floats. A
-/// `z-index` value only counts on positioned boxes and on flex/grid items, and
-/// is ignored otherwise. `z-index` does not affect layout.
+/// This is a pragmatic approximation of CSS 2.1 Appendix E. Each child subtree
+/// is still painted atomically, so inline content nested inside an in-flow block
+/// cannot be separated from that block's background/border. The layer split
+/// still fixes the common case (a later in-flow block border painting over an
+/// earlier float) while keeping inline-level siblings above floats.
 fn stacking_order(layout: &LayoutTree, parent: &LayoutBox) -> Vec<nav_layout::BoxId> {
     let items_are_flex_or_grid = parent.is_flex() || parent.is_grid();
     let mut keyed: Vec<(u8, i32, nav_layout::BoxId)> = parent
@@ -118,14 +114,16 @@ fn stacking_order(layout: &LayoutTree, parent: &LayoutBox) -> Vec<nav_layout::Bo
             };
             let positioned = child.style().position.is_positioned();
             let floating = !positioned && child.style().float != nav_css::FloatSide::None;
+            let inline_level = !positioned && !floating && child.is_inline_level();
             let z_index = child.z_index();
             let participates = z_index.is_some() && (positioned || items_are_flex_or_grid);
             let (layer, z) = match (participates, z_index) {
                 (true, Some(z)) if z < 0 => (0, z),
-                (true, Some(z)) if z > 0 => (4, z),
-                (true, _) => (3, 0),
-                (false, _) if positioned => (3, 0),
+                (true, Some(z)) if z > 0 => (5, z),
+                (true, _) => (4, 0),
+                (false, _) if positioned => (4, 0),
                 (false, _) if floating => (2, 0),
+                (false, _) if inline_level => (3, 0),
                 (false, _) => (1, 0),
             };
             (layer, z, child_id)

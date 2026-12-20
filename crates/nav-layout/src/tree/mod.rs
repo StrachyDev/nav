@@ -209,6 +209,23 @@ impl LayoutBox {
         matches!(self.kind, BoxKind::Text(_))
     }
 
+    pub fn is_inline(&self) -> bool {
+        matches!(self.kind, BoxKind::Inline)
+    }
+
+    pub fn is_line_break(&self) -> bool {
+        matches!(self.kind, BoxKind::LineBreak)
+    }
+
+    /// Inline-level box in normal flow (participates in inline formatting).
+    pub fn is_inline_level(&self) -> bool {
+        self.is_inline()
+            || self.is_text()
+            || self.is_line_break()
+            || self.is_inline_block()
+            || self.is_inline_level_container()
+    }
+
     pub fn text(&self) -> Option<&str> {
         match &self.kind {
             BoxKind::Text(text) => Some(text),
