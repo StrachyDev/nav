@@ -5342,3 +5342,63 @@ fn replaced_image_max_width_percent_constrains_preferred_width() {
     assert_eq!(img_box.content().width, 184.0);
     assert_eq!(img_box.content().height, 92.0);
 }
+
+#[test]
+fn replaced_image_width_attribute_preserves_aspect_ratio_when_height_auto() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("src", "x.png"), ("width", "280")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 560,
+            height: 432,
+            pixels: Arc::from(vec![0u8; 560 * 432 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 800.0, &images);
+
+    let img_box = find_box_for_node(&layout, img).expect("img box");
+    assert_eq!(img_box.content().width, 280.0);
+    assert_eq!(img_box.content().height, 216.0);
+}
+
+#[test]
+fn replaced_image_height_attribute_preserves_aspect_ratio_when_width_auto() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let img = element(
+        &mut document,
+        body,
+        "img",
+        &[("src", "x.png"), ("height", "216")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 560,
+            height: 432,
+            pixels: Arc::from(vec![0u8; 560 * 432 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 800.0, &images);
+
+    let img_box = find_box_for_node(&layout, img).expect("img box");
+    assert_eq!(img_box.content().height, 216.0);
+    assert_eq!(img_box.content().width, 280.0);
+}
