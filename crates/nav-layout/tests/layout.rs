@@ -5506,3 +5506,88 @@ fn overflow_hidden_establishes_bfc_containing_floats() {
     let bfc_box = find_box_for_node(&layout, bfc).expect("bfc box");
     assert_eq!(bfc_box.content().height, 100.0);
 }
+
+#[test]
+fn vertical_margins_collapse_between_sibling_blocks() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin:0 0 20px 0")],
+    );
+    let second = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin:30px 0 0 0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let first_box = find_box_for_node(&layout, first).expect("first");
+    let second_box = find_box_for_node(&layout, second).expect("second");
+    assert_eq!(first_box.content().y, 0.0);
+    assert_eq!(second_box.content().y, 40.0);
+}
+
+#[test]
+fn first_child_margin_collapses_with_parent_top() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0")],
+    );
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-top:30px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    // Collapsed margin ends up outside the parent; child starts at parent's content top.
+    assert_eq!(parent_box.content().y, 30.0);
+    assert_eq!(child_box.content().y, 30.0);
+}
+
+#[test]
+fn first_child_margin_does_not_collapse_when_parent_has_padding() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;padding-top:1px")],
+    );
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-top:30px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    assert_eq!(parent_box.content().y, 1.0);
+    assert_eq!(child_box.content().y, 31.0);
+}
