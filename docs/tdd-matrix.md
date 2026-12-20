@@ -69,7 +69,9 @@ Status: `todo` | `red` | `green` | `n/a`
 |---|---|---|
 | green | Basic table layout sizing/positioning | existing layout tests |
 | green | Percent width on table cell resolves against table width | `nav-layout/tests/layout.rs::table_cell_percent_width_is_respected` |
-| todo | border-collapse / border-spacing | not implemented |
+| green | border-collapse property parses/applies | `nav-css/tests/cascade.rs::border_collapse_property_parses` |
+| todo | border-collapse layout/paint behavior | not implemented |
+| todo | border-spacing | not implemented |
 | todo | Anonymous table box generation | needs reduced cases |
 | todo | Table cell baseline vertical-align | not implemented |
 

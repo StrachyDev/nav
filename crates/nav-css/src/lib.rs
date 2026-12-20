@@ -36,7 +36,7 @@ pub use program::StyleProgram;
 pub use selector::{InteractionState, PseudoElement, SelectorError, SelectorList};
 pub use style::{
     AlignItems, AlignSelf, BackgroundImage, BackgroundPosition, BackgroundRepeat, BackgroundSize,
-    BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,
+    BorderCollapse, BorderColors, BorderRadius, BorderStyle, BorderStyles, BoxShadow, BoxSizing, CalcLength, Clear,
     Color, ComputedStyle, Content, ContentAtom, CounterStyle, Dimension, Display, Edges,
     FlexDirection, FlexWrap, FloatSide, FontFamily, FontStyle, FontWeight, GenericFontFamily,
     GradientDirection, GradientStop, GridAutoFlow, GridPlacement, JustifyContent, LineHeight,

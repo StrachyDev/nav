@@ -252,6 +252,13 @@ pub enum Display {
     ListItem,
 }
 
+/// Border model for tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderCollapse {
+    Separate,
+    Collapse,
+}
+
 /// One side of a `minmax()` track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrackBreadth {

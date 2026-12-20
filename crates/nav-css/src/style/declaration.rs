@@ -77,6 +77,7 @@ pub(crate) enum Declaration {
     },
     BorderWidth(Edges),
     BorderStyle(BorderStyles),
+    BorderCollapse(BorderCollapse),
     BorderColor(BorderColors),
     BorderRadius(BorderRadius),
     Outline {

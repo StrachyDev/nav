@@ -471,6 +471,8 @@ pub(super) fn parse_declaration(
         vec![parse_border(input)?]
     } else if name.eq_ignore_ascii_case("border-width") {
         vec![Declaration::BorderWidth(parse_border_widths(input)?)]
+    } else if name.eq_ignore_ascii_case("border-collapse") {
+        vec![Declaration::BorderCollapse(parse_border_collapse(input)?)]
     } else if name.eq_ignore_ascii_case("border-style") {
         vec![Declaration::BorderStyle(parse_border_styles(input)?)]
     } else if name.eq_ignore_ascii_case("border-color") {
@@ -611,4 +613,12 @@ pub(super) fn parse_declaration(
     };
 
     Ok(declaration)
+}
+
+fn parse_border_collapse(input: &mut Parser<'_>) -> Result<crate::style::BorderCollapse, ParseError<()>> {
+    match input.expect_ident()?.to_ascii_lowercase().as_str() {
+        "separate" => Ok(crate::style::BorderCollapse::Separate),
+        "collapse" => Ok(crate::style::BorderCollapse::Collapse),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }

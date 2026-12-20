@@ -3858,3 +3858,16 @@ fn author_css_overrides_presentational_width_height_attributes() {
     assert_eq!(style(&tree, img).width, Dimension::Px(100.0));
     assert_eq!(style(&tree, img).height, Dimension::Auto);
 }
+
+#[test]
+fn border_collapse_property_parses() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[]);
+    let table = element(&mut document, body, "table", &[("style", "border-collapse: collapse")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let s = style(&styles, table);
+    assert_eq!(s.border_collapse, nav_css::BorderCollapse::Collapse);
+}

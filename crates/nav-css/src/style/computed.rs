@@ -61,6 +61,7 @@ pub struct ComputedStyle {
     pub border_style: BorderStyles,
     pub border_color: BorderColors,
     pub border_radius: BorderRadius,
+    pub border_collapse: BorderCollapse,
     pub outline_width: f32,
     pub outline_style: BorderStyle,
     pub outline_color: Color,
@@ -172,6 +173,7 @@ impl ComputedStyle {
             border_style: BorderStyles::NONE,
             border_color: BorderColors::BLACK,
             border_radius: BorderRadius::default(),
+            border_collapse: BorderCollapse::Separate,
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,
@@ -275,6 +277,7 @@ impl ComputedStyle {
             border_style: BorderStyles::NONE,
             border_color: BorderColors::BLACK,
             border_radius: BorderRadius::default(),
+            border_collapse: parent.border_collapse,
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,
@@ -466,6 +469,7 @@ impl ComputedStyle {
             }
             Declaration::BorderWidth(value) => self.border_width = *value,
             Declaration::BorderStyle(value) => self.border_style = *value,
+            Declaration::BorderCollapse(value) => self.border_collapse = *value,
             Declaration::BorderColor(value) => self.border_color = *value,
             Declaration::BorderRadius(value) => self.border_radius = *value,
             Declaration::Outline {
