@@ -11,6 +11,7 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | In-flow block border/bg paints before float bg | `nav-paint/tests/paint.rs::in_flow_block_border_paints_before_float_background` |
 | green | Float paints before inline text in following in-flow block | `nav-paint/tests/paint.rs::float_paints_before_inline_text_in_following_block` |
 | green | Nested container float/block ordering | `nav-paint/tests/paint.rs::float_inside_nested_container_paints_over_sibling_block_border` |
+| green | Non-BFC block border paints behind float; float may be nested in sibling block (Wikipedia structure) | `nav-paint/tests/paint.rs::in_flow_block_border_paints_behind_float`, `nav-paint/tests/paint.rs::nested_in_flow_block_border_paints_behind_float`, `nav-paint/tests/paint.rs::border_paints_behind_float_nested_in_sibling_block` |
 | todo | Inline text inside block paints over overlapping float (same block) |  |
 | todo | Positioned descendants paint above normal flow (z-index/auto) |  |
 | todo | Stacking context isolation (opacity/transform/z-index) |  |

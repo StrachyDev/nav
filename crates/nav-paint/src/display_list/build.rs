@@ -19,8 +19,10 @@ enum PaintMode {
     Normal,
     /// Paint only block backgrounds/borders/outline of in-flow block-level boxes.
     BlockDecorations,
-    /// Paint inline/replaced/text content of in-flow boxes (no block backgrounds/borders).
+    /// Paint inline/replaced/text content of in-flow boxes (no block backgrounds/borders, no floats).
     InlineContent,
+    /// Paint only floats (atomically) found inside in-flow block descendants.
+    FloatsOnly,
 }
 
 /// Builds a display list from a laid-out tree.
@@ -144,6 +146,43 @@ fn stacking_order(layout: &LayoutTree, parent: &LayoutBox) -> Vec<nav_layout::Bo
     keyed.into_iter().map(|(_, _, child_id)| child_id).collect()
 }
 
+fn establishes_bfc_for_paint(layout: &LayoutTree, id: nav_layout::BoxId) -> bool {
+    let Some(b) = layout.get(id) else { return false; };
+    let s = b.style();
+    s.overflow != nav_css::Overflow::Visible
+        || s.overflow_x != nav_css::Overflow::Visible
+        || s.overflow_y != nav_css::Overflow::Visible
+        || s.float != nav_css::FloatSide::None
+        || s.position.is_out_of_flow()
+        || b.is_flex()
+        || b.is_grid()
+        || b.is_table_cell()
+        || matches!(s.display, nav_css::Display::InlineBlock)
+}
+
+fn has_float_descendant(layout: &LayoutTree, id: nav_layout::BoxId) -> bool {
+    let Some(b) = layout.get(id) else { return false; };
+    for &child in b.children() {
+        let Some(c) = layout.get(child) else { continue; };
+        let positioned = c.style().position.is_positioned();
+        let floating = !positioned && c.style().float != nav_css::FloatSide::None;
+        if floating {
+            return true;
+        }
+        if positioned || c.is_inline_level() {
+            continue;
+        }
+        // Floats inside a BFC are contained by it.
+        if establishes_bfc_for_paint(layout, child) {
+            continue;
+        }
+        if has_float_descendant(layout, child) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn paint_box(
     layout: &LayoutTree,
     id: nav_layout::BoxId,
@@ -220,7 +259,7 @@ fn paint_box_mode(
                 paint_border(layout_box, list, context.clip, context.x_offset, opacity);
                 paint_outline(layout_box, list, context.clip, context.x_offset, opacity);
             }
-            PaintMode::InlineContent => {}
+            PaintMode::InlineContent | PaintMode::FloatsOnly => {}
         }
         match mode {
             PaintMode::Normal | PaintMode::InlineContent => {
@@ -236,7 +275,7 @@ fn paint_box_mode(
                 paint_image(layout_box, list, content_clip, context.x_offset, opacity);
                 paint_form_control(layout_box, list, context.clip, context.x_offset, opacity);
             }
-            PaintMode::BlockDecorations => {}
+            PaintMode::BlockDecorations | PaintMode::FloatsOnly => {}
         }
     }
 
@@ -274,25 +313,45 @@ fn paint_box_mode(
                 let Some(child_box) = layout.get(child) else { continue; };
                 let positioned = child_box.style().position.is_positioned();
                 let floating = !positioned && child_box.style().float != nav_css::FloatSide::None;
-                if positioned || floating {
-                    // Floats/positioned descendants paint atomically after decorations.
-                    paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
-                } else if child_box.is_inline_level() {
+                if floating {
+                    // Painted by FloatsOnly phase.
+                    continue;
+                } else if positioned || child_box.is_inline_level() {
                     paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
                 } else {
                     paint_box_mode(layout, child, list, child_context, PaintMode::InlineContent);
                 }
             }
         }
+        PaintMode::FloatsOnly => {
+            for &child in layout_box.children() {
+                let Some(child_box) = layout.get(child) else { continue; };
+                let positioned = child_box.style().position.is_positioned();
+                let floating = !positioned && child_box.style().float != nav_css::FloatSide::None;
+                if floating {
+                    paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
+                } else if !positioned && !child_box.is_inline_level() {
+                    // Recurse into non-BFC in-flow blocks to find nested floats.
+                    if !establishes_bfc_for_paint(layout, child) {
+                        paint_box_mode(layout, child, list, child_context, PaintMode::FloatsOnly);
+                    }
+                }
+            }
+        }
         PaintMode::Normal => {
             // Appendix E-inspired phase split for in-flow children:
             // block decorations, then floats, then inline content, then positioned.
-            // Enabled when a float is present, because floats force the category
-            // ordering that Appendix E requires.
+            // Enabled when a float is present (directly or nested in a non-BFC block),
+            // because floats force the category ordering that Appendix E requires.
             let ordered = stacking_order(layout, layout_box);
             let has_float = ordered.iter().any(|&child| {
                 layout.get(child).is_some_and(|c| {
-                    !c.style().position.is_positioned() && c.style().float != nav_css::FloatSide::None
+                    let positioned = c.style().position.is_positioned();
+                    let floating = !positioned && c.style().float != nav_css::FloatSide::None;
+                    if floating {
+                        return true;
+                    }
+                    !positioned && !c.is_inline_level() && has_float_descendant(layout, child)
                 })
             });
             if !has_float {
@@ -314,17 +373,19 @@ fn paint_box_mode(
                 let negative_z = matches!((participates, z_index), (true, Some(z)) if z < 0);
                 let is_plain_in_flow_block =
                     !positioned && !floating && !is_inline && !participates;
+                let bfc = is_plain_in_flow_block && establishes_bfc_for_paint(layout, child);
                 if negative_z {
                     paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
-                } else if is_plain_in_flow_block {
+                } else if is_plain_in_flow_block && !bfc {
                     in_flow_blocks.push(child);
                 }
+                // BFC in-flow blocks are painted atomically in phase 2.
             }
             // 1) In-flow block backgrounds/borders (before floats).
             for &child in &in_flow_blocks {
                 paint_box_mode(layout, child, list, child_context, PaintMode::BlockDecorations);
             }
-            // 2) Floats and inline-level in-flow content.
+            // 2) Floats (including nested) and inline-level in-flow content.
             for &child in &ordered {
                 let Some(child_box) = layout.get(child) else { continue; };
                 let positioned = child_box.style().position.is_positioned();
@@ -336,13 +397,18 @@ fn paint_box_mode(
                 let negative_z = matches!((participates, z_index), (true, Some(z)) if z < 0);
                 let is_plain_in_flow_block =
                     !positioned && !floating && !is_inline && !participates;
-                if negative_z || positioned || is_plain_in_flow_block {
+                let bfc = is_plain_in_flow_block && establishes_bfc_for_paint(layout, child);
+                if negative_z || positioned {
                     continue;
                 }
-                // floats, inline-level, and participating non-positioned items
-                paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
+                if floating || is_inline || participates || bfc {
+                    paint_box_mode(layout, child, list, child_context, PaintMode::Normal);
+                } else if is_plain_in_flow_block {
+                    // Descend to paint floats nested inside this in-flow block.
+                    paint_box_mode(layout, child, list, child_context, PaintMode::FloatsOnly);
+                }
             }
-            // 3) Inline/text content of in-flow blocks.
+            // 3) Inline/text content of in-flow blocks (floats already painted).
             for &child in &in_flow_blocks {
                 paint_box_mode(layout, child, list, child_context, PaintMode::InlineContent);
             }

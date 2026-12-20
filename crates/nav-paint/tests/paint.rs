@@ -1354,3 +1354,113 @@ fn float_inside_nested_container_paints_over_sibling_block_border() {
         "nested block border before float",
     );
 }
+
+#[test]
+fn in_flow_block_border_paints_behind_float() {
+    // Non-BFC block (overflow:visible) has a full-width border box that extends
+    // under a float. Its border must paint before the float so the float covers it.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "float:right;width:100px;height:100px;background-color:#ff0000",
+        )],
+    );
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "margin:0;height:20px;border-bottom:10px solid #0000ff;overflow:visible",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+    let list = build_display_list(&layout);
+
+    let border = fill_index(list.items(), Color::rgb(0, 0, 255));
+    let float_bg = fill_index(list.items(), Color::rgb(255, 0, 0));
+    assert_before(list.items(), border, float_bg, "block border should paint before float");
+}
+
+#[test]
+fn nested_in_flow_block_border_paints_behind_float() {
+    // Like Wikipedia: float is sibling of a section, heading border is inside section.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "float:right;width:100px;height:100px;background-color:#ff0000",
+        )],
+    );
+    let section = element(&mut document, body, "section", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        section,
+        "div",
+        &[(
+            "style",
+            "margin:0;height:20px;border-bottom:10px solid #0000ff;overflow:visible",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+    let list = build_display_list(&layout);
+
+    let border = fill_index(list.items(), Color::rgb(0, 0, 255));
+    let float_bg = fill_index(list.items(), Color::rgb(255, 0, 0));
+    assert_before(list.items(), border, float_bg, "nested block border should paint before float");
+}
+
+#[test]
+fn border_paints_behind_float_nested_in_sibling_block() {
+    // Wikipedia real structure: float is inside an earlier sibling section,
+    // heading border is inside a later sibling section.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[("style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let section_a = element(&mut document, body, "section", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        section_a,
+        "div",
+        &[(
+            "style",
+            "float:right;width:100px;height:100px;background-color:#ff0000",
+        )],
+    );
+    let section_b = element(&mut document, body, "section", &[("style", "margin:0")]);
+    element(
+        &mut document,
+        section_b,
+        "div",
+        &[(
+            "style",
+            "margin:0;height:20px;border-bottom:10px solid #0000ff;overflow:visible",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+    let list = build_display_list(&layout);
+
+    let border = fill_index(list.items(), Color::rgb(0, 0, 255));
+    let float_bg = fill_index(list.items(), Color::rgb(255, 0, 0));
+    assert_before(list.items(), border, float_bg, "border should paint before float nested in sibling");
+}
