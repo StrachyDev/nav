@@ -43,6 +43,9 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Margin collapsing basic block siblings | `nav-layout/tests/layout.rs::vertical_margins_collapse_between_sibling_blocks` |
 | green | First-child top margin collapses with parent | `nav-layout/tests/layout.rs::first_child_margin_collapses_with_parent_top` |
 | green | First-child margin blocked by parent padding | `nav-layout/tests/layout.rs::first_child_margin_does_not_collapse_when_parent_has_padding` |
+| green | Last-child bottom margin collapses with parent | `nav-layout/tests/layout.rs::last_child_margin_collapses_with_parent_bottom` |
+| green | Negative margin collapse (sum) | `nav-layout/tests/layout.rs::negative_margins_collapse_by_sum` |
+| green | Margins collapse through empty block | `nav-layout/tests/layout.rs::margins_collapse_through_empty_block` |
 | todo | Table auto-layout cell width with replaced content |  |
 
 ## Resources

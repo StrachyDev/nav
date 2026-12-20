@@ -5729,3 +5729,64 @@ fn bfc_height_includes_tallest_of_float_and_in_flow_content() {
     let bfc_box = find_box_for_node(&layout, bfc).expect("bfc");
     assert_eq!(bfc_box.content().height, 100.0);
 }
+
+#[test]
+fn last_child_margin_collapses_with_parent_bottom() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let parent = element(&mut document, body, "div", &[("style", "margin:0")]);
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "height:10px;margin-bottom:30px")],
+    );
+    let next = element(&mut document, body, "div", &[("style", "height:10px;margin:0")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    let next_box = find_box_for_node(&layout, next).expect("next");
+    assert_eq!(parent_box.content().y, 0.0);
+    assert_eq!(child_box.content().y, 0.0);
+    assert_eq!(parent_box.content().height, 10.0);
+    assert_eq!(next_box.content().y, 40.0);
+}
+
+#[test]
+fn negative_margins_collapse_by_sum() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(&mut document, body, "div", &[("style", "height:10px;margin-bottom:30px")]);
+    let second = element(&mut document, body, "div", &[("style", "height:10px;margin-top:-10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let second_box = find_box_for_node(&layout, second).expect("second");
+    // 10 (height) + (30 + (-10)) = 30
+    assert_eq!(second_box.content().y, 30.0);
+}
+
+#[test]
+fn margins_collapse_through_empty_block() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let first = element(&mut document, body, "div", &[("style", "height:10px;margin-bottom:20px")]);
+    let _empty = element(&mut document, body, "div", &[("style", "margin-top:10px;margin-bottom:15px")]);
+    let second = element(&mut document, body, "div", &[("style", "height:10px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let second_box = find_box_for_node(&layout, second).expect("second");
+    assert_eq!(second_box.content().y, 30.0);
+}
