@@ -414,23 +414,9 @@ impl LayoutTree {
         self.defer_out_of_flow_children(box_id, out_of_flow, static_x, static_y);
     }
 
-    /// Returns whether the box establishes a block formatting context, so
-    /// floats inside it do not affect content outside it. This is the
-    /// common subset: clipping overflow, floats, out-of-flow position, and
-    /// atomic container kinds (inline-block, flex/grid containers, cells).
+    /// Returns whether the box establishes a block formatting context.
     pub(super) fn establishes_bfc(&self, box_id: BoxId) -> bool {
-        let b = &self.boxes[box_id.index()];
-        let style = &b.style;
-        style.overflow != nav_css::Overflow::Visible
-            || style.overflow_x != nav_css::Overflow::Visible
-            || style.overflow_y != nav_css::Overflow::Visible
-            || style.float != FloatSide::None
-            || style.position.is_out_of_flow()
-            || style.display == nav_css::Display::FlowRoot
-            || matches!(
-                b.kind,
-                BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
-            )
+        self.boxes[box_id.index()].establishes_block_formatting_context()
     }
 
     fn place_bfc_away_from_floats(

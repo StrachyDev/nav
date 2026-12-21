@@ -226,6 +226,25 @@ impl LayoutBox {
             || self.is_inline_level_container()
     }
 
+    /// Returns whether this box establishes a block formatting context.
+    ///
+    /// This is the single source of truth for BFC establishment used by
+    /// layout (float containment/avoidance) and paint (float/block paint
+    /// ordering). Keep this exhaustive and spec-driven (CSS2.2/CSS Display).
+    pub fn establishes_block_formatting_context(&self) -> bool {
+        let style = &self.style;
+        style.overflow != nav_css::Overflow::Visible
+            || style.overflow_x != nav_css::Overflow::Visible
+            || style.overflow_y != nav_css::Overflow::Visible
+            || style.float != nav_css::FloatSide::None
+            || style.position.is_out_of_flow()
+            || style.display == nav_css::Display::FlowRoot
+            || matches!(
+                self.kind,
+                BoxKind::InlineBlock | BoxKind::Flex | BoxKind::Grid | BoxKind::TableCell
+            )
+    }
+
     pub fn text(&self) -> Option<&str> {
         match &self.kind {
             BoxKind::Text(text) => Some(text),

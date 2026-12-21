@@ -6001,3 +6001,32 @@ fn flow_root_block_avoids_float() {
     assert_eq!(bfc_box.content().x, 100.0);
     assert_eq!(bfc_box.content().width, 300.0);
 }
+
+#[test]
+fn flow_root_prevents_margin_collapse_with_children() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[( "style", "margin:0")]);
+    let parent = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flow-root;margin-top:10px")],
+    );
+    let child = element(
+        &mut document,
+        parent,
+        "div",
+        &[("style", "margin-top:30px;height:20px")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 400.0);
+
+    let parent_box = find_box_for_node(&layout, parent).expect("parent");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    // BFC (flow-root) blocks margin collapse: child's margin stays inside parent.
+    assert_eq!(parent_box.content().y, 10.0);
+    assert_eq!(child_box.content().y, 40.0);
+}

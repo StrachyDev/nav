@@ -43,12 +43,7 @@ impl LayoutTree {
     /// Returns whether a box establishes a new block formatting context, which
     /// prevents its margins from collapsing with its children's.
     pub(super) fn establishes_formatting_context(&self, box_id: BoxId) -> bool {
-        let b = &self.boxes[box_id.index()];
-        b.style.position.is_out_of_flow()
-            || !matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-            || b.style.overflow != Overflow::Visible
-            || b.style.overflow_x != Overflow::Visible
-            || b.style.overflow_y != Overflow::Visible
+        self.boxes[box_id.index()].establishes_block_formatting_context()
     }
 
     /// Returns whether the box's top margin collapses with its first child's.

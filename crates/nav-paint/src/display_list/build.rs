@@ -147,17 +147,9 @@ fn stacking_order(layout: &LayoutTree, parent: &LayoutBox) -> Vec<nav_layout::Bo
 }
 
 fn establishes_bfc_for_paint(layout: &LayoutTree, id: nav_layout::BoxId) -> bool {
-    let Some(b) = layout.get(id) else { return false; };
-    let s = b.style();
-    s.overflow != nav_css::Overflow::Visible
-        || s.overflow_x != nav_css::Overflow::Visible
-        || s.overflow_y != nav_css::Overflow::Visible
-        || s.float != nav_css::FloatSide::None
-        || s.position.is_out_of_flow()
-        || b.is_flex()
-        || b.is_grid()
-        || b.is_table_cell()
-        || matches!(s.display, nav_css::Display::InlineBlock | nav_css::Display::FlowRoot)
+    layout
+        .get(id)
+        .is_some_and(nav_layout::LayoutBox::establishes_block_formatting_context)
 }
 
 fn has_float_descendant(layout: &LayoutTree, id: nav_layout::BoxId) -> bool {
