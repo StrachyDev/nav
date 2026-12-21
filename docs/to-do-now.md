@@ -1,0 +1,30 @@
+## Définition de “fin” (pragmatique)
+
+Fondation de rendu **spec-driven + centralisée** (règles au bon étage, pas de logique dispersée), avec cas réduits/TDD, suffisante pour que `https://fr.wikipedia.org/wiki/Rust_(langage)` soit **structurellement fidèle** à la référence Firefox (pas de bugs majeurs de layout/paint), hors moteur navigateur complet.
+
+## Progression globale estimée
+
+**~45 %** (base saine posée ; les chantiers de modèle restent importants).
+
+## Liste à faire (priorisée)
+
+| Priorité | Chantier | État | Avancement | Détail / critère de fin |
+|---|---|---:|---:|---|
+| P0 | **BFC / formatting-context unifié** | fait | 100% | `LayoutBox::establishes_block_formatting_context()` = source unique (layout + paint + margin-collapse). Commit `c1fbd36`. |
+| P0 | **Replaced sizing centralisé (audit complet)** | en cours | 70% | Un seul calcul used-size (`intrinsic + specified + min/max + ratio + containing block`) utilisé par *tous* les chemins (inline/block/flex/grid/mesure intrinsèque). Manque: cohérence flex/grid/intrinsic (TODO matrice) + audit des call sites. |
+| P0 | **Modèle containing block / résolution % centralisé** | à faire | 20% | API/contrat unique pour résoudre width/height/margins/padding/insets/min-max selon containing block; cas cycliques/indéfinis explicites (pas de branches ad hoc). Nécessaire pour les écarts géométriques restants. |
+| P0 | **Bug géométrie Wikipedia (1126px)** | à faire | 30% | Isoler en cas réduit l’écart ~13px (hauteur/placement infobox ou flux précédent) qui fait passer le heading sous le float chez nous alors que Firefox garde le chevauchement. Régression test + fix. |
+| P1 | **Paint phases (CSS2.1 Appendix E)** | à faire | 25% | Remplacer l’approximation subtree-atomique par phases explicites (bg/border block, floats, inline/replaced, positioned). Fermer le TODO “inline text over float in same block”. |
+| P1 | **Tables (step 5, modèle d’abord)** | en cours | 30% | Fait: base + `%` cell width + parse `border-collapse`. Reste: `border-collapse` layout/paint, `border-spacing`, anonymous table boxes, baseline vertical-align (TDD par cas). |
+| P1 | **Layout inline/block – cas restants** | en cours | 55% | Fait: floats/wrap/clear/BFC/margin-collapse de base/nowrap/br. Reste: margin-collapse cas limites, interactions float/inline/blocs, hauteurs %/auto edge cases. |
+| P1 | **Positioned/stacking** | à faire | 20% | z-index/positioned descendants, stacking contexts (opacity/transform etc.), ordre paint conforme. |
+| P2 | **Ressources/réseau (fondation perf/robustesse)** | en cours | 50% | Fait: fetch images CSS utilisées + retry borné/concurrence. Reste: tests/contrats (URL protocol-relative, retry transient uniquement) + cache/politique explicite. |
+| P2 | **Couverture spec/TDD & audit** | en cours | 60% | `docs/spec-foundation.md` + `docs/tdd-matrix.md` + tests séparés en place. Reste: fermer les TODO matrice, audits cascade/layout/paint/replaced, garder les cas réduits nommés par règle spec. |
+
+## Ordre d’exécution recommandé (le plus “fondation”, faible dispersion)
+
+1. **P0 replaced sizing audit/centralisation** (finir l’invariant “un seul calcul”).  
+2. **P0 containing block / résolution %** (modèle explicite).  
+3. **P0 cas réduit géométrie Wikipedia 1126px** (valide le modèle sur la cible).  
+4. **P1 paint phases Appendix E** ou **P1 tables step 5** (selon la prochaine fidélité visible visée).  
+5. Continuer en boucle **règle spec → cas réduit → test → fix → matrice**.
