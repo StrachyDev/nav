@@ -467,6 +467,7 @@ impl LayoutTree {
                 col_span: 1,
                 row_span: 1,
                 form_control: None,
+            height_definite: false,
             });
         }
 
@@ -576,6 +577,7 @@ impl LayoutTree {
             col_span,
             row_span,
             form_control,
+            height_definite: false,
         })
     }
 
@@ -617,6 +619,7 @@ impl LayoutTree {
                     col_span: 1,
                     row_span: 1,
                     form_control: None,
+            height_definite: false,
                 });
                 out.push(id);
             }
@@ -648,6 +651,7 @@ impl LayoutTree {
             col_span: 1,
             row_span: 1,
             form_control: None,
+            height_definite: false,
         });
         out.push(id);
     }
@@ -732,6 +736,7 @@ impl LayoutTree {
             col_span: 1,
             row_span: 1,
             form_control: None,
+            height_definite: false,
         }))
     }
 
@@ -796,6 +801,7 @@ impl LayoutTree {
                         col_span: 1,
                         row_span: 1,
                         form_control: None,
+            height_definite: false,
                     });
                     out.push(id);
                 }
@@ -875,6 +881,7 @@ impl LayoutTree {
             col_span: 1,
             row_span: 1,
             form_control: None,
+            height_definite: false,
         })
     }
 }

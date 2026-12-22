@@ -6223,7 +6223,6 @@ fn replaced_min_width_overrides_max_width() {
 }
 
 #[test]
-#[ignore = "TODO(P0 containing-block): % height needs definite containing-block height plumbing"]
 fn replaced_percent_height_resolves_against_definite_containing_block_height() {
     // Firefox oracle (user-provided): img 200x100, container 300x200.
     let mut document = Document::new();
@@ -6414,7 +6413,6 @@ fn auto_width_block_fills_containing_block_content_width() {
 }
 
 #[test]
-#[ignore = "TODO(P0 containing-block): abspos % width/height/top/left must resolve against positioned ancestor padding box"]
 fn absolute_percent_box_resolves_against_positioned_padding_box() {
     // Firefox oracle (user-provided): abs box x/y/w/h = 42/22/210/55 relative to parent.
     // Parent: width 400, height 200, padding 10, border 5, content-box.
@@ -6548,7 +6546,6 @@ fn replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_vertical() {
 }
 
 #[test]
-#[ignore = "TODO(P0 containing-block): % height on normal block needs definite containing-block height plumbing"]
 fn percent_height_resolves_against_definite_containing_block_height() {
     // Firefox oracle (user-provided): #q height 100, container 300x200.
     let mut document = Document::new();
@@ -6600,7 +6597,6 @@ fn percent_height_treated_as_auto_when_containing_block_height_indefinite() {
 }
 
 #[test]
-#[ignore = "TODO(P0 containing-block): abspos % bottom/right resolve against padding-box height/width"]
 fn absolute_percent_bottom_resolves_against_positioned_padding_box() {
     // Firefox oracle (user-provided): x/y/w/h = 328/178/50/20 relative to parent.
     // Reference: positioned ancestor padding box (420x220 content+padding).

@@ -86,7 +86,7 @@ impl LayoutTree {
         &self,
         style: &nav_css::ComputedStyle,
         image: &super::ImageData,
-        containing: Rect,
+        containing: super::ContainingBlock,
         inline: bool,
         forced_content_width: Option<f32>,
         forced_content_height: Option<f32>,
@@ -100,11 +100,7 @@ impl LayoutTree {
         let content_available = (available - extra_h).max(0.0);
         let specified_w = forced_content_width.or_else(|| style.width.resolve(containing.width));
         let specified_h = forced_content_height.or_else(|| match style.height {
-            // Percentage heights need a definite containing-block height; the
-            // layout currently treats it as indefinite in this path.
-            // TODO(spec/css-sizing): resolve % height when containing block height
-            // is definite (P0 containing block model). Requires plumbing a
-            // "definite/indefinite" containing-block height flag through layout.
+            Dimension::Percent(pct) if containing.height_definite => Some(containing.height * pct / 100.0),
             Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } => None,
             _ => style.height.resolve(containing.height),
         });
@@ -184,7 +180,7 @@ impl LayoutTree {
     pub(super) fn layout_replaced(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: super::ContainingBlock,
         y: f32,
         inline: bool,
     ) {
@@ -197,7 +193,7 @@ impl LayoutTree {
     pub(super) fn layout_replaced_with_forced_content_size(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: super::ContainingBlock,
         y: f32,
         inline: bool,
         forced_content_width: Option<f32>,

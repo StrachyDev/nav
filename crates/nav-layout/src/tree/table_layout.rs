@@ -268,7 +268,7 @@ impl LayoutTree {
             b.content.x = outer_x + edges.border.left + edges.padding.left;
             b.content.y = y + edges.border.top + edges.padding.top;
         }
-        self.layout_block_children(cell);
+        self.layout_block_children(cell, super::ContainingBlock { x: outer_x, y, width: outer_w, height: 0.0, height_definite: false });
         let b = &self.boxes[cell.index()];
         b.content.height + edges.vertical_extra()
     }
@@ -440,12 +440,7 @@ impl LayoutTree {
                         continue;
                     }
                     let top_margin = self.boxes[child.index()].style.margin.top.px();
-                    let containing = Rect {
-                        x: content_x,
-                        y: cursor_y,
-                        width: content_width,
-                        height: 0.0,
-                    };
+                    let containing = super::ContainingBlock::new(content_x, cursor_y, content_width, 0.0, false);
                     self.layout_block_with_margin(child, containing, cursor_y, top_margin);
                     let margin_box = self.boxes[child.index()].margin_box();
                     cursor_y = margin_box.y + margin_box.height;
@@ -476,9 +471,11 @@ impl LayoutTree {
 
         let b = &mut self.boxes[table_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
-        let unclamped = resolve_block_height(&b.style, auto_height);
+        let extra_v = b.padding.vertical() + b.border.vertical();
+        let unclamped = resolve_block_height(&b.style, auto_height, 0.0, false, extra_v);
         let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
+        b.height_definite = super::is_definite_height(&b.style, false);
         // When max-height constrains the box below its content height and
         // overflow is visible, clip the overflowing content. This avoids
         // real-page bleed when overflow rules are missing/misapplied while

@@ -8,7 +8,9 @@ use nav_css::{BoxSizing, Dimension, Display, FloatSide, Overflow, Position};
 
 use crate::geometry::{Edges, Rect};
 
-use super::{BoxId, BoxKind, LayoutTree, PendingPositioned, UsedEdges, resolve_block_height};
+use super::{
+    BoxId, BoxKind, ContainingBlock, LayoutTree, PendingPositioned, UsedEdges, resolve_block_height,
+};
 
 impl LayoutTree {
     pub(super) fn is_out_of_flow(&self, box_id: BoxId) -> bool {
@@ -151,29 +153,20 @@ impl LayoutTree {
     /// Absolute boxes resolve against the padding box of the nearest positioned
     /// ancestor, falling back to the initial containing block (the viewport).
     /// Fixed boxes always use the viewport.
-    pub(super) fn containing_block_for(&self, box_id: BoxId) -> Rect {
+    pub(super) fn containing_block_for(&self, box_id: BoxId) -> ContainingBlock {
         if self.boxes[box_id.index()].style.position == Position::Fixed {
-            return Rect {
-                x: 0.0,
-                y: 0.0,
-                width: self.viewport_width,
-                height: 0.0,
-            };
+            return ContainingBlock::new(0.0, 0.0, self.viewport_width, 0.0, false);
         }
         let mut ancestor = self.parents[box_id.index()];
         while let Some(id) = ancestor {
             let b = &self.boxes[id.index()];
             if b.style.position.is_positioned() {
-                return b.padding_box();
+                let pb = b.padding_box();
+                return ContainingBlock::from_rect(pb, b.height_definite);
             }
             ancestor = self.parents[id.index()];
         }
-        Rect {
-            x: 0.0,
-            y: 0.0,
-            width: self.viewport_width,
-            height: 0.0,
-        }
+        ContainingBlock::from_viewport(self.viewport_width)
     }
 
     /// Keeps out-of-flow children in the tree and queues them for layout.
@@ -212,7 +205,7 @@ impl LayoutTree {
     pub(super) fn layout_out_of_flow_box(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: ContainingBlock,
         static_x: f32,
         static_y: f32,
     ) {

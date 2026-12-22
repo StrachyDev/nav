@@ -159,6 +159,7 @@ impl LayoutTree {
                             col_span: 1,
                             row_span: 1,
                             form_control: None,
+                            height_definite: false,
                         })
                     });
                     self.write_text_fragment(
@@ -375,22 +376,24 @@ impl LayoutTree {
                 self.layout_inline_block(box_id, inline, out);
             }
             BoxKind::Image(_) => {
-                let containing = Rect {
-                    x: inline.start_x,
-                    y: inline.y,
-                    width: inline.max_width.max(0.0),
-                    height: 0.0,
-                };
+                let containing = super::ContainingBlock::new(
+                    inline.start_x,
+                    inline.y,
+                    inline.max_width.max(0.0),
+                    inline.cb_height,
+                    inline.cb_height_definite,
+                );
                 self.layout_replaced(box_id, containing, inline.y, true);
                 let margin_box = self.boxes[box_id.index()].margin_box();
                 if inline.x > inline.start_x && margin_box.x + margin_box.width > inline.limit() {
                     inline.wrap();
-                    let containing = Rect {
-                        x: inline.start_x,
-                        y: inline.y,
-                        width: inline.max_width.max(0.0),
-                        height: 0.0,
-                    };
+                    let containing = super::ContainingBlock::new(
+                        inline.start_x,
+                        inline.y,
+                        inline.max_width.max(0.0),
+                        0.0,
+                        false,
+                    );
                     self.layout_replaced(box_id, containing, inline.y, true);
                 }
                 let margin_box = self.boxes[box_id.index()].margin_box();
@@ -428,12 +431,13 @@ impl LayoutTree {
                 if inline.x > inline.start_x || inline.line_height > 0.0 {
                     inline.wrap();
                 }
-                let containing = Rect {
-                    x: inline.start_x,
-                    y: inline.y,
-                    width: inline.max_width.max(0.0),
-                    height: 0.0,
-                };
+                let containing = super::ContainingBlock::new(
+                    inline.start_x,
+                    inline.y,
+                    inline.max_width.max(0.0),
+                    inline.cb_height,
+                    inline.cb_height_definite,
+                );
                 self.layout_block(box_id, containing, inline.y);
                 let margin_box = self.boxes[box_id.index()].margin_box();
                 inline.x = inline.start_x;
@@ -563,7 +567,10 @@ impl LayoutTree {
             b.children = children;
         }
 
-        self.layout_block_children(box_id);
+        self.layout_block_children(
+            box_id,
+            super::ContainingBlock::new(inline.start_x, inline.y, containing_width, 0.0, false),
+        );
 
         let margin_box = self.boxes[box_id.index()].margin_box();
         inline.x = margin_box.x + margin_box.width;
@@ -770,6 +777,9 @@ pub(super) struct InlineLayout {
     /// Height assumed for the current line when testing float overlap;
     /// starts at 1 and grows to the tallest line seen so far.
     band_height: f32,
+    /// Containing block height for replaced/percent resolution in this inline context.
+    pub(super) cb_height: f32,
+    pub(super) cb_height_definite: bool,
 }
 
 impl InlineLayout {
@@ -780,6 +790,8 @@ impl InlineLayout {
         max_lines: Option<usize>,
         exclusions: Vec<FloatExclusion>,
         first_line_indent: f32,
+        cb_height: f32,
+        cb_height_definite: bool,
     ) -> Self {
         let mut inline = Self {
             base_x: start_x,
@@ -794,6 +806,8 @@ impl InlineLayout {
             pending_space: false,
             exclusions,
             band_height: 1.0,
+            cb_height,
+            cb_height_definite,
         };
         inline.update_band();
         if first_line_indent != 0.0 {

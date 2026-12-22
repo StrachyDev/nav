@@ -20,6 +20,8 @@ impl LayoutTree {
         text_align: TextAlign,
         max_lines: Option<usize>,
         first_line_indent: f32,
+        cb_height: f32,
+        cb_height_definite: bool,
     ) -> (Vec<BoxId>, f32) {
         let mut inline = InlineLayout::new(
             start_x,
@@ -28,6 +30,8 @@ impl LayoutTree {
             max_lines,
             self.float_exclusions.clone(),
             first_line_indent,
+            cb_height,
+            cb_height_definite,
         );
         let mut out = Vec::new();
 

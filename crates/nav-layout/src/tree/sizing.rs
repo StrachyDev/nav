@@ -160,9 +160,25 @@ pub(super) fn collapse_margins(first: f32, second: f32) -> f32 {
 }
 
 /// Resolves the used content height once children have been laid out.
-pub(super) fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f32 {
+///
+/// Percentage heights resolve only when the containing block height is definite
+/// (CSS2.2 §10.5). `extra_v` is border+padding vertical for border-box.
+pub(super) fn resolve_block_height(
+    style: &ComputedStyle,
+    auto_height: f32,
+    containing_height: f32,
+    containing_height_definite: bool,
+    extra_v: f32,
+) -> f32 {
+    let resolve = |value: f32| -> f32 {
+        match style.box_sizing {
+            BoxSizing::ContentBox => value,
+            BoxSizing::BorderBox => (value - extra_v).max(0.0),
+        }
+    };
     let height = match style.height {
-        Dimension::Px(value) => value,
+        Dimension::Px(value) => resolve(value),
+        Dimension::Percent(pct) if containing_height_definite => resolve(containing_height * pct / 100.0),
         Dimension::Percent(_)
         | Dimension::Calc(_)
         | Dimension::Math { .. }
@@ -171,6 +187,16 @@ pub(super) fn resolve_block_height(style: &ComputedStyle, auto_height: f32) -> f
         | Dimension::MaxContent => auto_height,
     };
     height.max(0.0)
+}
+
+/// Returns whether a computed height is definite for percentage-height
+/// resolution of descendants.
+pub(super) fn is_definite_height(style: &ComputedStyle, containing_height_definite: bool) -> bool {
+    match style.height {
+        Dimension::Px(_) => true,
+        Dimension::Percent(_) => containing_height_definite,
+        _ => false,
+    }
 }
 
 /// Applies `max-height` then `min-height`, as CSS resolves the minimum last.

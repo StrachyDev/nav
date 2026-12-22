@@ -519,7 +519,7 @@ impl LayoutTree {
             };
             self.layout_replaced_with_forced_content_size(
                 box_id,
-                container,
+                super::ContainingBlock::from_rect(container, false),
                 container.y,
                 false,
                 forced_w,
@@ -574,7 +574,7 @@ impl LayoutTree {
             if matches!(kind, BoxKind::Flex) {
                 self.layout_flex_children(box_id);
             } else {
-                self.layout_block_children(box_id);
+                self.layout_block_children(box_id, super::ContainingBlock::from_rect(container, false));
             }
             if !is_row && let Some(main) = forced_content {
                 self.boxes[box_id.index()].content.height = main;

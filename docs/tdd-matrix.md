@@ -43,10 +43,10 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Auto-width block fills containing-block content width (Firefox oracle) | `nav-layout/tests/layout.rs::auto_width_block_fills_containing_block_content_width` |
 | green | % height treated as auto when containing-block height is indefinite (Firefox oracle) | `nav-layout/tests/layout.rs::percent_height_treated_as_auto_when_containing_block_height_indefinite` |
 | green | Margin % resolves against containing-block width (Firefox oracle) | `nav-layout/tests/layout.rs::percent_margin_resolves_against_containing_block_width` |
-| todo | Replaced % height resolves against definite containing-block height (needs P0 containing-block plumbing) | `nav-layout/tests/layout.rs::replaced_percent_height_resolves_against_definite_containing_block_height` (ignored) |
-| todo | % height resolves against definite containing-block height (normal block) | `nav-layout/tests/layout.rs::percent_height_resolves_against_definite_containing_block_height` (ignored) |
-| todo | Abspos % width/height/top/left resolve against positioned ancestor padding box | `nav-layout/tests/layout.rs::absolute_percent_box_resolves_against_positioned_padding_box` (ignored) |
-| todo | Abspos % bottom/right resolve against positioned ancestor padding box (Firefox oracle: x/y/w/h=328/178/50/20 relative to padding box) | `nav-layout/tests/layout.rs::absolute_percent_bottom_resolves_against_positioned_padding_box` (ignored) |
+| green | Replaced % height resolves against definite containing-block height | `nav-layout/tests/layout.rs::replaced_percent_height_resolves_against_definite_containing_block_height` |
+| green | % height resolves against definite containing-block height (normal block) | `nav-layout/tests/layout.rs::percent_height_resolves_against_definite_containing_block_height` |
+| green | Abspos % width/height/top/left resolve against positioned ancestor padding box | `nav-layout/tests/layout.rs::absolute_percent_box_resolves_against_positioned_padding_box` |
+| green | Abspos % bottom/right resolve against positioned ancestor padding box (Firefox oracle: x/y/w/h=328/178/50/20 relative to padding box) | `nav-layout/tests/layout.rs::absolute_percent_bottom_resolves_against_positioned_padding_box` |
 
 ## Layout / formatting contexts
 

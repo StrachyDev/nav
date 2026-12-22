@@ -7,8 +7,9 @@ use nav_css::{BoxSizing, Clear, Dimension, Display, FloatSide, Overflow, Positio
 use crate::geometry::{Edges, Rect};
 
 use super::{
-    BoxId, BoxKind, FloatExclusion, LayoutTree, PendingPositioned, UsedEdges, apply_height_limits,
-    clamp_width, collapse_margins, resolve_block_height, resolve_content_width, used_line_height,
+    BoxId, BoxKind, ContainingBlock, FloatExclusion, LayoutTree, PendingPositioned, UsedEdges,
+    apply_height_limits, clamp_width, collapse_margins, is_definite_height, resolve_block_height,
+    resolve_content_width, used_line_height,
 };
 
 impl LayoutTree {
@@ -16,16 +17,11 @@ impl LayoutTree {
         let Some(root) = self.root else {
             return;
         };
-        let containing = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: viewport_width,
-            height: 0.0,
-        };
+        let containing = ContainingBlock::from_viewport(viewport_width);
         self.layout_block(root, containing, 0.0);
     }
 
-    pub(super) fn layout_block(&mut self, box_id: BoxId, containing: Rect, y: f32) {
+    pub(super) fn layout_block(&mut self, box_id: BoxId, containing: ContainingBlock, y: f32) {
         let top_margin = self.boxes[box_id.index()].style.margin.top.px();
         self.layout_block_with_margin(box_id, containing, y, top_margin);
     }
@@ -35,7 +31,7 @@ impl LayoutTree {
     pub(super) fn layout_block_with_margin(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: ContainingBlock,
         y: f32,
         top_margin: f32,
     ) {
@@ -50,7 +46,7 @@ impl LayoutTree {
     pub(super) fn layout_block_box(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: ContainingBlock,
         y: f32,
         top_margin: f32,
     ) {
@@ -62,11 +58,11 @@ impl LayoutTree {
         } else if self.boxes[box_id.index()].is_grid() {
             self.layout_grid_children(box_id);
         } else {
-            self.layout_block_children(box_id);
+            self.layout_block_children(box_id, containing);
         }
     }
 
-    pub(super) fn calculate_block_width(&mut self, box_id: BoxId, containing: Rect) {
+    pub(super) fn calculate_block_width(&mut self, box_id: BoxId, containing: ContainingBlock) {
         let style = self.boxes[box_id.index()].style.clone();
         let edges = UsedEdges::from_style(&style, containing.width);
         let mut margin = edges.margin;
@@ -162,7 +158,7 @@ impl LayoutTree {
     pub(super) fn calculate_block_position(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: ContainingBlock,
         y: f32,
         top_margin: f32,
     ) {
@@ -174,7 +170,7 @@ impl LayoutTree {
         b.content.y = y + top_margin + b.border.top + b.padding.top;
     }
 
-    pub(super) fn layout_block_children(&mut self, box_id: BoxId) {
+    pub(super) fn layout_block_children(&mut self, box_id: BoxId, containing: ContainingBlock) {
         if self.boxes[box_id.index()].is_table() {
             self.layout_table_children(box_id);
             return;
@@ -194,6 +190,29 @@ impl LayoutTree {
             .resolve(content_width)
             .unwrap_or(0.0);
         let mut cursor_y = self.boxes[box_id.index()].content.y;
+        // Determine definite height for this box (used for % height children).
+        let (own_height_definite, own_content_height_for_children) = {
+            let b = &self.boxes[box_id.index()];
+            let extra_v = b.padding.vertical() + b.border.vertical();
+            match b.style.height {
+                Dimension::Px(v) => {
+                    let h = match b.style.box_sizing {
+                        BoxSizing::ContentBox => v,
+                        BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
+                    (true, h.max(0.0))
+                }
+                Dimension::Percent(pct) if containing.height_definite => {
+                    let v = containing.height * pct / 100.0;
+                    let h = match b.style.box_sizing {
+                        BoxSizing::ContentBox => v,
+                        BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
+                    (true, h.max(0.0))
+                }
+                _ => (false, 0.0),
+            }
+        };
 
         let (in_flow, out_of_flow): (Vec<BoxId>, Vec<BoxId>) = children
             .into_iter()
@@ -240,6 +259,8 @@ impl LayoutTree {
                         } else {
                             0.0
                         },
+                        own_content_height_for_children,
+                        own_height_definite,
                     );
                     laid_out.extend(fragments);
                     cursor_y = end_y;
@@ -249,13 +270,14 @@ impl LayoutTree {
                 let style = self.boxes[child.index()].style.clone();
                 if style.float != FloatSide::None {
                     let float_y = cursor_y + self.effective_top_margin(child);
-                    let containing = Rect {
+                    let child_cb = ContainingBlock {
                         x: content_x,
                         y: float_y,
                         width: content_width,
-                        height: 0.0,
+                        height: own_content_height_for_children,
+                        height_definite: own_height_definite,
                     };
-                    self.layout_block(child, containing, float_y);
+                    self.layout_block(child, child_cb, float_y);
                     let margin_box = self.boxes[child.index()].margin_box();
                     let target_x = match style.float {
                         FloatSide::Left => self
@@ -306,11 +328,12 @@ impl LayoutTree {
                 // and adds `top_margin` itself, so shift by the difference
                 // between the collapsed gap and the box's used top margin.
                 let child_y = cursor_y + pending_margin - top_margin;
-                let child_containing = Rect {
+                let child_containing = ContainingBlock {
                     x: content_x,
                     y: child_y,
                     width: content_width,
-                    height: 0.0,
+                    height: own_content_height_for_children,
+                    height_definite: own_height_definite,
                 };
                 self.layout_block_with_margin(child, child_containing, child_y, top_margin);
                 let bottom_margin = self.effective_bottom_margin(child);
@@ -348,6 +371,8 @@ impl LayoutTree {
                     text_align,
                     None,
                     0.0,
+                    own_content_height_for_children,
+                    own_height_definite,
                 );
                 laid_out.extend(fragments);
                 cursor_y = end_y;
@@ -369,6 +394,8 @@ impl LayoutTree {
                 text_align,
                 max_lines,
                 text_indent,
+                own_content_height_for_children,
+                own_height_definite,
             );
             cursor_y = end_y;
             new_children
@@ -398,9 +425,17 @@ impl LayoutTree {
             }
             .max(0.0);
         }
-        let unclamped = resolve_block_height(&b.style, auto_height);
+        let extra_v = b.padding.vertical() + b.border.vertical();
+        let unclamped = resolve_block_height(
+            &b.style,
+            auto_height,
+            containing.height,
+            containing.height_definite,
+            extra_v,
+        );
         let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
+        b.height_definite = super::is_definite_height(&b.style, containing.height_definite);
         // When max-height constrains the box below its content height and
         // overflow is visible, clip the overflowing content. This avoids
         // real-page bleed when overflow rules are missing/misapplied while
@@ -422,7 +457,7 @@ impl LayoutTree {
     fn place_bfc_away_from_floats(
         &mut self,
         box_id: BoxId,
-        containing: Rect,
+        containing: ContainingBlock,
         y: f32,
         top_margin: f32,
     ) {

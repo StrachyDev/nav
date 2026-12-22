@@ -275,10 +275,10 @@ impl LayoutTree {
         let kind = self.boxes[id.index()].kind.clone();
         match kind {
             BoxKind::Text(_) => self.layout_grid_text(id, cell),
-            BoxKind::Image(_) => self.layout_replaced(id, cell, cell.y, false),
+            BoxKind::Image(_) => self.layout_replaced(id, super::ContainingBlock::from_rect(cell, false), cell.y, false),
             _ => {
                 let top_margin = self.boxes[id.index()].style.margin.top.px();
-                self.layout_block_box(id, cell, cell.y, top_margin);
+                self.layout_block_box(id, super::ContainingBlock::from_rect(cell, false), cell.y, top_margin);
             }
         }
         self.boxes[id.index()].margin_box().height

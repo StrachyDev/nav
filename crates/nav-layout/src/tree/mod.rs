@@ -59,6 +59,9 @@ pub struct LayoutBox {
     row_span: u16,
     /// Native control kind, when this box represents a form control.
     form_control: Option<FormControl>,
+    /// Whether this box's used height is definite for percentage-height
+    /// resolution of descendants (CSS2.2 §10.5).
+    height_definite: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -548,6 +551,40 @@ pub struct LayoutTree {
     /// Positioned boxes waiting to be laid out once the normal flow is known.
     pending: Vec<PendingPositioned>,
     float_exclusions: Vec<FloatExclusion>,
+}
+
+/// Containing block for layout resolution.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ContainingBlock {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub height_definite: bool,
+}
+
+impl ContainingBlock {
+    pub fn new(x: f32, y: f32, width: f32, height: f32, height_definite: bool) -> Self {
+        Self { x, y, width, height, height_definite }
+    }
+
+    pub fn from_viewport(width: f32) -> Self {
+        Self { x: 0.0, y: 0.0, width, height: 0.0, height_definite: false }
+    }
+
+    pub fn from_rect(rect: Rect, height_definite: bool) -> Self {
+        Self { x: rect.x, y: rect.y, width: rect.width, height: rect.height, height_definite }
+    }
+
+    pub fn rect(self) -> Rect {
+        Rect { x: self.x, y: self.y, width: self.width, height: self.height }
+    }
+}
+
+impl From<ContainingBlock> for Rect {
+    fn from(value: ContainingBlock) -> Self {
+        value.rect()
+    }
 }
 
 /// A horizontally scrollable box and its current scroll range.
