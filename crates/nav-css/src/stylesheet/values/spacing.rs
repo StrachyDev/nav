@@ -51,7 +51,17 @@ pub(in crate::stylesheet) fn parse_margin_value(
     {
         return Ok(MarginValue::Auto);
     }
-    Ok(MarginValue::Px(parse_length(input)?))
+    if let Ok(value) = input.try_parse(parse_math_px) {
+        return Ok(MarginValue::Px(value));
+    }
+    match input.next()?.clone() {
+        Token::Percentage { unit_value, .. } => Ok(MarginValue::Percent(unit_value * 100.0)),
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+            Ok(MarginValue::Px(value))
+        }
+        Token::Number { value, .. } if value == 0.0 => Ok(MarginValue::Px(0.0)),
+        _ => Err(ParseError::unexpected_token()),
+    }
 }
 
 /// Parses the `padding` shorthand, allowing percentages on every side.

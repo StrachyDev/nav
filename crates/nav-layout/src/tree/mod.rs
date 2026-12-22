@@ -511,7 +511,7 @@ impl UsedEdges {
         Self {
             padding: style.padding.resolve(containing_width).into(),
             border: style.border_edges().into(),
-            margin: style.margin.px().into(),
+            margin: style.margin.resolve(containing_width).into(),
         }
     }
 

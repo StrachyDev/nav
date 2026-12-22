@@ -6371,7 +6371,6 @@ fn percent_padding_resolves_against_containing_block_width() {
 }
 
 #[test]
-#[ignore = "TODO(P0 containing-block/%): margin percent not represented/resolved (needs MarginValue %)"]
 fn percent_margin_resolves_against_containing_block_width() {
     // Firefox oracle (user-provided): margin 20/20/20/20.
     let mut document = Document::new();
