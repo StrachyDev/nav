@@ -512,35 +512,19 @@ impl LayoutTree {
         });
 
         if replaced {
-            self.layout_replaced(box_id, container, container.y, false);
-            if let Some(main) = forced_content {
-                let b = &mut self.boxes[box_id.index()];
-                let (intrinsic_w, intrinsic_h) = match &b.kind {
-                    BoxKind::Image(image) => (image.width as f32, image.height as f32),
-                    _ => (1.0, 1.0),
-                };
-                let (ratio_w, ratio_h) = style.aspect_ratio.unwrap_or((intrinsic_w, intrinsic_h));
-                if is_row {
-                    let width =
-                        clamp_width(&style, main, container.width, edges.horizontal_extra());
-                    let height = if style.height == Dimension::Auto {
-                        ratio_h * width / ratio_w
-                    } else {
-                        b.content.height
-                    };
-                    b.content.width = width;
-                    b.content.height = height.max(0.0);
-                } else {
-                    let height = main.max(0.0);
-                    let width = if style.width == Dimension::Auto {
-                        ratio_w * height / ratio_h
-                    } else {
-                        b.content.width
-                    };
-                    b.content.width = width.max(0.0);
-                    b.content.height = height;
-                }
-            }
+            let (forced_w, forced_h) = if is_row {
+                (forced_content, None)
+            } else {
+                (None, forced_content)
+            };
+            self.layout_replaced_with_forced_content_size(
+                box_id,
+                container,
+                container.y,
+                false,
+                forced_w,
+                forced_h,
+            );
         } else if text {
             let preferred = self.preferred_content_width(box_id);
             let available = (container.width - edges.horizontal()).max(0.0);

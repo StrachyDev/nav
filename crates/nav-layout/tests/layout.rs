@@ -858,13 +858,6 @@ fn aligns_super_sub_and_length_vertically() {
     let layout = LayoutTree::build(&document, &styles, 800.0);
     let y = |node| find_box_for_node(&layout, node).expect("box").content().y;
 
-    eprintln!(
-        "base={} up={} down={} raised={}",
-        y(base),
-        y(up),
-        y(down),
-        y(raised)
-    );
     assert!((y(base) - 0.0).abs() < 0.1);
     assert!((y(up) - (y(base) - 8.0)).abs() < 0.1);
     assert!((y(down) - (y(base) + 5.0)).abs() < 0.1);
@@ -6456,8 +6449,6 @@ fn absolute_percent_box_resolves_against_positioned_padding_box() {
     let cb_box = find_box_for_node(&layout, cb).expect("cb");
     let abs_box = find_box_for_node(&layout, abs).expect("abs");
     let cb_border = cb_box.border_box();
-    eprintln!("cb content={:?} padding={:?} border={:?} border_box={:?} padding_box={:?}", cb_box.content(), cb_box.padding(), cb_box.border(), cb_border, cb_box.padding_box());
-    eprintln!("abs content={:?}", abs_box.content());
     // Padding box origin relative to border box = border (5,5).
     let padding_origin_x = cb_border.x + 5.0;
     let padding_origin_y = cb_border.y + 5.0;
@@ -6666,15 +6657,17 @@ fn wikipedia_1126_float_heading_reduced_case() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let container = element(&mut document, body, "div", &[("style", "width:944px;margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:944px;margin:0")],
+    );
     let infobox = element(
         &mut document,
         container,
         "div",
-        &[(
-            "style",
-            "float:right;width:294px;height:889px;margin:0",
-        )],
+        &[("style", "float:right;width:294px;height:889px;margin:0")],
     );
     let mwew = element(
         &mut document,
@@ -6686,7 +6679,10 @@ fn wikipedia_1126_float_heading_reduced_case() {
         &mut document,
         container,
         "h2",
-        &[("style", "margin:6px 0 0 0;height:33px;font-size:16px;line-height:20px")],
+        &[(
+            "style",
+            "margin:6px 0 0 0;height:33px;font-size:16px;line-height:20px",
+        )],
     );
     text(&mut document, heading, "Histoire");
 
@@ -6704,9 +6700,14 @@ fn wikipedia_1126_float_heading_reduced_case() {
     assert_eq!(mwew_box.content().width, 944.0);
     assert_eq!(mwew_box.content().height, 52.0);
     // Margin collapse: max(16, 6) = 16.
-    assert_eq!(heading_box.border_box().y, mwew_box.border_box().y + 52.0 + 16.0);
+    assert_eq!(
+        heading_box.border_box().y,
+        mwew_box.border_box().y + 52.0 + 16.0
+    );
     // Heading should overlap the float area (not be pushed below float bottom).
-    assert!(heading_box.border_box().y < infobox_box.border_box().y + infobox_box.border_box().height);
+    assert!(
+        heading_box.border_box().y < infobox_box.border_box().y + infobox_box.border_box().height
+    );
 }
 #[test]
 fn br_forces_line_break() {

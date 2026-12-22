@@ -649,6 +649,7 @@ mod grid_layout;
 mod inline_flow;
 mod inline_layout;
 mod positioned;
+mod replaced;
 use inline_layout::{InlineLayout, TextFragment};
 mod table_layout;
 pub(super) use grid::*;
