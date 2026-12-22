@@ -160,6 +160,7 @@ fn format_margins(margins: Margins) -> String {
     let side = |value: MarginValue| match value {
         MarginValue::Auto => "auto".to_string(),
         MarginValue::Px(value) => format!("{value}px"),
+        MarginValue::Percent(value) => format!("{value}%"),
     };
     let top = side(margins.top);
     let right = side(margins.right);
