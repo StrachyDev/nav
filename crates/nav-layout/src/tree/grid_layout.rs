@@ -135,6 +135,32 @@ impl LayoutTree {
             .max(template_rows)
             .max(1);
 
+        // Preliminary row heights for definite tracks (% height resolution).
+        let mut preliminary_row_heights = vec![0.0f32; row_count];
+        let mut prelim_fr_weights = vec![0.0f32; row_count];
+        let mut prelim_total_fr = 0.0f32;
+        let mut prelim_fixed = 0.0f32;
+        for (index, track) in row_tracks.iter().enumerate().take(row_count) {
+            let (base, weight) = row_base_and_fr(track, row_available);
+            preliminary_row_heights[index] = base;
+            if weight > 0.0 {
+                prelim_fr_weights[index] = weight;
+                prelim_total_fr += weight;
+            } else {
+                prelim_fixed += base;
+            }
+        }
+        if prelim_total_fr > 0.0 {
+            if let Some(avail) = definite_height {
+                let free = (avail - prelim_fixed).max(0.0);
+                for i in 0..row_count {
+                    if prelim_fr_weights[i] > 0.0 {
+                        preliminary_row_heights[i] = free * prelim_fr_weights[i] / prelim_total_fr;
+                    }
+                }
+            }
+        }
+
         let mut items = Vec::with_capacity(ordered.len());
         for (index, &(row, column)) in positions.iter().enumerate() {
             let id = ordered[index];
@@ -152,7 +178,8 @@ impl LayoutTree {
                 + column_gap * column_span.saturating_sub(1) as f32;
             let row_definite_height = if row_span == 1 {
                 match row_tracks.get(row) {
-                    Some(TrackSize::Px(v)) => Some(*v),
+                    Some(TrackSize::Px(_)) => Some(preliminary_row_heights[row]),
+                    Some(TrackSize::Fr(_)) if definite_height.is_some() => Some(preliminary_row_heights[row]),
                     _ => None,
                 }
             } else {
