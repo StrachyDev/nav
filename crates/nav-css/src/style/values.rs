@@ -844,25 +844,40 @@ impl Padding {
     }
 }
 
-/// One margin side: an absolute pixel length or an automatic margin.
+/// One margin side: an absolute pixel length, a percentage, or auto.
 ///
 /// Automatic margins are resolved by layout against the containing block. On
 /// the inline axis they absorb the free space left by a definite width; on the
-/// block axis they resolve to zero in normal flow.
+/// block axis they resolve to zero in normal flow. Percentage margins resolve
+/// against the containing block width on every axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MarginValue {
     Auto,
     Px(f32),
+    Percent(f32),
 }
 
 impl MarginValue {
     const ZERO: Self = Self::Px(0.0);
 
     /// Returns the pixel value, treating `auto` as zero.
+    ///
+    /// This does not resolve percentages; use `resolve` when the containing
+    /// block width is known.
     pub fn px(self) -> f32 {
         match self {
             Self::Auto => 0.0,
             Self::Px(value) => value,
+            Self::Percent(_) => 0.0,
+        }
+    }
+
+    /// Resolves the margin against the containing block width.
+    pub fn resolve(self, containing_width: f32) -> f32 {
+        match self {
+            Self::Auto => 0.0,
+            Self::Px(value) => value,
+            Self::Percent(percent) => containing_width * percent / 100.0,
         }
     }
 
@@ -902,6 +917,16 @@ impl Margins {
             right: self.right.px(),
             bottom: self.bottom.px(),
             left: self.left.px(),
+        }
+    }
+
+    /// Resolves margins against the containing block width.
+    pub fn resolve(self, containing_width: f32) -> Edges {
+        Edges {
+            top: self.top.resolve(containing_width),
+            right: self.right.resolve(containing_width),
+            bottom: self.bottom.resolve(containing_width),
+            left: self.left.resolve(containing_width),
         }
     }
 }

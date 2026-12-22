@@ -5294,12 +5294,7 @@ fn replaced_image_uses_html_dimension_attributes_and_respects_containing_width()
             pixels: Arc::from(vec![0u8; 330 * 255 * 4].into_boxed_slice()),
         }),
     );
-    let layout = LayoutTree::build_with_images(
-        &document,
-        &styles,
-        800.0,
-        &images,
-    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 800.0, &images);
 
     let img_box = find_box_for_node(&layout, img).expect("img box");
     assert_eq!(img_box.content().width, 280.0);
@@ -5317,7 +5312,10 @@ fn replaced_image_max_width_percent_constrains_preferred_width() {
         &mut document,
         container,
         "img",
-        &[("src", "x.png"), ("style", "display:block;max-width:100%;height:auto")],
+        &[
+            ("src", "x.png"),
+            ("style", "display:block;max-width:100%;height:auto"),
+        ],
     );
 
     let styles = StyleTree::compute(&document, &[]);
@@ -5330,12 +5328,7 @@ fn replaced_image_max_width_percent_constrains_preferred_width() {
             pixels: Arc::from(vec![0u8; 500 * 250 * 4].into_boxed_slice()),
         }),
     );
-    let layout = LayoutTree::build_with_images(
-        &document,
-        &styles,
-        200.0,
-        &images,
-    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 200.0, &images);
 
     let img_box = find_box_for_node(&layout, img).expect("img box");
     // Body has 8px UA margin, so available content width is 184px.
@@ -5446,13 +5439,25 @@ fn float_reduces_line_box_width_for_inline_content() {
         &[("style", "float:left;width:100px;height:100px")],
     );
     let p = element(&mut document, body, "p", &[("style", "margin:0")]);
-    text(&mut document, p, "Hello world this should wrap next to float");
+    text(
+        &mut document,
+        p,
+        "Hello world this should wrap next to float",
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
-    let text_box = layout.boxes().iter().find(|b| b.is_text()).expect("text box");
-    assert!(text_box.content().x >= 100.0, "text x was {}", text_box.content().x);
+    let text_box = layout
+        .boxes()
+        .iter()
+        .find(|b| b.is_text())
+        .expect("text box");
+    assert!(
+        text_box.content().x >= 100.0,
+        "text x was {}",
+        text_box.content().x
+    );
 }
 
 #[test]
@@ -5478,7 +5483,11 @@ fn clear_left_moves_box_below_float() {
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
     let cleared_box = find_box_for_node(&layout, cleared).expect("cleared box");
-    assert!(cleared_box.content().y >= 100.0, "y was {}", cleared_box.content().y);
+    assert!(
+        cleared_box.content().y >= 100.0,
+        "y was {}",
+        cleared_box.content().y
+    );
 }
 
 #[test]
@@ -5487,12 +5496,7 @@ fn overflow_hidden_establishes_bfc_containing_floats() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let bfc = element(
-        &mut document,
-        body,
-        "div",
-        &[("style", "overflow:hidden")],
-    );
+    let bfc = element(&mut document, body, "div", &[("style", "overflow:hidden")]);
     element(
         &mut document,
         bfc,
@@ -5541,12 +5545,7 @@ fn first_child_margin_collapses_with_parent_top() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let parent = element(
-        &mut document,
-        body,
-        "div",
-        &[("style", "margin:0")],
-    );
+    let parent = element(&mut document, body, "div", &[("style", "margin:0")]);
     let child = element(
         &mut document,
         parent,
@@ -5598,12 +5597,7 @@ fn overflow_auto_establishes_bfc_containing_floats() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let bfc = element(
-        &mut document,
-        body,
-        "div",
-        &[("style", "overflow:auto")],
-    );
+    let bfc = element(&mut document, body, "div", &[("style", "overflow:auto")]);
     element(
         &mut document,
         bfc,
@@ -5704,24 +5698,14 @@ fn bfc_height_includes_tallest_of_float_and_in_flow_content() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let bfc = element(
-        &mut document,
-        body,
-        "div",
-        &[("style", "overflow:hidden")],
-    );
+    let bfc = element(&mut document, body, "div", &[("style", "overflow:hidden")]);
     element(
         &mut document,
         bfc,
         "div",
         &[("style", "float:left;width:50px;height:100px")],
     );
-    element(
-        &mut document,
-        bfc,
-        "div",
-        &[("style", "height:20px")],
-    );
+    element(&mut document, bfc, "div", &[("style", "height:20px")]);
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
@@ -5743,7 +5727,12 @@ fn last_child_margin_collapses_with_parent_bottom() {
         "div",
         &[("style", "height:10px;margin-bottom:30px")],
     );
-    let next = element(&mut document, body, "div", &[("style", "height:10px;margin:0")]);
+    let next = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin:0")],
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
@@ -5763,8 +5752,18 @@ fn negative_margins_collapse_by_sum() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let first = element(&mut document, body, "div", &[("style", "height:10px;margin-bottom:30px")]);
-    let second = element(&mut document, body, "div", &[("style", "height:10px;margin-top:-10px")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-bottom:30px")],
+    );
+    let second = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-top:-10px")],
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
@@ -5780,8 +5779,18 @@ fn margins_collapse_through_empty_block() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let first = element(&mut document, body, "div", &[("style", "height:10px;margin-bottom:20px")]);
-    let _empty = element(&mut document, body, "div", &[("style", "margin-top:10px;margin-bottom:15px")]);
+    let first = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "height:10px;margin-bottom:20px")],
+    );
+    let _empty = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin-top:10px;margin-bottom:15px")],
+    );
     let second = element(&mut document, body, "div", &[("style", "height:10px")]);
 
     let styles = StyleTree::compute(&document, &[]);
@@ -5790,7 +5799,6 @@ fn margins_collapse_through_empty_block() {
     let second_box = find_box_for_node(&layout, second).expect("second");
     assert_eq!(second_box.content().y, 30.0);
 }
-
 
 #[test]
 fn in_flow_block_starts_beside_float_while_lines_wrap() {
@@ -5804,7 +5812,12 @@ fn in_flow_block_starts_beside_float_while_lines_wrap() {
         "div",
         &[("style", "float:left;width:100px;height:100px")],
     );
-    let block = element(&mut document, body, "div", &[("style", "margin:0;height:20px")]);
+    let block = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;height:20px")],
+    );
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
@@ -5819,21 +5832,40 @@ fn inline_text_wraps_below_float_when_float_ends() {
     let mut document = Document::new();
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
-    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
     element(
         &mut document,
         body,
         "div",
         &[("style", "float:left;width:100px;height:10px")],
     );
-    let p = element(&mut document, body, "div", &[("style", "margin:0;width:200px")]);
-    text(&mut document, p, "word word word word word word word word word word word word");
+    let p = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:200px")],
+    );
+    text(
+        &mut document,
+        p,
+        "word word word word word word word word word word word word",
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
-    let mut xs: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().x).collect();
-    xs.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    let mut xs: Vec<f32> = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.is_text())
+        .map(|b| b.content().x)
+        .collect();
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     // At least one line beside float (x >= 100) and one below float (x == 0).
     assert!(xs.iter().any(|x| *x >= 100.0), "xs={xs:?}");
     assert!(xs.iter().any(|x| *x == 0.0), "xs={xs:?}");
@@ -5850,7 +5882,10 @@ fn percent_max_width_on_replaced_element_resolves_against_containing_block() {
         &mut document,
         float_box,
         "img",
-        &[("src", "x.png"), ("style", "display:block;max-width:50%;height:auto")],
+        &[
+            ("src", "x.png"),
+            ("style", "display:block;max-width:50%;height:auto"),
+        ],
     );
 
     let styles = StyleTree::compute(&document, &[]);
@@ -5873,13 +5908,817 @@ fn percent_max_width_on_replaced_element_resolves_against_containing_block() {
     assert_eq!(float_layout.content().width, 400.0);
 }
 
+#[test]
+fn replaced_flex_item_respects_max_height_when_main_size_is_forced() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:300px")],
+    );
+    let img = element(
+        &mut document,
+        flex,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "display:block;flex:0 0 200px;max-height:50px;height:auto",
+            ),
+        ],
+    );
 
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let flex_box = find_box_for_node(&layout, flex).expect("flex");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    // Firefox oracle: flex container 300x50, replaced flex item 200x50.
+    // Width is definite from flex main size; max-height clamps height without
+    // shrinking the definite width.
+    assert_eq!(img_box.content().width, 200.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(flex_box.content().width, 300.0);
+    assert_eq!(flex_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_grid_item_auto_width_respects_max_height() {
+    // Firefox oracle (user-provided): grid 300x50, img 100x50.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:200px",
+        )],
+    );
+    let img = element(
+        &mut document,
+        grid,
+        "img",
+        &[
+            ("src", "x.png"),
+            ("style", "display:block;max-height:50px;height:auto"),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let grid_box = find_box_for_node(&layout, grid).expect("grid");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(grid_box.content().width, 300.0);
+    assert_eq!(grid_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_grid_item_percent_width_keeps_definite_width_when_max_height_clamps() {
+    // Firefox oracle (user-provided): grid 300x50, img 200x50.
+    // width:100% resolves against the 200px grid track/containing block,
+    // making width definite; max-height clamps height only.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:200px",
+        )],
+    );
+    let img = element(
+        &mut document,
+        grid,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "display:block;width:100%;max-height:50px;height:auto",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let grid_box = find_box_for_node(&layout, grid).expect("grid");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 200.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(grid_box.content().width, 300.0);
+    assert_eq!(grid_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_grid_min_content_column_uses_intrinsic_image_size() {
+    // Firefox oracle (user-provided): grid 300x50, img 100x50.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:300px;grid-template-columns:min-content",
+        )],
+    );
+    let img = element(
+        &mut document,
+        grid,
+        "img",
+        &[("src", "x.png"), ("style", "display:block;height:auto")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let grid_box = find_box_for_node(&layout, grid).expect("grid");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(grid_box.content().width, 300.0);
+    assert_eq!(grid_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_absolute_auto_width_respects_max_height() {
+    // Firefox oracle (user-provided): cb 300x120, img 100x50.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;width:300px;height:120px")],
+    );
+    let img = element(
+        &mut document,
+        cb,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "position:absolute;left:0;top:0;max-height:50px;height:auto",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let cb_box = find_box_for_node(&layout, cb).expect("cb");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(cb_box.content().width, 300.0);
+    assert_eq!(cb_box.content().height, 120.0);
+}
+
+#[test]
+fn replaced_absolute_width_definite_keeps_width_when_max_height_clamps() {
+    // Firefox oracle (user-provided): cb 300x120, img 200x50.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;width:300px;height:120px")],
+    );
+    let img = element(
+        &mut document,
+        cb,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "position:absolute;left:0;top:0;width:200px;max-height:50px;height:auto",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let cb_box = find_box_for_node(&layout, cb).expect("cb");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 200.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(cb_box.content().width, 300.0);
+    assert_eq!(cb_box.content().height, 120.0);
+}
+
+#[test]
+fn replaced_min_width_overrides_max_width() {
+    // Firefox oracle (user-provided): img 150x75, container 300x75.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "display:block;width:200px;min-width:150px;max-width:100px;height:auto",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 150.0);
+    assert_eq!(img_box.content().height, 75.0);
+    assert_eq!(container_box.content().width, 300.0);
+    assert_eq!(container_box.content().height, 75.0);
+}
+
+#[test]
+#[ignore = "TODO(P0 containing-block): % height needs definite containing-block height plumbing"]
+fn replaced_percent_height_resolves_against_definite_containing_block_height() {
+    // Firefox oracle (user-provided): img 200x100, container 300x200.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:300px;height:200px")],
+    );
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[
+            ("src", "x.png"),
+            ("style", "display:block;height:50%;width:auto"),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 200.0);
+    assert_eq!(img_box.content().height, 100.0);
+    assert_eq!(container_box.content().width, 300.0);
+    assert_eq!(container_box.content().height, 200.0);
+}
+
+#[test]
+fn replaced_percent_height_is_auto_when_containing_block_height_is_indefinite() {
+    // Firefox oracle (user-provided): img 100x50, container 300x50.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[
+            ("src", "x.png"),
+            ("style", "display:block;height:50%;width:auto"),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+    assert_eq!(container_box.content().width, 300.0);
+    assert_eq!(container_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_max_width_and_max_height_both_constrain_by_ratio() {
+    // Firefox oracle (user-provided): img 60x30, container 300x30.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let img = element(
+        &mut document,
+        container,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "display:block;max-width:50%;max-height:30px;width:auto;height:auto",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert!((img_box.content().width - 60.0).abs() < 0.01);
+    assert!((img_box.content().height - 30.0).abs() < 0.01);
+    assert_eq!(container_box.content().width, 300.0);
+    assert_eq!(container_box.content().height, 30.0);
+}
+
+#[test]
+fn percent_padding_resolves_against_containing_block_width() {
+    // Firefox oracle (user-provided): padding 20/20/20/20, border-box 200x60.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:200px")]);
+    let k = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "padding:10%;font-size:16px;line-height:20px")],
+    );
+    text(&mut document, k, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let k_box = find_box_for_node(&layout, k).expect("k");
+    assert_eq!(k_box.padding(), Edges::all(20.0));
+    assert_eq!(k_box.border_box().width, 200.0);
+    assert_eq!(k_box.border_box().height, 60.0);
+}
+
+#[test]
+#[ignore = "TODO(P0 containing-block/%): margin percent not represented/resolved (needs MarginValue %)"]
+fn percent_margin_resolves_against_containing_block_width() {
+    // Firefox oracle (user-provided): margin 20/20/20/20.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:200px")]);
+    let m = element(&mut document, container, "div", &[("style", "margin:10%")]);
+    text(&mut document, m, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let m_box = find_box_for_node(&layout, m).expect("m");
+    assert_eq!(m_box.margin(), Edges::all(20.0));
+}
+
+#[test]
+fn auto_width_block_fills_containing_block_content_width() {
+    // Firefox oracle (user-provided): #n content width 300, parent border-box 340.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:300px;padding:20px")],
+    );
+    let n = element(&mut document, container, "div", &[]);
+    text(&mut document, n, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let n_box = find_box_for_node(&layout, n).expect("n");
+    assert_eq!(n_box.content().width, 300.0);
+    assert_eq!(container_box.border_box().width, 340.0);
+}
+
+#[test]
+#[ignore = "TODO(P0 containing-block): abspos % width/height/top/left must resolve against positioned ancestor padding box"]
+fn absolute_percent_box_resolves_against_positioned_padding_box() {
+    // Firefox oracle (user-provided): abs box x/y/w/h = 42/22/210/55 relative to parent.
+    // Parent: width 400, height 200, padding 10, border 5, content-box.
+    // Padding box size = 420x220. Percentages resolve against padding box.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:relative;width:400px;height:200px;padding:10px;border:5px solid black;box-sizing:content-box",
+        )],
+    );
+    let abs = element(
+        &mut document,
+        cb,
+        "div",
+        &[(
+            "style",
+            "position:absolute;left:10%;top:10%;width:50%;height:25%",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let cb_box = find_box_for_node(&layout, cb).expect("cb");
+    let abs_box = find_box_for_node(&layout, abs).expect("abs");
+    let cb_border = cb_box.border_box();
+    eprintln!("cb content={:?} padding={:?} border={:?} border_box={:?} padding_box={:?}", cb_box.content(), cb_box.padding(), cb_box.border(), cb_border, cb_box.padding_box());
+    eprintln!("abs content={:?}", abs_box.content());
+    // Padding box origin relative to border box = border (5,5).
+    let padding_origin_x = cb_border.x + 5.0;
+    let padding_origin_y = cb_border.y + 5.0;
+    assert_eq!(abs_box.content().x - padding_origin_x, 42.0);
+    assert_eq!(abs_box.content().y - padding_origin_y, 22.0);
+    assert_eq!(abs_box.content().width, 210.0);
+    assert_eq!(abs_box.content().height, 55.0);
+}
+
+#[test]
+fn replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_horizontal() {
+    // Firefox oracle (user-provided): img 100x50, cb 300x120.
+    // left/right are definite but width is auto; replaced element keeps
+    // intrinsic size (no stretch-to-fit for abspos replaced with auto width).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;width:300px;height:120px")],
+    );
+    let img = element(
+        &mut document,
+        cb,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "position:absolute;left:20px;right:20px;height:auto;width:auto;top:0",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+}
+
+#[test]
+fn replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_vertical() {
+    // Firefox oracle (user-provided): img 100x50, cb 300x120.
+    // top/bottom are definite but height/width auto; replaced element keeps
+    // intrinsic size.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "position:relative;width:300px;height:120px")],
+    );
+    let img = element(
+        &mut document,
+        cb,
+        "img",
+        &[
+            ("src", "x.png"),
+            (
+                "style",
+                "position:absolute;top:10px;bottom:10px;width:auto;height:auto;left:0",
+            ),
+        ],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let mut images = HashMap::new();
+    images.insert(
+        img,
+        Arc::new(ImageData {
+            width: 100,
+            height: 50,
+            pixels: Arc::from(vec![0u8; 100 * 50 * 4].into_boxed_slice()),
+        }),
+    );
+    let layout = LayoutTree::build_with_images(&document, &styles, 400.0, &images);
+
+    let img_box = find_box_for_node(&layout, img).expect("img");
+    assert_eq!(img_box.content().width, 100.0);
+    assert_eq!(img_box.content().height, 50.0);
+}
+
+#[test]
+#[ignore = "TODO(P0 containing-block): % height on normal block needs definite containing-block height plumbing"]
+fn percent_height_resolves_against_definite_containing_block_height() {
+    // Firefox oracle (user-provided): #q height 100, container 300x200.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:300px;height:200px")],
+    );
+    let q = element(&mut document, container, "div", &[("style", "height:50%")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let q_box = find_box_for_node(&layout, q).expect("q");
+    assert_eq!(q_box.content().height, 100.0);
+    assert_eq!(container_box.content().height, 200.0);
+}
+
+#[test]
+fn percent_height_treated_as_auto_when_containing_block_height_indefinite() {
+    // Firefox oracle (user-provided): #r height 22.5, container 300x22.5.
+    // We use explicit line-height for deterministic test; key property is that
+    // % height does NOT resolve (acts as auto) and container shrink-wraps content.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
+    let container = element(&mut document, body, "div", &[("style", "width:300px")]);
+    let r = element(&mut document, container, "div", &[("style", "height:50%")]);
+    text(&mut document, r, "x");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let r_box = find_box_for_node(&layout, r).expect("r");
+    assert_eq!(r_box.content().height, 20.0);
+    assert_eq!(container_box.content().height, 20.0);
+}
+
+#[test]
+#[ignore = "TODO(P0 containing-block): abspos % bottom/right resolve against padding-box height/width"]
+fn absolute_percent_bottom_resolves_against_positioned_padding_box() {
+    // Firefox oracle (user-provided): x/y/w/h = 328/178/50/20 relative to parent.
+    // Reference: positioned ancestor padding box (420x220 content+padding).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let cb = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "position:relative;width:400px;height:200px;padding:10px;border:5px solid black;box-sizing:content-box",
+        )],
+    );
+    let abs = element(
+        &mut document,
+        cb,
+        "div",
+        &[(
+            "style",
+            "position:absolute;right:10%;bottom:10%;width:50px;height:20px",
+        )],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let cb_box = find_box_for_node(&layout, cb).expect("cb");
+    let abs_box = find_box_for_node(&layout, abs).expect("abs");
+    let cb_border = cb_box.border_box();
+    let padding_origin_x = cb_border.x + 5.0;
+    let padding_origin_y = cb_border.y + 5.0;
+    assert_eq!(abs_box.content().x - padding_origin_x, 328.0);
+    assert_eq!(abs_box.content().y - padding_origin_y, 178.0);
+    assert_eq!(abs_box.content().width, 50.0);
+    assert_eq!(abs_box.content().height, 20.0);
+}
+
+#[test]
+fn wikipedia_1126_float_heading_reduced_case() {
+    // Reduced from Firefox measurements (viewport 1126.2, frwiki Rust page).
+    // Container #mwgg: 944w. Previous #mwew: 944x52, mb16, y=138.4167.
+    // Heading: x/y/w/h = 264/206.4167/635.6/49.85, mt6.
+    // Float/infobox: x/y/w/h = 914/-419.583/294/889.283 (right float, starts much earlier).
+    //
+    // Key geometry: heading top = prev.bottom + collapsed(mb16, mt6) = 52 + 16 = 68
+    // in local coords; heading overlaps float (float still extends below heading).
+    // This reduced case models the local structure; if this passes but real page
+    // fails, the missing piece is likely heading/float CSS (clear/BFC/overflow/etc.).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let container = element(&mut document, body, "div", &[("style", "width:944px;margin:0")]);
+    let infobox = element(
+        &mut document,
+        container,
+        "div",
+        &[(
+            "style",
+            "float:right;width:294px;height:889px;margin:0",
+        )],
+    );
+    let mwew = element(
+        &mut document,
+        container,
+        "div",
+        &[("style", "height:52px;margin-bottom:16px;margin-top:0")],
+    );
+    let heading = element(
+        &mut document,
+        container,
+        "h2",
+        &[("style", "margin:6px 0 0 0;height:33px;font-size:16px;line-height:20px")],
+    );
+    text(&mut document, heading, "Histoire");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 1126.0);
+
+    let container_box = find_box_for_node(&layout, container).expect("container");
+    let infobox_box = find_box_for_node(&layout, infobox).expect("infobox");
+    let mwew_box = find_box_for_node(&layout, mwew).expect("mwew");
+    let heading_box = find_box_for_node(&layout, heading).expect("heading");
+
+    assert_eq!(container_box.content().width, 944.0);
+    assert_eq!(infobox_box.content().width, 294.0);
+    assert_eq!(infobox_box.content().height, 889.0);
+    assert_eq!(mwew_box.content().width, 944.0);
+    assert_eq!(mwew_box.content().height, 52.0);
+    // Margin collapse: max(16, 6) = 16.
+    assert_eq!(heading_box.border_box().y, mwew_box.border_box().y + 52.0 + 16.0);
+    // Heading should overlap the float area (not be pushed below float bottom).
+    assert!(heading_box.border_box().y < infobox_box.border_box().y + infobox_box.border_box().height);
+}
 #[test]
 fn br_forces_line_break() {
     let mut document = Document::new();
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
-    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
     let p = element(&mut document, body, "div", &[("style", "margin:0")]);
     text(&mut document, p, "hello");
     element(&mut document, p, "br", &[]);
@@ -5888,8 +6727,13 @@ fn br_forces_line_break() {
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
-    let mut ys: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().y).collect();
-    ys.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    let mut ys: Vec<f32> = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.is_text())
+        .map(|b| b.content().y)
+        .collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
     ys.dedup();
     assert!(ys.len() >= 2, "ys={ys:?}");
     assert!(ys[1] > ys[0], "ys={ys:?}");
@@ -5900,15 +6744,30 @@ fn white_space_nowrap_keeps_text_on_one_line() {
     let mut document = Document::new();
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
-    let body = element(&mut document, html, "body", &[("style", "margin:0;font-size:16px;line-height:20px")]);
-    let p = element(&mut document, body, "div", &[("style", "margin:0;width:50px;white-space:nowrap")]);
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
+    let p = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "margin:0;width:50px;white-space:nowrap")],
+    );
     text(&mut document, p, "hello world this should not wrap");
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
 
-    let mut ys: Vec<f32> = layout.boxes().iter().filter(|b| b.is_text()).map(|b| b.content().y).collect();
-    ys.sort_by(|a,b| a.partial_cmp(b).unwrap());
+    let mut ys: Vec<f32> = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.is_text())
+        .map(|b| b.content().y)
+        .collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
     ys.dedup();
     assert_eq!(ys.len(), 1, "ys={ys:?}");
 }
@@ -5919,8 +6778,18 @@ fn bfc_block_avoids_left_float() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    element(&mut document, body, "div", &[("style", "float:left;width:100px;height:100px")]);
-    let bfc = element(&mut document, body, "div", &[("style", "overflow:hidden;height:20px")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:100px")],
+    );
+    let bfc = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "overflow:hidden;height:20px")],
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
@@ -5950,7 +6819,12 @@ fn bfc_heading_block_avoids_right_float_like_wikipedia() {
         "div",
         &[("style", "overflow:hidden;border-bottom:1px solid black")],
     );
-    let h2 = element(&mut document, heading, "h2", &[("style", "display:inline;margin:0;border:0;padding:0")]);
+    let h2 = element(
+        &mut document,
+        heading,
+        "h2",
+        &[("style", "display:inline;margin:0;border:0;padding:0")],
+    );
     text(&mut document, h2, "Histoire");
 
     let styles = StyleTree::compute(&document, &[]);
@@ -5958,8 +6832,11 @@ fn bfc_heading_block_avoids_right_float_like_wikipedia() {
 
     let heading_box = find_box_for_node(&layout, heading).expect("heading");
     // Border box must end before float starts (960 - 294 = 666).
-    assert!(heading_box.border_box().x + heading_box.border_box().width <= 666.0 + 0.1,
-        "border_right={} float_left=666.0", heading_box.border_box().x + heading_box.border_box().width);
+    assert!(
+        heading_box.border_box().x + heading_box.border_box().width <= 666.0 + 0.1,
+        "border_right={} float_left=666.0",
+        heading_box.border_box().x + heading_box.border_box().width
+    );
     assert_eq!(heading_box.content().x, 0.0);
 }
 
@@ -5969,11 +6846,29 @@ fn table_cell_percent_width_is_respected() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    let table = element(&mut document, body, "table", &[("style", "width:400px;border-collapse:separate;border-spacing:0")]);
+    let table = element(
+        &mut document,
+        body,
+        "table",
+        &[(
+            "style",
+            "width:400px;border-collapse:separate;border-spacing:0",
+        )],
+    );
     let row = element(&mut document, table, "tr", &[]);
-    let cell1 = element(&mut document, row, "td", &[("style", "width:25%;padding:0;border:0")]);
+    let cell1 = element(
+        &mut document,
+        row,
+        "td",
+        &[("style", "width:25%;padding:0;border:0")],
+    );
     text(&mut document, cell1, "a");
-    let cell2 = element(&mut document, row, "td", &[("style", "width:75%;padding:0;border:0")]);
+    let cell2 = element(
+        &mut document,
+        row,
+        "td",
+        &[("style", "width:75%;padding:0;border:0")],
+    );
     text(&mut document, cell2, "b");
 
     let styles = StyleTree::compute(&document, &[]);
@@ -5991,8 +6886,18 @@ fn flow_root_block_avoids_float() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[("style", "margin:0")]);
-    element(&mut document, body, "div", &[("style", "float:left;width:100px;height:100px")]);
-    let bfc = element(&mut document, body, "div", &[("style", "display:flow-root;height:20px")]);
+    element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "float:left;width:100px;height:100px")],
+    );
+    let bfc = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flow-root;height:20px")],
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let layout = LayoutTree::build(&document, &styles, 400.0);
@@ -6007,7 +6912,7 @@ fn flow_root_prevents_margin_collapse_with_children() {
     let mut document = Document::new();
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
-    let body = element(&mut document, html, "body", &[( "style", "margin:0")]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
     let parent = element(
         &mut document,
         body,

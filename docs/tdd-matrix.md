@@ -28,7 +28,25 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Height attribute only preserves aspect ratio | `nav-layout/tests/layout.rs::replaced_image_height_attribute_preserves_aspect_ratio_when_width_auto` |
 | green | Percent width attribute resolves against containing block | `nav-layout/tests/layout.rs::replaced_image_percent_width_attribute_resolves_against_containing_block` |
 | green | Percent max-width on replaced element resolves against containing block (float context) | `nav-layout/tests/layout.rs::percent_max_width_on_replaced_element_resolves_against_containing_block` |
-| todo | Replaced sizing consistent in flex/grid measurement |  |
+| green | Replaced flex item: definite flex main size + max-height clamps height without shrinking definite width (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_flex_item_respects_max_height_when_main_size_is_forced` |
+| green | Replaced grid item: auto width + max-height (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_item_auto_width_respects_max_height` |
+| green | Replaced grid item: definite % width keeps width when max-height clamps (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_item_percent_width_keeps_definite_width_when_max_height_clamps` |
+| green | Replaced grid min-content track uses intrinsic image size (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_min_content_column_uses_intrinsic_image_size` |
+| green | Replaced absolute auto width respects max-height (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_auto_width_respects_max_height` |
+| green | Replaced absolute definite width keeps width when max-height clamps (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_width_definite_keeps_width_when_max_height_clamps` |
+| green | Replaced min-width overrides max-width (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_min_width_overrides_max_width` |
+| green | Replaced % height is auto when containing-block height is indefinite (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_percent_height_is_auto_when_containing_block_height_is_indefinite` |
+| green | Replaced max-width and max-height both constrain by ratio (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_max_width_and_max_height_both_constrain_by_ratio` |
+| green | Replaced abspos auto size does not stretch to opposite horizontal insets (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_horizontal` |
+| green | Replaced abspos auto size does not stretch to opposite vertical insets (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_vertical` |
+| green | Percent padding resolves against containing-block width (Firefox oracle) | `nav-layout/tests/layout.rs::percent_padding_resolves_against_containing_block_width` |
+| green | Auto-width block fills containing-block content width (Firefox oracle) | `nav-layout/tests/layout.rs::auto_width_block_fills_containing_block_content_width` |
+| green | % height treated as auto when containing-block height is indefinite (Firefox oracle) | `nav-layout/tests/layout.rs::percent_height_treated_as_auto_when_containing_block_height_indefinite` |
+| todo | Replaced % height resolves against definite containing-block height (needs P0 containing-block plumbing) | `nav-layout/tests/layout.rs::replaced_percent_height_resolves_against_definite_containing_block_height` (ignored) |
+| todo | % height resolves against definite containing-block height (normal block) | `nav-layout/tests/layout.rs::percent_height_resolves_against_definite_containing_block_height` (ignored) |
+| todo | Margin % resolves against containing-block width (needs MarginValue percent representation) | `nav-layout/tests/layout.rs::percent_margin_resolves_against_containing_block_width` (ignored) |
+| todo | Abspos % width/height/top/left resolve against positioned ancestor padding box | `nav-layout/tests/layout.rs::absolute_percent_box_resolves_against_positioned_padding_box` (ignored) |
+| todo | Abspos % bottom/right resolve against positioned ancestor padding box (Firefox oracle: x/y/w/h=328/178/50/20 relative to padding box) | `nav-layout/tests/layout.rs::absolute_percent_bottom_resolves_against_positioned_padding_box` (ignored) |
 
 ## Layout / formatting contexts
 

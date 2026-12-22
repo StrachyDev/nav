@@ -1108,6 +1108,10 @@ fn hash_margin(value: MarginValue, hasher: &mut impl Hasher) {
             1u8.hash(hasher);
             px.to_bits().hash(hasher);
         }
+        MarginValue::Percent(percent) => {
+            2u8.hash(hasher);
+            percent.to_bits().hash(hasher);
+        }
     }
 }
 
