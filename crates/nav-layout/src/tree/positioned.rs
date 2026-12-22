@@ -155,7 +155,7 @@ impl LayoutTree {
     /// Fixed boxes always use the viewport.
     pub(super) fn containing_block_for(&self, box_id: BoxId) -> ContainingBlock {
         if self.boxes[box_id.index()].style.position == Position::Fixed {
-            return ContainingBlock::new(0.0, 0.0, self.viewport_width, 0.0, false);
+            return ContainingBlock::from_viewport(self.viewport_width, self.viewport_height);
         }
         let mut ancestor = self.parents[box_id.index()];
         while let Some(id) = ancestor {
@@ -166,7 +166,7 @@ impl LayoutTree {
             }
             ancestor = self.parents[id.index()];
         }
-        ContainingBlock::from_viewport(self.viewport_width)
+        ContainingBlock::from_viewport(self.viewport_width, self.viewport_height)
     }
 
     /// Keeps out-of-flow children in the tree and queues them for layout.

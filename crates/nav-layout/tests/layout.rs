@@ -6700,6 +6700,39 @@ fn replaced_absolute_auto_size_does_not_stretch_to_opposite_insets_vertical() {
 }
 
 #[test]
+fn root_percent_height_resolves_against_viewport_height() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(
+        &mut document,
+        root,
+        "html",
+        &[("style", "height:100%;margin:0")],
+    );
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "height:50%;margin:0")],
+    );
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_viewport_and_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        600.0,
+        &HashMap::new(),
+        Arc::new(nav_text::TextEngine::bitmap()),
+    );
+
+    let html_box = find_box_for_node(&layout, html).expect("html");
+    let body_box = find_box_for_node(&layout, body).expect("body");
+    assert_eq!(html_box.content().height, 600.0);
+    assert_eq!(body_box.content().height, 300.0);
+}
+
+#[test]
 fn percent_height_resolves_against_definite_containing_block_height() {
     // Firefox oracle (user-provided): #q height 100, container 300x200.
     let mut document = Document::new();

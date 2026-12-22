@@ -45,6 +45,7 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Margin % resolves against containing-block width (Firefox oracle) | `nav-layout/tests/layout.rs::percent_margin_resolves_against_containing_block_width` |
 | green | Replaced % height resolves against definite containing-block height | `nav-layout/tests/layout.rs::replaced_percent_height_resolves_against_definite_containing_block_height` |
 | green | % height resolves against definite containing-block height (normal block) | `nav-layout/tests/layout.rs::percent_height_resolves_against_definite_containing_block_height` |
+| green | Root % height resolves against viewport (initial containing block) | `nav-layout/tests/layout.rs::root_percent_height_resolves_against_viewport_height` |
 | green | Abspos % width/height/top/left resolve against positioned ancestor padding box | `nav-layout/tests/layout.rs::absolute_percent_box_resolves_against_positioned_padding_box` |
 | green | Abspos % bottom/right resolve against positioned ancestor padding box (Firefox oracle: x/y/w/h=328/178/50/20 relative to padding box) | `nav-layout/tests/layout.rs::absolute_percent_bottom_resolves_against_positioned_padding_box` |
 

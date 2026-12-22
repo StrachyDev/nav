@@ -17,7 +17,7 @@ impl LayoutTree {
         let Some(root) = self.root else {
             return;
         };
-        let containing = ContainingBlock::from_viewport(viewport_width);
+        let containing = ContainingBlock::from_viewport(viewport_width, self.viewport_height);
         self.layout_block(root, containing, 0.0);
     }
 

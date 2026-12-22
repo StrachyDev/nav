@@ -574,13 +574,13 @@ impl ContainingBlock {
         }
     }
 
-    pub fn from_viewport(width: f32) -> Self {
+    pub fn from_viewport(width: f32, height: f32) -> Self {
         Self {
             x: 0.0,
             y: 0.0,
             width,
-            height: 0.0,
-            height_definite: false,
+            height,
+            height_definite: true,
         }
     }
 
