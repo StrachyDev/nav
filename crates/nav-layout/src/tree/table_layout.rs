@@ -339,7 +339,7 @@ impl LayoutTree {
     /// already resolved: captions and other block children stack full-width,
     /// rows are laid into the precomputed columns and stretched to the
     /// tallest cell, and row-spanned cells grow over their rows afterwards.
-    pub(super) fn layout_table_children(&mut self, table_id: BoxId) {
+    pub(super) fn layout_table_children(&mut self, table_id: BoxId, containing: super::ContainingBlock) {
         let (content_x, content_y, content_width, children) = {
             let b = &self.boxes[table_id.index()];
             (
@@ -352,6 +352,28 @@ impl LayoutTree {
         let rows = self.table_grid_rows(table_id);
         let (placements, columns) = self.table_placements(&rows);
         let widths = self.table_column_widths(&rows, &placements, columns, content_width);
+        let (own_height_definite, own_content_height_for_children) = {
+            let b = &self.boxes[table_id.index()];
+            let extra_v = b.padding.vertical() + b.border.vertical();
+            match b.style.height {
+                nav_css::Dimension::Px(v) => {
+                    let h = match b.style.box_sizing {
+                        nav_css::BoxSizing::ContentBox => v,
+                        nav_css::BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
+                    (true, h.max(0.0))
+                }
+                nav_css::Dimension::Percent(pct) if containing.height_definite => {
+                    let v = containing.height * pct / 100.0;
+                    let h = match b.style.box_sizing {
+                        nav_css::BoxSizing::ContentBox => v,
+                        nav_css::BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
+                    (true, h.max(0.0))
+                }
+                _ => (false, 0.0),
+            }
+        };
 
         let mut cursor_y = content_y;
         let mut row_index = 0usize;
@@ -440,8 +462,14 @@ impl LayoutTree {
                         continue;
                     }
                     let top_margin = self.boxes[child.index()].style.margin.top.px();
-                    let containing = super::ContainingBlock::new(content_x, cursor_y, content_width, 0.0, false);
-                    self.layout_block_with_margin(child, containing, cursor_y, top_margin);
+                    let child_containing = super::ContainingBlock::new(
+                        content_x,
+                        cursor_y,
+                        content_width,
+                        own_content_height_for_children,
+                        own_height_definite,
+                    );
+                    self.layout_block_with_margin(child, child_containing, cursor_y, top_margin);
                     let margin_box = self.boxes[child.index()].margin_box();
                     cursor_y = margin_box.y + margin_box.height;
                 }
@@ -472,10 +500,10 @@ impl LayoutTree {
         let b = &mut self.boxes[table_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
         let extra_v = b.padding.vertical() + b.border.vertical();
-        let unclamped = resolve_block_height(&b.style, auto_height, 0.0, false, extra_v);
+        let unclamped = resolve_block_height(&b.style, auto_height, containing.height, containing.height_definite, extra_v);
         let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
-        b.height_definite = super::is_definite_height(&b.style, false);
+        b.height_definite = super::is_definite_height(&b.style, containing.height_definite);
         // When max-height constrains the box below its content height and
         // overflow is visible, clip the overflowing content. This avoids
         // real-page bleed when overflow rules are missing/misapplied while

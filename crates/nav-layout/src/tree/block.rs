@@ -172,7 +172,7 @@ impl LayoutTree {
 
     pub(super) fn layout_block_children(&mut self, box_id: BoxId, containing: ContainingBlock) {
         if self.boxes[box_id.index()].is_table() {
-            self.layout_table_children(box_id);
+            self.layout_table_children(box_id, containing);
             return;
         }
         let children = self.boxes[box_id.index()].children.clone();

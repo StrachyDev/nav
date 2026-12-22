@@ -569,7 +569,13 @@ impl LayoutTree {
 
         self.layout_block_children(
             box_id,
-            super::ContainingBlock::new(inline.start_x, inline.y, containing_width, 0.0, false),
+            super::ContainingBlock::new(
+                inline.start_x,
+                inline.y,
+                containing_width,
+                inline.cb_height,
+                inline.cb_height_definite,
+            ),
         );
 
         let margin_box = self.boxes[box_id.index()].margin_box();
