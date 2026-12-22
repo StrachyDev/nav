@@ -441,7 +441,9 @@ impl LayoutTree {
         let mut left_bound = containing.x;
         let mut right_bound = containing.x + containing.width;
         for float in &self.float_exclusions {
-            if float.rect.y >= border_top + probe_h || float.rect.y + float.rect.height <= border_top {
+            if float.rect.y >= border_top + probe_h
+                || float.rect.y + float.rect.height <= border_top
+            {
                 continue;
             }
             match float.side {

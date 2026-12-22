@@ -83,7 +83,12 @@ impl LayoutTree {
         (placements, columns)
     }
 
-    pub(super) fn table_cell_outer_width(&self, cell: BoxId, intrinsic: f32, available: f32) -> f32 {
+    pub(super) fn table_cell_outer_width(
+        &self,
+        cell: BoxId,
+        intrinsic: f32,
+        available: f32,
+    ) -> f32 {
         let cell_box = &self.boxes[cell.index()];
         let extra = UsedEdges::from_style(&cell_box.style, available.max(0.0)).horizontal_extra();
         let specified = match cell_box.style.width {
@@ -124,10 +129,16 @@ impl LayoutTree {
         for placed in placements {
             for &(cell, column) in placed {
                 let cell_box = &self.boxes[cell.index()];
-                let min_outer =
-                    self.table_cell_outer_width(cell, self.min_content_width(&cell_box.children), available);
-                let max_outer =
-                    self.table_cell_outer_width(cell, self.preferred_content_width(cell), available);
+                let min_outer = self.table_cell_outer_width(
+                    cell,
+                    self.min_content_width(&cell_box.children),
+                    available,
+                );
+                let max_outer = self.table_cell_outer_width(
+                    cell,
+                    self.preferred_content_width(cell),
+                    available,
+                );
                 let span = cell_box.col_span.max(1) as usize;
                 if span == 1 {
                     if column < columns {
