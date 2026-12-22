@@ -54,7 +54,7 @@ impl LayoutTree {
         self.calculate_block_position(box_id, containing, y, top_margin);
         self.place_bfc_away_from_floats(box_id, containing, y, top_margin);
         if self.boxes[box_id.index()].is_flex() {
-            self.layout_flex_children(box_id);
+            self.layout_flex_children(box_id, containing);
         } else if self.boxes[box_id.index()].is_grid() {
             self.layout_grid_children(box_id);
         } else {

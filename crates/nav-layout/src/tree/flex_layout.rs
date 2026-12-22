@@ -16,8 +16,8 @@ use super::{
 };
 
 impl LayoutTree {
-    pub(super) fn layout_flex_children(&mut self, box_id: BoxId) {
-        self.layout_flex_children_with_height(box_id, None);
+    pub(super) fn layout_flex_children(&mut self, box_id: BoxId, containing: super::ContainingBlock) {
+        self.layout_flex_children_with_height(box_id, None, containing);
     }
 
     /// Lays out flex children, optionally with a content height imposed by a
@@ -30,11 +30,29 @@ impl LayoutTree {
         &mut self,
         box_id: BoxId,
         forced_height: Option<f32>,
+        containing: super::ContainingBlock,
     ) {
         let (style, mut children, content) = {
             let b = &self.boxes[box_id.index()];
             (b.style.clone(), b.children.clone(), b.content)
         };
+        let (container_own_height_definite, container_own_height) = {
+            let b = &self.boxes[box_id.index()];
+            let extra_v = b.padding.vertical() + b.border.vertical();
+            match b.style.height {
+                Dimension::Px(v) => {
+                    let h = match b.style.box_sizing { BoxSizing::ContentBox => v, BoxSizing::BorderBox => (v - extra_v).max(0.0) };
+                    (true, h.max(0.0))
+                }
+                Dimension::Percent(pct) if containing.height_definite => {
+                    let v = containing.height * pct / 100.0;
+                    let h = match b.style.box_sizing { BoxSizing::ContentBox => v, BoxSizing::BorderBox => (v - extra_v).max(0.0) };
+                    (true, h.max(0.0))
+                }
+                _ => (false, 0.0),
+            }
+        };
+        let flex_container_cb = super::ContainingBlock::new(content.x, content.y, content.width, container_own_height, container_own_height_definite);
         // White-space-only anonymous flex items are not rendered.
         children.retain(|child| !self.is_collapsible_space(*child));
         // Positioned children are laid out after the flex lines so they do not
@@ -73,7 +91,7 @@ impl LayoutTree {
                 )
             };
             let stretch = !is_row && align == AlignItems::Stretch;
-            items.push(self.layout_flex_item(child, content, stretch, basis, None, is_row));
+            items.push(self.layout_flex_item(child, content, stretch, basis, None, is_row, flex_container_cb));
         }
         // `order` reorders flex items; the sort is stable so items with the
         // same order keep their document order.
@@ -92,14 +110,35 @@ impl LayoutTree {
             height
         } else {
             let gaps = main_gap * items.len().saturating_sub(1) as f32;
-            flex_container_height(&style, total_main + gaps, container_width)
+            let auto = total_main + gaps;
+            match style.height {
+                Dimension::Px(value) => {
+                    let extra = if style.box_sizing == BoxSizing::BorderBox {
+                        UsedEdges::from_style(&style, container_width).vertical_extra()
+                    } else {
+                        0.0
+                    };
+                    (value - extra).max(0.0)
+                }
+                Dimension::Percent(pct) if containing.height_definite => {
+                    let extra = if style.box_sizing == BoxSizing::BorderBox {
+                        UsedEdges::from_style(&style, container_width).vertical_extra()
+                    } else {
+                        0.0
+                    };
+                    (containing.height * pct / 100.0 - extra).max(0.0)
+                }
+                _ => auto,
+            }
         };
         let main_size = if is_row {
             container_width
         } else {
             container_height
         };
-        let main_size_definite = is_row || matches!(style.height, Dimension::Px(_));
+        let main_size_definite = is_row
+            || matches!(style.height, Dimension::Px(_))
+            || (matches!(style.height, Dimension::Percent(_)) && containing.height_definite);
 
         let lines = partition_flex_lines(
             &items,
@@ -109,7 +148,7 @@ impl LayoutTree {
             main_size_definite,
             main_gap,
         );
-        self.apply_flex_main_sizes(box_id, &mut items, &lines, main_size, is_row);
+        self.apply_flex_main_sizes(box_id, &mut items, &lines, main_size, is_row, flex_container_cb);
 
         let mut line_cross: Vec<f32> = lines
             .iter()
@@ -177,7 +216,15 @@ impl LayoutTree {
                     let is_flex = matches!(b.kind, BoxKind::Flex);
                     b.content.height = height;
                     if is_flex {
-                        self.layout_flex_children_with_height(item.id, Some(height));
+                        // Height is being made definite by stretch; pass through containing.
+                        let item_cb = super::ContainingBlock::new(
+                            self.boxes[item.id.index()].content.x,
+                            self.boxes[item.id.index()].content.y,
+                            self.boxes[item.id.index()].content.width,
+                            height,
+                            true,
+                        );
+                        self.layout_flex_children_with_height(item.id, Some(height), item_cb);
                     }
                 }
             }
@@ -361,6 +408,7 @@ impl LayoutTree {
         lines: &[Vec<usize>],
         main_size: f32,
         is_row: bool,
+        container_cb: super::ContainingBlock,
     ) {
         let (style, container) = {
             let b = &self.boxes[box_id.index()];
@@ -422,6 +470,7 @@ impl LayoutTree {
                     None,
                     Some(target),
                     is_row,
+                    container_cb,
                 );
             }
         }
@@ -493,6 +542,7 @@ impl LayoutTree {
         initial_main: Option<f32>,
         forced_main: Option<f32>,
         is_row: bool,
+        container_cb: super::ContainingBlock,
     ) -> FlexItem {
         let (style, kind) = {
             let b = &self.boxes[box_id.index()];
@@ -572,17 +622,9 @@ impl LayoutTree {
                 b.margin = edges.margin;
             }
             if matches!(kind, BoxKind::Flex) {
-                self.layout_flex_children(box_id);
+                self.layout_flex_children(box_id, container_cb);
             } else {
-                let b = &self.boxes[box_id.index()];
-                let item_cb = super::ContainingBlock::new(
-                    b.content.x,
-                    b.content.y,
-                    b.content.width,
-                    b.content.height,
-                    false,
-                );
-                self.layout_block_children(box_id, item_cb);
+                self.layout_block_children(box_id, container_cb);
             }
             if !is_row && let Some(main) = forced_content {
                 self.boxes[box_id.index()].content.height = main;

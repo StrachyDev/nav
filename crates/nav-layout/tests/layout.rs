@@ -1723,6 +1723,55 @@ fn inline_block_lays_out_block_children() {
 }
 
 #[test]
+fn percent_height_resolves_through_definite_flex_container_and_item() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:400px;height:200px")],
+    );
+    let item = element(&mut document, flex, "div", &[("style", "width:200px;height:50%")]);
+    let child = element(&mut document, item, "div", &[("style", "height:50%")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let item_box = find_box_for_node(&layout, item).expect("item");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    assert_eq!(item_box.content().height, 100.0);
+    assert_eq!(child_box.content().height, 50.0);
+}
+
+#[test]
+fn percent_height_child_resolves_against_definite_flex_item_height() {
+    // Spec: % height resolves against containing block height when definite.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let flex = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "display:flex;width:400px")],
+    );
+    let item = element(&mut document, flex, "div", &[("style", "width:200px;height:200px")]);
+    let child = element(&mut document, item, "div", &[("style", "height:50%")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 800.0);
+
+    let item_box = find_box_for_node(&layout, item).expect("item");
+    let child_box = find_box_for_node(&layout, child).expect("child");
+    assert_eq!(item_box.content().height, 200.0);
+    assert_eq!(child_box.content().height, 100.0);
+}
+
+#[test]
 fn percent_width_child_uses_flex_item_containing_block() {
     // Spec: containing block of a block child is the parent's content box.
     // A flex item is the containing block for its descendants.
