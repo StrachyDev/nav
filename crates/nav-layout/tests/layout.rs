@@ -1737,7 +1737,12 @@ fn percent_height_child_resolves_against_definite_grid_fr_row() {
             "display:grid;width:400px;height:200px;grid-template-columns:200px;grid-template-rows:1fr",
         )],
     );
-    let item = element(&mut document, grid, "div", &[("style", "width:200px;height:100%")]);
+    let item = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "width:200px;height:100%")],
+    );
     let child = element(&mut document, item, "div", &[("style", "height:50%")]);
 
     let styles = StyleTree::compute(&document, &[]);
@@ -1764,7 +1769,12 @@ fn percent_height_child_resolves_against_definite_grid_row_height() {
             "display:grid;width:400px;grid-template-columns:200px;grid-template-rows:200px",
         )],
     );
-    let item = element(&mut document, grid, "div", &[("style", "width:200px;height:100%")]);
+    let item = element(
+        &mut document,
+        grid,
+        "div",
+        &[("style", "width:200px;height:100%")],
+    );
     let child = element(&mut document, item, "div", &[("style", "height:50%")]);
 
     let styles = StyleTree::compute(&document, &[]);
@@ -1788,7 +1798,12 @@ fn percent_height_resolves_through_definite_flex_container_and_item() {
         "div",
         &[("style", "display:flex;width:400px;height:200px")],
     );
-    let item = element(&mut document, flex, "div", &[("style", "width:200px;height:50%")]);
+    let item = element(
+        &mut document,
+        flex,
+        "div",
+        &[("style", "width:200px;height:50%")],
+    );
     let child = element(&mut document, item, "div", &[("style", "height:50%")]);
 
     let styles = StyleTree::compute(&document, &[]);
@@ -1813,7 +1828,12 @@ fn percent_height_child_resolves_against_definite_flex_item_height() {
         "div",
         &[("style", "display:flex;width:400px")],
     );
-    let item = element(&mut document, flex, "div", &[("style", "width:200px;height:200px")]);
+    let item = element(
+        &mut document,
+        flex,
+        "div",
+        &[("style", "width:200px;height:200px")],
+    );
     let child = element(&mut document, item, "div", &[("style", "height:50%")]);
 
     let styles = StyleTree::compute(&document, &[]);

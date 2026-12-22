@@ -16,7 +16,11 @@ use super::{
 };
 
 impl LayoutTree {
-    pub(super) fn layout_flex_children(&mut self, box_id: BoxId, containing: super::ContainingBlock) {
+    pub(super) fn layout_flex_children(
+        &mut self,
+        box_id: BoxId,
+        containing: super::ContainingBlock,
+    ) {
         self.layout_flex_children_with_height(box_id, None, containing);
     }
 
@@ -41,18 +45,30 @@ impl LayoutTree {
             let extra_v = b.padding.vertical() + b.border.vertical();
             match b.style.height {
                 Dimension::Px(v) => {
-                    let h = match b.style.box_sizing { BoxSizing::ContentBox => v, BoxSizing::BorderBox => (v - extra_v).max(0.0) };
+                    let h = match b.style.box_sizing {
+                        BoxSizing::ContentBox => v,
+                        BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
                     (true, h.max(0.0))
                 }
                 Dimension::Percent(pct) if containing.height_definite => {
                     let v = containing.height * pct / 100.0;
-                    let h = match b.style.box_sizing { BoxSizing::ContentBox => v, BoxSizing::BorderBox => (v - extra_v).max(0.0) };
+                    let h = match b.style.box_sizing {
+                        BoxSizing::ContentBox => v,
+                        BoxSizing::BorderBox => (v - extra_v).max(0.0),
+                    };
                     (true, h.max(0.0))
                 }
                 _ => (false, 0.0),
             }
         };
-        let flex_container_cb = super::ContainingBlock::new(content.x, content.y, content.width, container_own_height, container_own_height_definite);
+        let flex_container_cb = super::ContainingBlock::new(
+            content.x,
+            content.y,
+            content.width,
+            container_own_height,
+            container_own_height_definite,
+        );
         // White-space-only anonymous flex items are not rendered.
         children.retain(|child| !self.is_collapsible_space(*child));
         // Positioned children are laid out after the flex lines so they do not
@@ -91,7 +107,15 @@ impl LayoutTree {
                 )
             };
             let stretch = !is_row && align == AlignItems::Stretch;
-            items.push(self.layout_flex_item(child, content, stretch, basis, None, is_row, flex_container_cb));
+            items.push(self.layout_flex_item(
+                child,
+                content,
+                stretch,
+                basis,
+                None,
+                is_row,
+                flex_container_cb,
+            ));
         }
         // `order` reorders flex items; the sort is stable so items with the
         // same order keep their document order.
@@ -148,7 +172,14 @@ impl LayoutTree {
             main_size_definite,
             main_gap,
         );
-        self.apply_flex_main_sizes(box_id, &mut items, &lines, main_size, is_row, flex_container_cb);
+        self.apply_flex_main_sizes(
+            box_id,
+            &mut items,
+            &lines,
+            main_size,
+            is_row,
+            flex_container_cb,
+        );
 
         let mut line_cross: Vec<f32> = lines
             .iter()

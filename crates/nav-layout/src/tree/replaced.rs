@@ -100,7 +100,9 @@ impl LayoutTree {
         let content_available = (available - extra_h).max(0.0);
         let specified_w = forced_content_width.or_else(|| style.width.resolve(containing.width));
         let specified_h = forced_content_height.or_else(|| match style.height {
-            Dimension::Percent(pct) if containing.height_definite => Some(containing.height * pct / 100.0),
+            Dimension::Percent(pct) if containing.height_definite => {
+                Some(containing.height * pct / 100.0)
+            }
             Dimension::Percent(_) | Dimension::Calc(_) | Dimension::Math { .. } => None,
             _ => style.height.resolve(containing.height),
         });

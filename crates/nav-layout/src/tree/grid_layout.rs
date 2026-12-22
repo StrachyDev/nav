@@ -179,7 +179,9 @@ impl LayoutTree {
             let row_definite_height = if row_span == 1 {
                 match row_tracks.get(row) {
                     Some(TrackSize::Px(_)) => Some(preliminary_row_heights[row]),
-                    Some(TrackSize::Fr(_)) if definite_height.is_some() => Some(preliminary_row_heights[row]),
+                    Some(TrackSize::Fr(_)) if definite_height.is_some() => {
+                        Some(preliminary_row_heights[row])
+                    }
                     _ => None,
                 }
             } else {
@@ -310,10 +312,20 @@ impl LayoutTree {
         let kind = self.boxes[id.index()].kind.clone();
         match kind {
             BoxKind::Text(_) => self.layout_grid_text(id, cell),
-            BoxKind::Image(_) => self.layout_replaced(id, super::ContainingBlock::from_rect(cell, height_definite), cell.y, false),
+            BoxKind::Image(_) => self.layout_replaced(
+                id,
+                super::ContainingBlock::from_rect(cell, height_definite),
+                cell.y,
+                false,
+            ),
             _ => {
                 let top_margin = self.boxes[id.index()].style.margin.top.px();
-                self.layout_block_box(id, super::ContainingBlock::from_rect(cell, height_definite), cell.y, top_margin);
+                self.layout_block_box(
+                    id,
+                    super::ContainingBlock::from_rect(cell, height_definite),
+                    cell.y,
+                    top_margin,
+                );
             }
         }
         self.boxes[id.index()].margin_box().height

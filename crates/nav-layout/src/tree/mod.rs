@@ -565,19 +565,42 @@ pub(super) struct ContainingBlock {
 
 impl ContainingBlock {
     pub fn new(x: f32, y: f32, width: f32, height: f32, height_definite: bool) -> Self {
-        Self { x, y, width, height, height_definite }
+        Self {
+            x,
+            y,
+            width,
+            height,
+            height_definite,
+        }
     }
 
     pub fn from_viewport(width: f32) -> Self {
-        Self { x: 0.0, y: 0.0, width, height: 0.0, height_definite: false }
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: 0.0,
+            height_definite: false,
+        }
     }
 
     pub fn from_rect(rect: Rect, height_definite: bool) -> Self {
-        Self { x: rect.x, y: rect.y, width: rect.width, height: rect.height, height_definite }
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            height_definite,
+        }
     }
 
     pub fn rect(self) -> Rect {
-        Rect { x: self.x, y: self.y, width: self.width, height: self.height }
+        Rect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 

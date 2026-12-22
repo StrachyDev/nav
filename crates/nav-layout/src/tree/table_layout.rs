@@ -268,7 +268,16 @@ impl LayoutTree {
             b.content.x = outer_x + edges.border.left + edges.padding.left;
             b.content.y = y + edges.border.top + edges.padding.top;
         }
-        self.layout_block_children(cell, super::ContainingBlock { x: outer_x, y, width: outer_w, height: 0.0, height_definite: false });
+        self.layout_block_children(
+            cell,
+            super::ContainingBlock {
+                x: outer_x,
+                y,
+                width: outer_w,
+                height: 0.0,
+                height_definite: false,
+            },
+        );
         let b = &self.boxes[cell.index()];
         b.content.height + edges.vertical_extra()
     }
@@ -339,7 +348,11 @@ impl LayoutTree {
     /// already resolved: captions and other block children stack full-width,
     /// rows are laid into the precomputed columns and stretched to the
     /// tallest cell, and row-spanned cells grow over their rows afterwards.
-    pub(super) fn layout_table_children(&mut self, table_id: BoxId, containing: super::ContainingBlock) {
+    pub(super) fn layout_table_children(
+        &mut self,
+        table_id: BoxId,
+        containing: super::ContainingBlock,
+    ) {
         let (content_x, content_y, content_width, children) = {
             let b = &self.boxes[table_id.index()];
             (
@@ -500,7 +513,13 @@ impl LayoutTree {
         let b = &mut self.boxes[table_id.index()];
         let auto_height = (cursor_y - b.content.y).max(0.0);
         let extra_v = b.padding.vertical() + b.border.vertical();
-        let unclamped = resolve_block_height(&b.style, auto_height, containing.height, containing.height_definite, extra_v);
+        let unclamped = resolve_block_height(
+            &b.style,
+            auto_height,
+            containing.height,
+            containing.height_definite,
+            extra_v,
+        );
         let height = apply_height_limits(&b.style, unclamped, self.viewport_height);
         b.content.height = height;
         b.height_definite = super::is_definite_height(&b.style, containing.height_definite);

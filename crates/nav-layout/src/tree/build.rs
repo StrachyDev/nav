@@ -467,7 +467,7 @@ impl LayoutTree {
                 col_span: 1,
                 row_span: 1,
                 form_control: None,
-            height_definite: false,
+                height_definite: false,
             });
         }
 
@@ -619,7 +619,7 @@ impl LayoutTree {
                     col_span: 1,
                     row_span: 1,
                     form_control: None,
-            height_definite: false,
+                    height_definite: false,
                 });
                 out.push(id);
             }
@@ -801,7 +801,7 @@ impl LayoutTree {
                         col_span: 1,
                         row_span: 1,
                         form_control: None,
-            height_definite: false,
+                        height_definite: false,
                     });
                     out.push(id);
                 }

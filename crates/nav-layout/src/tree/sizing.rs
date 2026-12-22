@@ -178,7 +178,9 @@ pub(super) fn resolve_block_height(
     };
     let height = match style.height {
         Dimension::Px(value) => resolve(value),
-        Dimension::Percent(pct) if containing_height_definite => resolve(containing_height * pct / 100.0),
+        Dimension::Percent(pct) if containing_height_definite => {
+            resolve(containing_height * pct / 100.0)
+        }
         Dimension::Percent(_)
         | Dimension::Calc(_)
         | Dimension::Math { .. }
