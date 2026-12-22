@@ -664,7 +664,17 @@ fn presentational_hints(element: &Element, pseudo: Option<PseudoElement>) -> Vec
     let name = element.name();
     let maps_dimensions = matches!(
         name,
-        "img" | "video" | "canvas" | "embed" | "object" | "iframe" | "table" | "td" | "th" | "col" | "colgroup"
+        "img"
+            | "video"
+            | "canvas"
+            | "embed"
+            | "object"
+            | "iframe"
+            | "table"
+            | "td"
+            | "th"
+            | "col"
+            | "colgroup"
     );
     if !maps_dimensions {
         return Vec::new();

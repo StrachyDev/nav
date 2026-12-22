@@ -615,7 +615,9 @@ pub(super) fn parse_declaration(
     Ok(declaration)
 }
 
-fn parse_border_collapse(input: &mut Parser<'_>) -> Result<crate::style::BorderCollapse, ParseError<()>> {
+fn parse_border_collapse(
+    input: &mut Parser<'_>,
+) -> Result<crate::style::BorderCollapse, ParseError<()>> {
     match input.expect_ident()?.to_ascii_lowercase().as_str() {
         "separate" => Ok(crate::style::BorderCollapse::Separate),
         "collapse" => Ok(crate::style::BorderCollapse::Collapse),

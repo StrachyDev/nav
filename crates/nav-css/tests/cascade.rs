@@ -3865,7 +3865,12 @@ fn border_collapse_property_parses() {
     let root = document.root();
     let html = element(&mut document, root, "html", &[]);
     let body = element(&mut document, html, "body", &[]);
-    let table = element(&mut document, body, "table", &[("style", "border-collapse: collapse")]);
+    let table = element(
+        &mut document,
+        body,
+        "table",
+        &[("style", "border-collapse: collapse")],
+    );
 
     let styles = StyleTree::compute(&document, &[]);
     let s = style(&styles, table);
