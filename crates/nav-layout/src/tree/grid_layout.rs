@@ -150,13 +150,21 @@ impl LayoutTree {
             let column_span = column_span.min(column_count - column).max(1);
             let cell_width = columns[column..column + column_span].iter().sum::<f32>()
                 + column_gap * column_span.saturating_sub(1) as f32;
+            let row_definite_height = if row_span == 1 {
+                match row_tracks.get(row) {
+                    Some(TrackSize::Px(v)) => Some(*v),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let cell = Rect {
                 x: content.x + column_offsets[column],
                 y: content.y,
                 width: cell_width,
-                height: 0.0,
+                height: row_definite_height.unwrap_or(0.0),
             };
-            let outer_height = self.layout_grid_item(id, cell);
+            let outer_height = self.layout_grid_item(id, cell, row_definite_height.is_some());
             let (auto_height, replaced, text, align, justify) = {
                 let b = &self.boxes[id.index()];
                 (
@@ -271,14 +279,14 @@ impl LayoutTree {
     }
 
     /// Lays out one grid item in its cell, returning its outer height.
-    pub(super) fn layout_grid_item(&mut self, id: BoxId, cell: Rect) -> f32 {
+    pub(super) fn layout_grid_item(&mut self, id: BoxId, cell: Rect, height_definite: bool) -> f32 {
         let kind = self.boxes[id.index()].kind.clone();
         match kind {
             BoxKind::Text(_) => self.layout_grid_text(id, cell),
-            BoxKind::Image(_) => self.layout_replaced(id, super::ContainingBlock::from_rect(cell, false), cell.y, false),
+            BoxKind::Image(_) => self.layout_replaced(id, super::ContainingBlock::from_rect(cell, height_definite), cell.y, false),
             _ => {
                 let top_margin = self.boxes[id.index()].style.margin.top.px();
-                self.layout_block_box(id, super::ContainingBlock::from_rect(cell, false), cell.y, top_margin);
+                self.layout_block_box(id, super::ContainingBlock::from_rect(cell, height_definite), cell.y, top_margin);
             }
         }
         self.boxes[id.index()].margin_box().height
