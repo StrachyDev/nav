@@ -6733,6 +6733,36 @@ fn root_percent_height_resolves_against_viewport_height() {
 }
 
 #[test]
+fn content_height_includes_overflow_when_root_height_is_percent() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(
+        &mut document,
+        root,
+        "html",
+        &[("style", "height:100%;margin:0")],
+    );
+    let body = element(
+        &mut document,
+        html,
+        "body",
+        &[("style", "height:100%;margin:0")],
+    );
+    let _tall = element(&mut document, body, "div", &[("style", "height:2000px")]);
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build_with_viewport_and_images_and_text(
+        &document,
+        &styles,
+        800.0,
+        600.0,
+        &HashMap::new(),
+        Arc::new(nav_text::TextEngine::bitmap()),
+    );
+    assert_eq!(layout.content_height(), 2000.0);
+}
+
+#[test]
 fn percent_height_resolves_against_definite_containing_block_height() {
     // Firefox oracle (user-provided): #q height 100, container 300x200.
     let mut document = Document::new();

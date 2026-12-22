@@ -170,15 +170,15 @@ impl LayoutTree {
         &self.boxes
     }
 
-    /// Returns the root margin-box height, if any.
+    /// Returns the document content height, including overflowing descendants.
     pub fn content_height(&self) -> f32 {
-        self.root
-            .and_then(|root| self.boxes.get(root.index()))
-            .map(|root| {
-                let rect = root.margin_box();
+        self.boxes
+            .iter()
+            .map(|b| {
+                let rect = b.margin_box();
                 (rect.y + rect.height).max(0.0)
             })
-            .unwrap_or(0.0)
+            .fold(0.0, f32::max)
     }
 
     /// Returns boxes whose horizontal overflow can be scrolled, with their
