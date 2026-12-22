@@ -574,7 +574,15 @@ impl LayoutTree {
             if matches!(kind, BoxKind::Flex) {
                 self.layout_flex_children(box_id);
             } else {
-                self.layout_block_children(box_id, super::ContainingBlock::from_rect(container, false));
+                let b = &self.boxes[box_id.index()];
+                let item_cb = super::ContainingBlock::new(
+                    b.content.x,
+                    b.content.y,
+                    b.content.width,
+                    b.content.height,
+                    false,
+                );
+                self.layout_block_children(box_id, item_cb);
             }
             if !is_row && let Some(main) = forced_content {
                 self.boxes[box_id.index()].content.height = main;
