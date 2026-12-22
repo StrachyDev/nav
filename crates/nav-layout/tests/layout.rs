@@ -6859,6 +6859,152 @@ fn wikipedia_1126_float_heading_reduced_case() {
     );
 }
 #[test]
+fn wikipedia_1126_float_intrudes_into_normal_block_container() {
+    // Faithful(er) to Wikipedia measurements (viewport 1126.2, frwiki Rust page).
+    // The right infobox float starts before #mwgg and extends into it.
+    // #mwgg (normal block, full width) contains #mwew then heading "Histoire".
+    // Firefox: heading y = #mwgg.y + mwew.height + collapsed(mb16,mt6)
+    // = 419.58331298828125 + 52 + 16 = 487.58331298828125. Float overlaps heading.
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:944px;margin:0")],
+    );
+    let infobox = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "float:right;width:294px;height:889px;margin:0")],
+    );
+    let _lead = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "height:419.58331298828125px;margin:0")],
+    );
+    let mwgg = element(&mut document, outer, "div", &[("style", "margin:0")]);
+    let mwew = element(
+        &mut document,
+        mwgg,
+        "div",
+        &[("style", "height:52px;margin-bottom:16px;margin-top:0")],
+    );
+    let heading = element(
+        &mut document,
+        mwgg,
+        "h2",
+        &[(
+            "style",
+            "margin:6px 0 0 0;height:33px;font-size:16px;line-height:20px",
+        )],
+    );
+    text(&mut document, heading, "Histoire");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 1126.0);
+
+    let outer_box = find_box_for_node(&layout, outer).expect("outer");
+    let infobox_box = find_box_for_node(&layout, infobox).expect("infobox");
+    let mwgg_box = find_box_for_node(&layout, mwgg).expect("mwgg");
+    let mwew_box = find_box_for_node(&layout, mwew).expect("mwew");
+    let heading_box = find_box_for_node(&layout, heading).expect("heading");
+
+    assert_eq!(outer_box.content().width, 944.0);
+    assert!((infobox_box.border_box().x - (944.0 - 294.0)).abs() < 0.1);
+    assert!((infobox_box.border_box().y - 0.0).abs() < 0.1);
+    assert_eq!(mwgg_box.content().width, 944.0);
+    assert!((mwgg_box.border_box().y - 419.58331298828125).abs() < 0.1);
+    assert!((mwew_box.border_box().y - 419.58331298828125).abs() < 0.1);
+    // Heading position relative to mwgg should be 52 + 16 = 68.
+    assert!(
+        (heading_box.border_box().y - (419.58331298828125 + 52.0 + 16.0)).abs() < 0.1,
+        "heading y={} expected={}",
+        heading_box.border_box().y,
+        419.58331298828125 + 52.0 + 16.0
+    );
+    // Float still overlaps heading.
+    assert!(heading_box.border_box().y < infobox_box.border_box().y + 889.0);
+}
+
+#[test]
+fn flex_heading_bfc_avoids_intruding_right_float() {
+    // BFC/flex container inside normal block must avoid intruding right float,
+    // not be pushed below float bottom (Wikipedia-like structure).
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let outer = element(
+        &mut document,
+        body,
+        "div",
+        &[("style", "width:944px;margin:0")],
+    );
+    let _infobox = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "float:right;width:294px;height:889px;margin:0")],
+    );
+    let _lead = element(
+        &mut document,
+        outer,
+        "div",
+        &[("style", "height:420px;margin:0")],
+    );
+    let mwgg = element(&mut document, outer, "div", &[("style", "margin:0")]);
+    let _mwew = element(
+        &mut document,
+        mwgg,
+        "div",
+        &[("style", "height:52px;margin-bottom:16px;margin-top:0")],
+    );
+    let heading = element(
+        &mut document,
+        mwgg,
+        "div",
+        &[("style", "display:flex;margin:6px 0 0 0;height:33px")],
+    );
+    let h2 = element(
+        &mut document,
+        heading,
+        "h2",
+        &[("style", "margin:0;font-size:16px;line-height:20px")],
+    );
+    text(&mut document, h2, "Histoire");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 1126.0);
+
+    let mwgg_box = find_box_for_node(&layout, mwgg).expect("mwgg");
+    let heading_box = find_box_for_node(&layout, heading).expect("heading");
+    assert_eq!(mwgg_box.content().width, 944.0);
+    // Should sit beside float (same y as normal-flow position), not below it.
+    assert!(
+        (heading_box.border_box().y - (420.0 + 52.0 + 16.0)).abs() < 0.1,
+        "heading y={} expected={}",
+        heading_box.border_box().y,
+        420.0 + 52.0 + 16.0
+    );
+    // BFC/flex container should shrink to available width beside float.
+    assert!(
+        heading_box.border_box().width <= 650.1,
+        "width={}",
+        heading_box.border_box().width
+    );
+    assert!(
+        heading_box.border_box().width >= 1.0,
+        "width={}",
+        heading_box.border_box().width
+    );
+}
+
+#[test]
 fn br_forces_line_break() {
     let mut document = Document::new();
     let root = document.root();
