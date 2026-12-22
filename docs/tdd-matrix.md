@@ -32,6 +32,7 @@ Status: `todo` | `red` | `green` | `n/a`
 | green | Replaced grid item: auto width + max-height (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_item_auto_width_respects_max_height` |
 | green | Replaced grid item: definite % width keeps width when max-height clamps (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_item_percent_width_keeps_definite_width_when_max_height_clamps` |
 | green | Replaced grid min-content track uses intrinsic image size (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_grid_min_content_column_uses_intrinsic_image_size` |
+| green | Grid spanning item over min-content + 1fr rows does not inflate min-content row (CSS Grid row sizing) | `nav-layout/tests/layout.rs::grid_spanning_item_does_not_inflate_min_content_sibling_rows` |
 | green | Replaced absolute auto width respects max-height (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_auto_width_respects_max_height` |
 | green | Replaced absolute definite width keeps width when max-height clamps (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_absolute_width_definite_keeps_width_when_max_height_clamps` |
 | green | Replaced min-width overrides max-width (Firefox oracle) | `nav-layout/tests/layout.rs::replaced_min_width_overrides_max_width` |

@@ -240,9 +240,19 @@ impl LayoutTree {
                     (item.outer_height - style.row_gap * span.saturating_sub(1) as f32).max(0.0);
                 let current: f32 = row_heights[item.row..item.row + span].iter().sum();
                 if current < required {
-                    let share = (required - current) / span as f32;
-                    for height in &mut row_heights[item.row..item.row + span] {
-                        *height += share;
+                    let extra = required - current;
+                    let fr_total: f32 = fr_weights[item.row..item.row + span].iter().sum();
+                    if fr_total > 0.0 {
+                        for i in item.row..item.row + span {
+                            if fr_weights[i] > 0.0 {
+                                row_heights[i] += extra * fr_weights[i] / fr_total;
+                            }
+                        }
+                    } else {
+                        let share = extra / span as f32;
+                        for height in &mut row_heights[item.row..item.row + span] {
+                            *height += share;
+                        }
                     }
                 }
             }

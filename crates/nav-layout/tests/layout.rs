@@ -3646,6 +3646,45 @@ fn lays_out_grid_item_spans_and_stretches_auto_heights() {
 }
 
 #[test]
+fn grid_spanning_item_does_not_inflate_min_content_sibling_rows() {
+    let mut document = Document::new();
+    let root = document.root();
+    let html = element(&mut document, root, "html", &[]);
+    let body = element(&mut document, html, "body", &[("style", "margin:0")]);
+    let grid = element(
+        &mut document,
+        body,
+        "div",
+        &[(
+            "style",
+            "display:grid;width:800px;grid-template-columns:600px 200px;grid-template-rows:min-content min-content min-content 1fr;grid-template-areas:'titlebar-cx .' 'titlebar columnEnd' 'toolbar columnEnd' 'content columnEnd'",
+        )],
+    );
+    let title = element(&mut document, grid, "div", &[("style", "grid-area:titlebar;height:40px")]);
+    let toolbar = element(&mut document, grid, "div", &[("style", "grid-area:toolbar")]);
+    let toolbar_inner = element(&mut document, toolbar, "div", &[("style", "height:20px")]);
+    let column_end = element(&mut document, grid, "div", &[("style", "grid-area:columnEnd;width:200px")]);
+    let column_end_inner = element(&mut document, column_end, "div", &[("style", "height:400px")]);
+    let content = element(&mut document, grid, "div", &[("style", "grid-area:content;height:100px")]);
+    text(&mut document, title, "title");
+    text(&mut document, toolbar_inner, "toolbar");
+    text(&mut document, column_end_inner, "end");
+    text(&mut document, content, "content");
+
+    let styles = StyleTree::compute(&document, &[]);
+    let layout = LayoutTree::build(&document, &styles, 900.0);
+
+    let title_box = find_box_for_node(&layout, title).expect("title box");
+    let toolbar_box = find_box_for_node(&layout, toolbar).expect("toolbar box");
+    let content_box = find_box_for_node(&layout, content).expect("content box");
+    assert_eq!(title_box.content().y, 0.0);
+    assert_eq!(title_box.content().height, 40.0);
+    assert_eq!(toolbar_box.content().y, 40.0);
+    assert_eq!(toolbar_box.content().height, 20.0);
+    assert_eq!(content_box.content().y, 60.0);
+}
+
+#[test]
 fn places_explicit_grid_items_and_skips_their_cells() {
     let mut document = Document::new();
     let root = document.root();
